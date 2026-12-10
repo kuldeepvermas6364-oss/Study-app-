@@ -38,8 +38,10 @@ import {
 import {
   AiConfigurationMissingError,
   AiProviderRequestError,
-  isGeminiConfigured,
+  getPrimaryAiProvider,
+  isAnyAiConfigured,
 } from '../services/aiTeacherService.ts';
+import { getGroqStatus } from '../services/groqAiService.ts';
 import { firestoreQueryPublished, getFirebaseConfig } from '../services/firestoreRest.ts';
 import {
   extractAndDescribeScanPage,
@@ -106,9 +108,12 @@ function validateBase64Image(rawBase64: unknown, rawMimeType: unknown): {
 
 scannerRouter.get('/status', (_req, res) => {
   const config = getAiFeatureConfig();
+  const groq = getGroqStatus(config.selectedModel);
   res.json({
     scannerAiEnabled: config.aiEnabled && config.allowImageDoubts,
-    configured: isGeminiConfigured(),
+    configured: isAnyAiConfigured(),
+    provider: getPrimaryAiProvider(),
+    visionModel: groq.configured ? groq.visionModel : null,
     maxImageBytes: 2 * 1024 * 1024,
   });
 });
@@ -127,10 +132,10 @@ scannerRouter.post('/ocr', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  if (!isGeminiConfigured()) {
+  if (!isAnyAiConfigured()) {
     res.status(503).json({
       code: 'AI_CONFIG_MISSING',
-      error: 'Live scanner OCR requires GEMINI_API_KEY configured on the server (Settings > Secrets).',
+      error: 'Live scanner OCR requires GROQ_API_KEY configured on the server.',
     });
     return;
   }
@@ -205,10 +210,10 @@ scannerRouter.post('/solve', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  if (!isGeminiConfigured()) {
+  if (!isAnyAiConfigured()) {
     res.status(503).json({
       code: 'AI_CONFIG_MISSING',
-      error: 'Visual solver requires GEMINI_API_KEY configured on the server (Settings > Secrets).',
+      error: 'Visual solver requires GROQ_API_KEY configured on the server.',
     });
     return;
   }

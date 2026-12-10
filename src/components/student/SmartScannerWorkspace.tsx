@@ -841,7 +841,7 @@ export function SmartScannerWorkspace({
           >
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <span>
-              Live Gemini OCR and visual AI explanation require <strong>GEMINI_API_KEY</strong> in server <strong>Settings &gt; Secrets</strong>. You can still capture, crop, rotate, inspect image quality, type/edit text manually, and manage your Saved Scans Library.
+              Live Smart OCR and visual AI explanation require <strong>GROQ_API_KEY</strong> (or fallback AI key) in server environment variables. You can still capture, crop, rotate, inspect image quality, type/edit text manually, and manage your Saved Scans Library.
             </span>
           </div>
         )}

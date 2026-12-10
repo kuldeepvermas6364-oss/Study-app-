@@ -6,6 +6,7 @@ import {
   reviewAdminAiGeneratedItem,
   reviewAdminAiReport,
   reviewAdminScannerSubmission,
+  testAdminGroqConnection,
   updateAdminAiConfig,
 } from '../../services/apiClient.ts';
 import { canManageAppSettings, canPublishContent, canVerifyContent } from '../../shared/domain/rbac.ts';
@@ -47,7 +48,16 @@ export function AdminAiManager({
 }: AdminAiManagerProps) {
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
+  const [testingGroq, setTestingGroq] = useState(false);
+  const [groqTestNotice, setGroqTestNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [configured, setConfigured] = useState(false);
+  const [provider, setProvider] = useState<'groq' | 'gemini' | 'unconfigured'>('unconfigured');
+  const [groqMeta, setGroqMeta] = useState<{
+    configured: boolean;
+    activeModel: string;
+    visionModel: string;
+    hasApiKey: boolean;
+  } | null>(null);
   const [config, setConfig] = useState<AiFeatureConfig | null>(null);
   const [stats, setStats] = useState<AiUsageStatistics | null>(null);
   const [generatedContent, setGeneratedContent] = useState<AiGeneratedContentReviewItem[]>([]);
@@ -64,6 +74,8 @@ export function AdminAiManager({
         fetchAdminScannerSubmissions(token).catch(() => ({ submissions: [] as SavedScanDocument[] })),
       ]);
       setConfigured(res.configured);
+      setProvider(res.provider ?? (res.configured ? 'groq' : 'unconfigured'));
+      setGroqMeta(res.groq ?? null);
       setConfig(res.config);
       setStats(res.stats);
       setGeneratedContent(res.generatedContent);
@@ -103,6 +115,7 @@ export function AdminAiManager({
       const res = await updateAdminAiConfig(token, config);
       setConfig(res.config);
       onFeedback('Saved server-side AI Study Assistant configuration.');
+      await loadOverview();
     } catch (err: unknown) {
       onFeedback(
         err instanceof Error ? err.message : 'Failed to update AI settings.',
@@ -110,6 +123,23 @@ export function AdminAiManager({
       );
     } finally {
       setSavingConfig(false);
+    }
+  };
+
+  const handleTestGroq = async () => {
+    if (!canConfigure || testingGroq) return;
+    setTestingGroq(true);
+    setGroqTestNotice(null);
+    try {
+      const res = await testAdminGroqConnection(token);
+      setGroqTestNotice({ ok: res.ok, message: res.message });
+      onFeedback(res.message, !res.ok);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to test Groq connection.';
+      setGroqTestNotice({ ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setTestingGroq(false);
     }
   };
 
@@ -182,42 +212,72 @@ export function AdminAiManager({
               <span>AI Study Assistant Governance &amp; Review</span>
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
-              Server-side Gemini configuration, tool toggles, daily limits, content review, and inaccuracy reports. API secrets stay hidden on the server.
+              Server-side Groq Free API configuration, model governance, tool toggles, token usage, and content review. API keys stay strictly on the server.
             </p>
           </div>
-          <Button variant="secondary" onClick={() => void loadOverview()}>
-            <RefreshCw className="w-4 h-4" aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
+          <div className="flex flex-wrap gap-2">
+            {canConfigure && (
+              <Button variant="secondary" onClick={() => void handleTestGroq()} disabled={testingGroq}>
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
+                <span>{testingGroq ? 'Testing Groq...' : 'Test Groq Connection'}</span>
+              </Button>
+            )}
+            <Button variant="secondary" onClick={() => void loadOverview()}>
+              <RefreshCw className="w-4 h-4" aria-hidden="true" />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
 
         <div
-          className={`rounded-xl border p-3.5 text-xs flex items-center gap-2 ${
+          className={`rounded-xl border p-3.5 text-xs flex flex-wrap items-center justify-between gap-2 ${
             configured
               ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
               : 'border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200'
           }`}
         >
-          {configured ? (
-            <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-          )}
-          <span>
-            {configured
-              ? 'Server GEMINI_API_KEY detected cleanly (never exposed to browser or admin UI).'
-              : 'GEMINI_API_KEY is missing in the server environment. Configure it in Settings > Secrets.'}
+          <div className="flex items-center gap-2">
+            {configured ? (
+              <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+            ) : (
+              <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+            )}
+            <span>
+              {provider === 'groq' && groqMeta
+                ? `Groq Free AI active (${groqMeta.activeModel}; Vision: ${groqMeta.visionModel}). GROQ_API_KEY is stored securely on the server.`
+                : provider === 'gemini'
+                ? 'Fallback Gemini provider active because GROQ_API_KEY is not set.'
+                : 'GROQ_API_KEY is missing in the server environment. Configure GROQ_API_KEY in .env.local or Vercel Environment Variables.'}
+            </span>
+          </div>
+          <span className="font-mono text-[11px] uppercase px-2 py-0.5 rounded border border-current/25">
+            Provider: {provider}
           </span>
         </div>
 
+        {groqTestNotice && (
+          <div
+            role="status"
+            className={`rounded-lg border p-3 text-xs ${
+              groqTestNotice.ok
+                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50/70 dark:bg-emerald-950/30 text-emerald-900 dark:text-emerald-200'
+                : 'border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 text-red-900 dark:text-red-200'
+            }`}
+          >
+            {groqTestNotice.message}
+          </div>
+        )}
+
         {stats && (
-          <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-3">
+          <div className="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-8 gap-3">
             {[
               { label: 'Total Requests', value: stats.totalRequests },
               { label: 'Today Requests', value: stats.requestsToday },
+              { label: 'Total Tokens', value: stats.totalTokens ?? 0 },
+              { label: 'Prompt / Output', value: `${stats.totalPromptTokens ?? 0}/${stats.totalCompletionTokens ?? 0}` },
               { label: 'English Responses', value: stats.byLanguage.en },
               { label: 'Hindi Responses', value: stats.byLanguage.hi },
-              { label: 'Pending Review Items', value: stats.pendingReviewGeneratedCount },
+              { label: 'Pending Review', value: stats.pendingReviewGeneratedCount },
               { label: 'Open Reports', value: stats.openReportsCount },
             ].map((card) => (
               <div
@@ -225,7 +285,7 @@ export function AdminAiManager({
                 className="rounded-lg border border-slate-200 dark:border-slate-800 p-3"
               >
                 <p className="text-[11px] text-slate-500 dark:text-slate-400">{card.label}</p>
-                <p className="font-display text-xl font-bold text-slate-900 dark:text-slate-50 mt-0.5">
+                <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 mt-0.5 truncate">
                   {card.value}
                 </p>
               </div>
@@ -306,6 +366,26 @@ export function AdminAiManager({
                 }
                 className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <label htmlFor="admin-ai-model-select" className="block font-semibold mb-1">
+                Groq Text AI Model (Overrides GROQ_MODEL default when selected)
+              </label>
+              <select
+                id="admin-ai-model-select"
+                disabled={!canConfigure}
+                value={config.selectedModel ?? ''}
+                onChange={(e) => setConfig({ ...config, selectedModel: e.target.value || undefined })}
+                className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+              >
+                <option value="">Environment Default (GROQ_MODEL / llama-3.3-70b-versatile)</option>
+                <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (Recommended Quality)</option>
+                <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Ultra-Fast)</option>
+                <option value="meta-llama/llama-4-scout-17b-16e-instruct">
+                  meta-llama/llama-4-scout-17b-16e-instruct (Multimodal Text + Vision)
+                </option>
+              </select>
             </div>
           </div>
 

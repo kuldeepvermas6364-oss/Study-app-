@@ -75,7 +75,22 @@ A production-ready, WCAG 2.2 AA accessible educational platform built strictly f
 
 ---
 
-## Vercel & GitHub Deployment
+## Cloudinary & Groq AI Environment Configuration
+
+VidyaSetu keeps **all** private API keys strictly server-side (`process.env`). Never prefix secrets with `VITE_`.
+
+| Variable | Purpose | Required |
+| --- | --- | --- |
+| `CLOUDINARY_CLOUD_NAME` | Cloudinary Cloud Name for central media storage (`vidyasetu/<kind>/<year>`) | Recommended (falls back cleanly when omitted) |
+| `CLOUDINARY_API_KEY` | Cloudinary API Key for server-signed direct uploads & deletion | Recommended |
+| `CLOUDINARY_API_SECRET` | Cloudinary API Secret for SHA-1 upload signatures & signed asset delivery URLs | Recommended |
+| `GROQ_API_KEY` | Groq Free API Key for AI Study Assistant, VidyaBot, Doubt Solver, Notes/Practice Gen, & OCR | Recommended |
+| `GROQ_MODEL` | Groq text model alias (defaults to `llama-3.3-70b-versatile`) | Optional |
+
+### Vercel Deployment
 
 - **GitHub**: `.gitignore` excludes `node_modules/`, `dist/`, `.env*` (keeping `.env.example`), `.playwright-cli/`, and scratch files.
-- **Vercel**: Connect the repository directly in Vercel (`npm run build` -> `dist/`, `/api/*` routed to `api/index.ts`). Add environment variables from `.env.example` in Vercel Project Settings.
+- **Vercel**: Connect the repository directly in Vercel (`npm run build` -> `dist/`, `/api/*` routed to `api/index.ts`).
+- Add `CLOUDINARY_CLOUD_NAME`, `CLOUDINARY_API_KEY`, `CLOUDINARY_API_SECRET`, `GROQ_API_KEY`, and optional `GROQ_MODEL` inside **Vercel Project Settings -> Environment Variables**, then redeploy.
+- Existing Firebase project files (`firebase-applet-config.json`, `firestore.rules`, `storage.rules`) remain untouched.
+

@@ -582,6 +582,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               adminRole={adminProfile.role}
+              data={bundle}
               assets={assets}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}

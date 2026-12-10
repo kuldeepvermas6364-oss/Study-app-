@@ -49,8 +49,10 @@ import {
   AiConfigurationMissingError,
   AiProviderRequestError,
   generateAiTeacherResponse,
-  isGeminiConfigured,
+  getPrimaryAiProvider,
+  isAnyAiConfigured,
 } from '../services/aiTeacherService.ts';
+import { getGroqStatus } from '../services/groqAiService.ts';
 import {
   firestoreListCollection,
   firestoreQueryPublished,
@@ -107,9 +109,13 @@ function normalizeDifficulty(val: unknown): DifficultyLevel {
 // Public non-secret AI capability & feature status
 aiRouter.get('/status', (_req, res) => {
   const config = getAiFeatureConfig();
+  const groq = getGroqStatus(config.selectedModel);
+  const provider = getPrimaryAiProvider();
   res.json({
     aiEnabled: config.aiEnabled,
-    configured: isGeminiConfigured(),
+    configured: isAnyAiConfigured(),
+    provider,
+    activeModel: provider === 'groq' ? groq.activeModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
     enabledTools: config.enabledTools,
     allowImageDoubts: config.allowImageDoubts,
     dailyStudentLimit: config.dailyStudentLimit,
@@ -222,11 +228,11 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  if (!isGeminiConfigured()) {
+  if (!isAnyAiConfigured()) {
     res.status(503).json({
       code: 'AI_CONFIG_MISSING',
       error:
-        'Live AI Study Assistant requires GEMINI_API_KEY configured on the server (Settings > Secrets).',
+        'Live AI Study Assistant requires GROQ_API_KEY configured on the server.',
     });
     return;
   }
@@ -440,6 +446,8 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
       difficulty,
       studentProgressSummary,
       recentMessages: existingConv?.messages,
+      selectedModel: config.selectedModel,
+      studentUidForDedup: id.uid,
       imageAttachment,
     });
 
@@ -448,6 +456,9 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
       toolMode,
       language: context.language,
       isOutOfSyllabus: aiResponse.isOutOfSyllabus,
+      promptTokens: aiResponse.tokenUsage?.promptTokens,
+      completionTokens: aiResponse.tokenUsage?.completionTokens,
+      totalTokens: aiResponse.tokenUsage?.totalTokens,
     });
 
     if (toolMode === 'notes_generator' || toolMode === 'practice_generator') {

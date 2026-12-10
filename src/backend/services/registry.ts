@@ -3,14 +3,16 @@
  * Reports live Firebase/Firestore and JWT auth status cleanly.
  */
 
+import { getCloudinaryStatus } from './cloudinaryService.ts';
 import { getFirebaseConfig } from './firestoreRest.ts';
+import { getGroqStatus } from './groqAiService.ts';
 import type { ServiceStatusDescriptor } from './interfaces.ts';
 
 export function getBackendServiceStatuses(): ServiceStatusDescriptor[] {
   const firebaseCfg = getFirebaseConfig();
   const dbConnected = Boolean(firebaseCfg);
-  const hasSpeechProvider = Boolean(process.env.SPEECH_SERVICE_PROVIDER?.trim());
-  const hasOcrProvider = Boolean(process.env.OCR_SERVICE_PROVIDER?.trim());
+  const cloudinary = getCloudinaryStatus();
+  const groq = getGroqStatus();
 
   return [
     {
@@ -35,31 +37,25 @@ export function getBackendServiceStatuses(): ServiceStatusDescriptor[] {
     },
     {
       key: 'media_storage',
-      name: 'Validated File Storage (PDF, DOCX, Audio, Icon, Image)',
-      readiness: dbConnected ? 'connected' : 'interface_defined',
-      connected: dbConnected,
-      targetMilestone: 'Milestone 04',
-      notes: dbConnected
-        ? 'Magic-byte validated upload, replacement, deletion, and secure storage paths active via /api/admin/uploads, /api/admin/assets, and /api/files/*.'
-        : 'Upload MIME/size validation contract defined.',
+      name: cloudinary.configured
+        ? `Cloudinary Central Media Storage (${cloudinary.cloudName})`
+        : 'Validated File Storage (PDF, DOCX, Audio, Video, Icon, Image)',
+      readiness: cloudinary.configured || dbConnected ? 'connected' : 'interface_defined',
+      connected: cloudinary.configured || dbConnected,
+      targetMilestone: 'Cloudinary + Firestore',
+      notes: cloudinary.configured
+        ? `Cloudinary signed uploads and protected /api/files/* delivery active for PDFs, audio, video, images, and icons (cloud: ${cloudinary.cloudName}).`
+        : 'Magic-byte validated upload, replacement, deletion, and fallback chunked storage active via /api/admin/uploads and /api/files/*.',
     },
     {
-      key: 'speech',
-      name: 'Speech Recognition & TTS Engine',
-      readiness: hasSpeechProvider ? 'configured_unverified' : 'interface_defined',
-      connected: false,
-      targetMilestone: 'Milestone 05',
-      notes:
-        'Browser Web Speech synthesis and deterministic voice command parser active; cloud neural ASR/TTS optional for Milestone 05.',
-    },
-    {
-      key: 'ocr',
-      name: 'PDF & Question Paper OCR Pipeline',
-      readiness: hasOcrProvider ? 'configured_unverified' : 'interface_defined',
-      connected: false,
-      targetMilestone: 'Milestone 05',
-      notes:
-        'DOCX text extraction and verification-gated PYQ import active; automated PDF OCR scheduled for Milestone 05.',
+      key: 'ai_provider',
+      name: groq.configured ? `Groq Free AI (${groq.activeModel})` : 'VidyaSetu AI Teacher & OCR Engine',
+      readiness: groq.configured ? 'connected' : 'interface_defined',
+      connected: groq.configured,
+      targetMilestone: 'Groq Free API',
+      notes: groq.configured
+        ? `Groq chat completions (${groq.activeModel}) and vision OCR (${groq.visionModel}) configured server-side.`
+        : 'Add GROQ_API_KEY in environment variables to enable Groq AI Assistant & Visual OCR.',
     },
   ];
 }

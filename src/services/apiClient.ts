@@ -91,6 +91,27 @@ export interface PlatformHealthResponse {
   services: ServiceStatusDescriptor[];
 }
 
+export interface PublishedMediaAsset {
+  id: string;
+  kind: UploadAssetKind;
+  title: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  storageProvider?: 'cloudinary' | 'firebase_storage' | 'firestore_chunked';
+  accessLevel: 'public' | 'authenticated';
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+  chapterId?: string;
+  topicId?: string;
+  studyCategory?: string;
+  status: PublishStatus;
+  deliveryUrl: string;
+  createdAt?: string;
+}
+
 export interface CurriculumContentResponse {
   filter: {
     boardId: string;
@@ -105,6 +126,7 @@ export interface CurriculumContentResponse {
   pdfs: StudyNote[];
   pdfDocuments?: PdfDocument[];
   audioLessons: AudioContentItem[];
+  mediaAssets?: PublishedMediaAsset[];
   mockTests: PracticeTest[];
   message: string;
 }
@@ -149,8 +171,10 @@ export interface UploadAssetResponse {
   fileName: string;
   mimeType: string;
   byteSize: number;
-  storageProvider?: 'firebase_storage' | 'firestore_chunked';
+  storageProvider?: 'cloudinary' | 'firebase_storage' | 'firestore_chunked';
   storagePath?: string;
+  cloudinaryPublicId?: string;
+  cloudinarySecureUrl?: string;
   extractedText: string;
 }
 
@@ -1338,13 +1362,166 @@ function sendUploadWithProgress<T>(params: {
   });
 }
 
+export interface UploadAdminAssetOptions {
+  onProgress?: (percent: number) => void;
+  title?: string;
+  status?: PublishStatus;
+  accessLevel?: 'public' | 'authenticated';
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+  chapterId?: string;
+  topicId?: string;
+  studyCategory?: string;
+}
+
+interface SignedCloudinaryPayloadResponse {
+  assetId: string;
+  sanitizedFileName: string;
+  storagePath: string;
+  uploadUrl: string;
+  cloudName: string;
+  apiKey: string;
+  timestamp: number;
+  signature: string;
+  folder: string;
+  publicId: string;
+  resourceType: 'image' | 'video' | 'raw';
+  deliveryType: 'upload' | 'authenticated';
+}
+
+function uploadFormDataToCloudinaryWithProgress(params: {
+  uploadUrl: string;
+  signed: SignedCloudinaryPayloadResponse;
+  file: File;
+  onProgress?: (percent: number) => void;
+}): Promise<{
+  public_id: string;
+  resource_type?: string;
+  format?: string;
+  secure_url: string;
+  bytes?: number;
+}> {
+  return new Promise((resolve, reject) => {
+    const form = new FormData();
+    form.append('file', params.file);
+    form.append('api_key', params.signed.apiKey);
+    form.append('timestamp', String(params.signed.timestamp));
+    form.append('signature', params.signed.signature);
+    form.append('folder', params.signed.folder);
+    form.append('public_id', params.signed.publicId);
+    form.append('type', params.signed.deliveryType);
+
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', params.uploadUrl, true);
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && params.onProgress) {
+        const pct = Math.min(92, Math.max(8, Math.round((ev.loaded / ev.total) * 90)));
+        params.onProgress(pct);
+      }
+    };
+    xhr.onload = () => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300 && typeof parsed.secure_url === 'string') {
+        resolve(
+          parsed as {
+            public_id: string;
+            resource_type?: string;
+            format?: string;
+            secure_url: string;
+            bytes?: number;
+          }
+        );
+      } else {
+        const errObj = parsed.error as { message?: string } | undefined;
+        reject(new Error(errObj?.message || `Cloudinary upload failed (${xhr.status}).`));
+      }
+    };
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading to Cloudinary. Check connection and retry.'));
+    };
+    params.onProgress?.(10);
+    xhr.send(form);
+  });
+}
+
 export async function uploadAdminAsset(
   token: string,
   kind: UploadAssetKind,
   file: File,
-  options?: { onProgress?: (percent: number) => void }
+  options?: UploadAdminAssetOptions
 ): Promise<UploadAssetResponse> {
   options?.onProgress?.(2);
+  const syllabusMeta = {
+    title: options?.title,
+    status: options?.status,
+    accessLevel: options?.accessLevel ?? 'public',
+    boardId: options?.boardId,
+    classLevel: options?.classLevel,
+    streamId: options?.streamId,
+    subjectId: options?.subjectId,
+    chapterId: options?.chapterId,
+    topicId: options?.topicId,
+    studyCategory: options?.studyCategory,
+  };
+
+  if (kind !== 'docx') {
+    const sigRes = await fetch('/api/admin/cloudinary/signature', {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        kind,
+        fileName: file.name,
+        mimeType: file.type || 'application/octet-stream',
+        byteSize: file.size,
+        accessLevel: syllabusMeta.accessLevel,
+      }),
+    });
+
+    if (sigRes.ok) {
+      const signed = (await sigRes.json()) as SignedCloudinaryPayloadResponse;
+      const cldResult = await uploadFormDataToCloudinaryWithProgress({
+        uploadUrl: signed.uploadUrl,
+        signed,
+        file,
+        onProgress: options?.onProgress,
+      });
+      options?.onProgress?.(96);
+      const registered = await apiJson<UploadAssetResponse>('/api/admin/cloudinary/register', {
+        method: 'POST',
+        headers: authHeaders(token),
+        body: JSON.stringify({
+          assetId: signed.assetId,
+          kind,
+          fileName: signed.sanitizedFileName || file.name,
+          mimeType: file.type || 'application/octet-stream',
+          byteSize: cldResult.bytes ?? file.size,
+          cloudinaryPublicId: cldResult.public_id || `${signed.folder}/${signed.publicId}`,
+          cloudinaryResourceType:
+            (cldResult.resource_type as 'image' | 'video' | 'raw') || signed.resourceType,
+          cloudinaryFormat: cldResult.format || '',
+          cloudinarySecureUrl: cldResult.secure_url,
+          ...syllabusMeta,
+        }),
+      });
+      options?.onProgress?.(100);
+      return registered;
+    } else if (sigRes.status !== 503) {
+      const errBody = await sigRes.json().catch(() => ({}));
+      throw new Error(
+        (typeof errBody.error === 'string' && errBody.error) ||
+          (typeof errBody.message === 'string' && errBody.message) ||
+          `Upload validation failed (${sigRes.status})`
+      );
+    }
+  }
+
   const contentBase64 = await readFileAsBase64(file);
   return sendUploadWithProgress<UploadAssetResponse>({
     url: '/api/admin/uploads',
@@ -1356,7 +1533,31 @@ export async function uploadAdminAsset(
       fileName: file.name,
       mimeType: file.type || 'application/octet-stream',
       contentBase64,
+      ...syllabusMeta,
     }),
+  });
+}
+
+export async function updateAdminAssetMetadata(
+  token: string,
+  assetId: string,
+  patch: {
+    status?: PublishStatus;
+    accessLevel?: 'public' | 'authenticated';
+    title?: string;
+    boardId?: string;
+    classLevel?: ClassLevel;
+    streamId?: string;
+    subjectId?: string;
+    chapterId?: string;
+    topicId?: string;
+    studyCategory?: string;
+  }
+): Promise<{ asset: UploadedAssetRecord }> {
+  return apiJson(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(patch),
   });
 }
 
@@ -1501,14 +1702,63 @@ export async function searchCurriculumContent(
 export interface AiServiceStatusResponse {
   aiEnabled: boolean;
   configured: boolean;
+  provider?: 'groq' | 'gemini' | 'unconfigured';
+  activeModel?: string | null;
   enabledTools: Record<AiToolMode, boolean>;
   allowImageDoubts: boolean;
   dailyStudentLimit: number;
   maxPromptChars: number;
 }
 
+export interface AdminServicesStatusResponse {
+  cloudinary: {
+    configured: boolean;
+    cloudName: string | null;
+    hasApiKey: boolean;
+    hasApiSecret: boolean;
+  };
+  groq: {
+    configured: boolean;
+    activeModel: string;
+    visionModel: string;
+    hasApiKey: boolean;
+  };
+  aiProvider: 'groq' | 'gemini' | 'unconfigured';
+  aiConfigured: boolean;
+  geminiFallbackConfigured: boolean;
+}
+
 export async function fetchAiServiceStatus(): Promise<AiServiceStatusResponse> {
   return apiJson('/api/ai/status');
+}
+
+export async function fetchAdminServicesStatus(
+  token: string
+): Promise<AdminServicesStatusResponse> {
+  return apiJson('/api/admin/services/status', { headers: authHeaders(token) });
+}
+
+export async function testAdminCloudinaryConnection(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  cloudName?: string | null;
+}> {
+  return apiJson('/api/admin/services/test-cloudinary', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function testAdminGroqConnection(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  activeModel: string;
+  availableModelCount?: number;
+}> {
+  return apiJson('/api/admin/services/test-groq', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
 }
 
 export async function fetchStudentAiConversations(
@@ -1590,6 +1840,13 @@ export async function reportAiResponseIssue(
 
 export async function fetchAdminAiOverview(token: string): Promise<{
   configured: boolean;
+  provider?: 'groq' | 'gemini' | 'unconfigured';
+  groq?: {
+    configured: boolean;
+    activeModel: string;
+    visionModel: string;
+    hasApiKey: boolean;
+  };
   config: AiFeatureConfig;
   stats: AiUsageStatistics;
   generatedContent: AiGeneratedContentReviewItem[];

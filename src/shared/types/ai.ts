@@ -120,6 +120,13 @@ export interface AiTeacherResponsePayload {
   imageReadabilityNote?: string;
   reviewStatus: AiContentReviewStatus;
   contentLabel: string;
+  providerUsed?: 'groq' | 'gemini';
+  modelUsed?: string;
+  tokenUsage?: {
+    promptTokens: number;
+    completionTokens: number;
+    totalTokens: number;
+  };
   generatedAt: string;
 }
 
@@ -186,6 +193,7 @@ export interface AiFeatureConfig {
   allowImageDoubts: boolean;
   dailyStudentLimit: number;
   maxPromptChars: number;
+  selectedModel?: string;
   updatedByUid: string;
   updatedAt: string;
 }
@@ -198,4 +206,9 @@ export interface AiUsageStatistics {
   outOfSyllabusCount: number;
   openReportsCount: number;
   pendingReviewGeneratedCount: number;
+  totalPromptTokens?: number;
+  totalCompletionTokens?: number;
+  totalTokens?: number;
+  activeProvider?: 'groq' | 'gemini' | 'unconfigured';
+  activeModel?: string;
 }

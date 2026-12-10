@@ -37,6 +37,9 @@ interface UsageEventRecord {
   toolMode: AiToolMode;
   language: AiLanguage;
   isOutOfSyllabus: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }
 
 interface PersistedAiStore {
@@ -132,6 +135,10 @@ export function updateAiFeatureConfig(
       typeof patch.maxPromptChars === 'number' && Number.isFinite(patch.maxPromptChars)
         ? Math.max(200, Math.min(8000, Math.round(patch.maxPromptChars)))
         : state.config.maxPromptChars,
+    selectedModel:
+      typeof patch.selectedModel === 'string' && patch.selectedModel.trim()
+        ? patch.selectedModel.trim().slice(0, 120)
+        : state.config.selectedModel,
     updatedByUid,
     updatedAt: new Date().toISOString(),
   };
@@ -151,6 +158,9 @@ export function recordAiUsageEvent(params: {
   toolMode: AiToolMode;
   language: AiLanguage;
   isOutOfSyllabus: boolean;
+  promptTokens?: number;
+  completionTokens?: number;
+  totalTokens?: number;
 }): void {
   ensureLoaded();
   state.usageEvents.push({
@@ -159,6 +169,9 @@ export function recordAiUsageEvent(params: {
     toolMode: params.toolMode,
     language: params.language,
     isOutOfSyllabus: params.isOutOfSyllabus,
+    promptTokens: params.promptTokens ?? 0,
+    completionTokens: params.completionTokens ?? 0,
+    totalTokens: params.totalTokens ?? 0,
   });
   if (state.usageEvents.length > 5000) {
     state.usageEvents = state.usageEvents.slice(-5000);
@@ -353,12 +366,18 @@ export function getAggregatedAiUsageStats(): AiUsageStatistics {
   const byLanguage: Record<AiLanguage, number> = { en: 0, hi: 0 };
   let requestsToday = 0;
   let outOfSyllabusCount = 0;
+  let totalPromptTokens = 0;
+  let totalCompletionTokens = 0;
+  let totalTokens = 0;
 
   for (const ev of state.usageEvents) {
     if (ev.dateKey === today) requestsToday += 1;
     byTool[ev.toolMode] = (byTool[ev.toolMode] ?? 0) + 1;
     byLanguage[ev.language] = (byLanguage[ev.language] ?? 0) + 1;
     if (ev.isOutOfSyllabus) outOfSyllabusCount += 1;
+    totalPromptTokens += ev.promptTokens ?? 0;
+    totalCompletionTokens += ev.completionTokens ?? 0;
+    totalTokens += ev.totalTokens ?? 0;
   }
 
   const openReportsCount = Object.values(state.reports).filter((r) => r.status === 'open').length;
@@ -374,6 +393,9 @@ export function getAggregatedAiUsageStats(): AiUsageStatistics {
     outOfSyllabusCount,
     openReportsCount,
     pendingReviewGeneratedCount,
+    totalPromptTokens,
+    totalCompletionTokens,
+    totalTokens,
   };
 }
 

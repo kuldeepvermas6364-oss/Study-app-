@@ -791,6 +791,8 @@ export function NormalLearningDashboard({
           topics={publishedTopics}
           notes={publishedNotes}
           pdfDocuments={publishedPdfDocuments}
+          audioLessons={publishedAudio}
+          mediaAssets={contentState?.mediaAssets ?? []}
           pyqs={verifiedPyqs}
           bookmarks={bookmarks}
           onOpenPdf={(doc) => {

@@ -1,0 +1,402 @@
+/**
+ * Central Server-Side Groq Free AI Service (Primary AI Provider)
+ *
+ * Uses Groq OpenAI-compatible Chat Completions & Models REST APIs via native `fetch`.
+ * Keeps `GROQ_API_KEY` strictly on the server (never logged or returned to clients).
+ */
+
+import crypto from 'node:crypto';
+
+export const DEFAULT_GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
+export const DEFAULT_GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+
+export const SUPPORTED_GROQ_MODELS = [
+  {
+    id: 'llama-3.3-70b-versatile',
+    label: 'Llama 3.3 70B Versatile (Recommended · Hindi & English)',
+    vision: false,
+  },
+  {
+    id: 'llama-3.1-8b-instant',
+    label: 'Llama 3.1 8B Instant (Fast Free Tier)',
+    vision: false,
+  },
+  {
+    id: 'meta-llama/llama-4-scout-17b-16e-instruct',
+    label: 'Llama 4 Scout 17B Vision (OCR & Image Doubts)',
+    vision: true,
+  },
+] as const;
+
+const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
+const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+const REQUEST_TIMEOUT_MS = 35_000;
+
+export class AiConfigurationMissingError extends Error {
+  readonly code = 'AI_CONFIG_MISSING';
+  readonly statusCode = 503;
+  constructor(
+    message = 'Groq AI service is not configured on the server. Add GROQ_API_KEY in environment variables to enable AI features.'
+  ) {
+    super(message);
+    this.name = 'AiConfigurationMissingError';
+  }
+}
+
+export class AiProviderRequestError extends Error {
+  readonly statusCode: number;
+  readonly code: string;
+  constructor(message: string, statusCode = 502, code = 'AI_PROVIDER_ERROR') {
+    super(message);
+    this.name = 'AiProviderRequestError';
+    this.statusCode = statusCode;
+    this.code = code;
+  }
+}
+
+export interface GroqTokenUsage {
+  promptTokens: number;
+  completionTokens: number;
+  totalTokens: number;
+}
+
+export interface GroqCompletionResult {
+  rawText: string;
+  model: string;
+  tokenUsage: GroqTokenUsage;
+}
+
+export type GroqMessageContentPart =
+  | { type: 'text'; text: string }
+  | { type: 'image_url'; image_url: { url: string } };
+
+export interface GroqChatMessage {
+  role: 'system' | 'user' | 'assistant';
+  content: string | GroqMessageContentPart[];
+}
+
+const inFlightDedupMap = new Map<string, Promise<GroqCompletionResult>>();
+
+export function getGroqApiKey(): string {
+  return process.env.GROQ_API_KEY?.trim() || '';
+}
+
+export function isGroqConfigured(): boolean {
+  return getGroqApiKey().length > 0;
+}
+
+export function getActiveGroqModel(preferredModel?: string, hasVisionAttachment = false): string {
+  if (hasVisionAttachment) {
+    return process.env.GROQ_VISION_MODEL?.trim() || DEFAULT_GROQ_VISION_MODEL;
+  }
+  const envModel = process.env.GROQ_MODEL?.trim();
+  if (preferredModel && SUPPORTED_GROQ_MODELS.some((m) => m.id === preferredModel)) {
+    return preferredModel;
+  }
+  return envModel || preferredModel || DEFAULT_GROQ_TEXT_MODEL;
+}
+
+export function getGroqStatus(preferredModel?: string) {
+  const configured = isGroqConfigured();
+  const activeModel = getActiveGroqModel(preferredModel, false);
+  const visionModel = getActiveGroqModel(preferredModel, true);
+  return {
+    configured,
+    provider: 'groq' as const,
+    activeModel,
+    visionModel,
+    supportedModels: SUPPORTED_GROQ_MODELS,
+  };
+}
+
+export function extractJsonObjectFromText(raw: string): Record<string, unknown> | null {
+  const trimmed = raw.trim();
+  if (!trimmed) return null;
+  try {
+    const direct = JSON.parse(trimmed);
+    if (direct && typeof direct === 'object' && !Array.isArray(direct)) {
+      return direct as Record<string, unknown>;
+    }
+  } catch {
+    // Try fenced code block or first balanced JSON object
+  }
+
+  const fencedMatch = trimmed.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fencedMatch?.[1]) {
+    try {
+      const inner = JSON.parse(fencedMatch[1].trim());
+      if (inner && typeof inner === 'object' && !Array.isArray(inner)) {
+        return inner as Record<string, unknown>;
+      }
+    } catch {
+      // Fall through
+    }
+  }
+
+  const firstBrace = trimmed.indexOf('{');
+  const lastBrace = trimmed.lastIndexOf('}');
+  if (firstBrace !== -1 && lastBrace > firstBrace) {
+    try {
+      const sliced = JSON.parse(trimmed.slice(firstBrace, lastBrace + 1));
+      if (sliced && typeof sliced === 'object' && !Array.isArray(sliced)) {
+        return sliced as Record<string, unknown>;
+      }
+    } catch {
+      return null;
+    }
+  }
+
+  return null;
+}
+
+function mapGroqHttpError(status: number, body: Record<string, unknown>, model: string): AiProviderRequestError {
+  const errObj = (body.error && typeof body.error === 'object' ? body.error : {}) as Record<string, unknown>;
+  const errMsg = typeof errObj.message === 'string' ? errObj.message : '';
+  const errCode = typeof errObj.code === 'string' ? errObj.code : '';
+  const lower = `${errMsg} ${errCode}`.toLowerCase();
+
+  if (status === 401 || status === 403 || lower.includes('invalid_api_key') || lower.includes('invalid api key')) {
+    return new AiProviderRequestError(
+      'Groq API key is invalid or unauthorized. Please verify GROQ_API_KEY in server environment settings.',
+      401,
+      'AI_KEY_INVALID'
+    );
+  }
+
+  if (
+    status === 429 ||
+    lower.includes('rate_limit') ||
+    lower.includes('rate limit') ||
+    lower.includes('quota') ||
+    lower.includes('tokens per minute') ||
+    lower.includes('requests per day')
+  ) {
+    return new AiProviderRequestError(
+      'Groq free-tier rate limit or daily token quota reached. Please wait a few seconds and try again.',
+      429,
+      'AI_RATE_LIMIT'
+    );
+  }
+
+  if (
+    status === 404 ||
+    lower.includes('model_not_found') ||
+    lower.includes('decommissioned') ||
+    lower.includes('does not exist')
+  ) {
+    return new AiProviderRequestError(
+      `Selected Groq model "${model}" is currently unavailable. Please choose another supported free model in Admin AI Settings.`,
+      400,
+      'AI_MODEL_UNAVAILABLE'
+    );
+  }
+
+  if (status === 400) {
+    return new AiProviderRequestError(
+      errMsg || 'Groq rejected the request payload. Please simplify your prompt or image size.',
+      400,
+      'AI_BAD_REQUEST'
+    );
+  }
+
+  return new AiProviderRequestError(
+    errMsg || `Groq AI service returned HTTP ${status}. Please retry shortly.`,
+    502,
+    'AI_UPSTREAM_ERROR'
+  );
+}
+
+export async function callGroqChatCompletion(params: {
+  messages: GroqChatMessage[];
+  model?: string;
+  hasVisionAttachment?: boolean;
+  expectJsonObject?: boolean;
+  temperature?: number;
+  maxTokens?: number;
+  dedupKeySeed?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<GroqCompletionResult> {
+  const apiKey = getGroqApiKey();
+  if (!apiKey) {
+    throw new AiConfigurationMissingError();
+  }
+
+  const model = getActiveGroqModel(params.model, Boolean(params.hasVisionAttachment));
+  const fetchFn = params.fetchImpl ?? fetch;
+
+  const dedupKey = params.dedupKeySeed
+    ? crypto
+        .createHash('sha1')
+        .update(`${model}:${params.dedupKeySeed}`)
+        .digest('hex')
+    : null;
+
+  if (dedupKey && inFlightDedupMap.has(dedupKey)) {
+    return inFlightDedupMap.get(dedupKey)!;
+  }
+
+  const execute = async (): Promise<GroqCompletionResult> => {
+    const requestPayload: Record<string, unknown> = {
+      model,
+      messages: params.messages,
+      temperature: params.temperature ?? 0.25,
+      max_tokens: params.maxTokens ?? 2048,
+    };
+
+    if (params.expectJsonObject && !params.hasVisionAttachment) {
+      requestPayload.response_format = { type: 'json_object' };
+    }
+
+    let lastErr: AiProviderRequestError | null = null;
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+      try {
+        const response = await fetchFn(GROQ_CHAT_URL, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${apiKey}`,
+          },
+          body: JSON.stringify(requestPayload),
+          signal: controller.signal,
+        });
+
+        const parsedBody = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+        if (!response.ok) {
+          const mapped = mapGroqHttpError(response.status, parsedBody, model);
+          if (mapped.statusCode === 401 || mapped.statusCode === 429 || mapped.statusCode === 400) {
+            throw mapped;
+          }
+          lastErr = mapped;
+          if (attempt === 0) continue;
+          throw mapped;
+        }
+
+        const choices = Array.isArray(parsedBody.choices) ? parsedBody.choices : [];
+        const firstChoice = (choices[0] ?? {}) as Record<string, unknown>;
+        const messageObj = (firstChoice.message ?? {}) as Record<string, unknown>;
+        const rawText = typeof messageObj.content === 'string' ? messageObj.content.trim() : '';
+        if (!rawText) {
+          throw new AiProviderRequestError('Groq returned an empty response. Please retry.', 502, 'AI_EMPTY_RESPONSE');
+        }
+
+        const usageRaw = (parsedBody.usage ?? {}) as Record<string, unknown>;
+        const promptTokens = Number(usageRaw.prompt_tokens ?? 0) || 0;
+        const completionTokens = Number(usageRaw.completion_tokens ?? 0) || 0;
+        const totalTokens = Number(usageRaw.total_tokens ?? promptTokens + completionTokens) || 0;
+
+        return {
+          rawText,
+          model: typeof parsedBody.model === 'string' ? parsedBody.model : model,
+          tokenUsage: {
+            promptTokens,
+            completionTokens,
+            totalTokens,
+          },
+        };
+      } catch (err: unknown) {
+        if (err instanceof AiProviderRequestError || err instanceof AiConfigurationMissingError) {
+          throw err;
+        }
+        const isTimeout = err instanceof Error && err.name === 'AbortError';
+        const mapped = isTimeout
+          ? new AiProviderRequestError(
+              'Groq AI request timed out after 35 seconds. Please retry with a shorter question.',
+              504,
+              'AI_TIMEOUT'
+            )
+          : new AiProviderRequestError(
+              `Network failure communicating with Groq AI: ${err instanceof Error ? err.message : 'Unknown error'}`,
+              502,
+              'AI_NETWORK_ERROR'
+            );
+        lastErr = mapped;
+        if (attempt === 0 && !isTimeout) continue;
+        throw mapped;
+      } finally {
+        clearTimeout(timer);
+      }
+    }
+
+    throw lastErr ?? new AiProviderRequestError('Groq AI request failed.', 502);
+  };
+
+  const promise = execute();
+  if (dedupKey) {
+    inFlightDedupMap.set(dedupKey, promise);
+    promise.finally(() => {
+      inFlightDedupMap.delete(dedupKey);
+    }).catch(() => {});
+  }
+  return promise;
+}
+
+export async function testGroqConnection(
+  preferredModel?: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  activeModel: string;
+  availableModelsCount: number;
+  message: string;
+}> {
+  const apiKey = getGroqApiKey();
+  const activeModel = getActiveGroqModel(preferredModel, false);
+  if (!apiKey) {
+    return {
+      ok: false,
+      latencyMs: 0,
+      activeModel,
+      availableModelsCount: 0,
+      message: 'GROQ_API_KEY is missing in the server environment. Add it in Vercel/server settings.',
+    };
+  }
+
+  const start = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 10_000);
+  try {
+    const res = await fetchImpl(GROQ_MODELS_URL, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    const latencyMs = Date.now() - start;
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const mapped = mapGroqHttpError(res.status, body, activeModel);
+      return {
+        ok: false,
+        latencyMs,
+        activeModel,
+        availableModelsCount: 0,
+        message: mapped.message,
+      };
+    }
+
+    const models = Array.isArray(body.data) ? (body.data as Array<{ id?: string }>) : [];
+    const modelAvailable = models.some((m) => m.id === activeModel);
+    return {
+      ok: true,
+      latencyMs,
+      activeModel,
+      availableModelsCount: models.length,
+      message: modelAvailable
+        ? `Connected to Groq (${models.length} models ready, active: ${activeModel}, ${latencyMs} ms).`
+        : `Connected to Groq (${models.length} models), note: configured model "${activeModel}" was not listed in account models.`,
+    };
+  } catch (err: unknown) {
+    const latencyMs = Date.now() - start;
+    return {
+      ok: false,
+      latencyMs,
+      activeModel,
+      availableModelsCount: 0,
+      message: err instanceof Error ? err.message : 'Unable to reach Groq API.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}

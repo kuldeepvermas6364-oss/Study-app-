@@ -11,7 +11,10 @@ import {
   Video,
 } from 'lucide-react';
 import { useCallback, useMemo, useState } from 'react';
+import { useAuth } from '../../context/AuthContext.tsx';
+import type { PublishedMediaAsset } from '../../services/apiClient.ts';
 import type {
+  AudioContentItem,
   Chapter,
   LearningMode,
   PdfDocument,
@@ -22,6 +25,7 @@ import type {
 } from '../../shared/types/academic.ts';
 import type { AccessibilityPreferences } from '../../shared/types/accessibility.ts';
 import type { RichStudentBookmark } from '../../shared/types/student.ts';
+import { AssetPreviewModal } from '../admin/AdminSharedUi.tsx';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
@@ -72,6 +76,8 @@ interface StudyMaterialHubProps {
   topics: Topic[];
   notes: StudyNote[];
   pdfDocuments: PdfDocument[];
+  audioLessons?: AudioContentItem[];
+  mediaAssets?: PublishedMediaAsset[];
   pyqs: PyqQuestion[];
   bookmarks: RichStudentBookmark[];
   onOpenPdf: (doc: { assetId: string; title: string; subjectId?: string; chapterId?: string; pageNumber?: number }) => void;
@@ -92,6 +98,8 @@ export function StudyMaterialHub({
   topics,
   notes,
   pdfDocuments,
+  audioLessons = [],
+  mediaAssets = [],
   pyqs,
   bookmarks,
   onOpenPdf,
@@ -102,6 +110,13 @@ export function StudyMaterialHub({
   onToggleBookmark,
   onAnnounce,
 }: StudyMaterialHubProps) {
+  const { getFreshToken } = useAuth();
+  const [previewMedia, setPreviewMedia] = useState<{
+    assetId: string;
+    title: string;
+    kind: 'video' | 'image';
+    token: string | null;
+  } | null>(null);
   const [activeCategory, setActiveCategory] = useState<StudyMaterialCategoryKey>('all');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string>('all');
   const [selectedChapterId, setSelectedChapterId] = useState<string>('all');
@@ -166,6 +181,57 @@ export function StudyMaterialHub({
       });
     }
 
+    for (const aud of audioLessons) {
+      list.push({
+        id: `aud-${aud.id}`,
+        category: 'audio_lessons',
+        title: aud.title,
+        subtitle: `Audio Lesson (${aud.languageCode}) · ${subjectLookup.get(aud.subjectId ?? '') ?? 'Curriculum'}`,
+        subjectId: aud.subjectId ?? '',
+        chapterId: aud.chapterId,
+        snippet: aud.description || aud.transcriptText?.slice(0, 140),
+        rawObject: aud,
+      });
+    }
+
+    const linkedPdfAssetIds = new Set(pdfDocuments.map((p) => p.pdfAssetId));
+    const linkedAudioAssetIds = new Set(audioLessons.map((a) => a.audioAssetId).filter(Boolean));
+    const validCategories = new Set<string>(STUDY_MATERIAL_CATEGORIES.map((c) => c.id));
+
+    for (const asset of mediaAssets) {
+      if (asset.kind === 'pdf' && linkedPdfAssetIds.has(asset.id)) continue;
+      if (asset.kind === 'audio' && linkedAudioAssetIds.has(asset.id)) continue;
+
+      let mappedCategory: StudyMaterialCategoryKey = 'notes';
+      if (asset.studyCategory && validCategories.has(asset.studyCategory)) {
+        mappedCategory = asset.studyCategory as StudyMaterialCategoryKey;
+      } else if (asset.kind === 'video') {
+        mappedCategory = 'video_lessons';
+      } else if (asset.kind === 'audio') {
+        mappedCategory = 'audio_lessons';
+      } else if (asset.kind === 'pdf') {
+        mappedCategory = 'pdf';
+      } else if (asset.kind === 'image') {
+        mappedCategory = 'diagrams';
+      }
+
+      list.push({
+        id: `asset-${asset.id}`,
+        category: mappedCategory,
+        title: asset.title || asset.fileName,
+        subtitle: `${asset.kind.toUpperCase()} Media (${Math.max(1, Math.round(asset.byteSize / 1024))} KB) · ${
+          subjectLookup.get(asset.subjectId ?? '') ?? 'Curriculum'
+        }`,
+        subjectId: asset.subjectId ?? '',
+        chapterId: asset.chapterId,
+        snippet:
+          asset.accessLevel === 'authenticated'
+            ? 'Authenticated student media asset'
+            : `${asset.fileName}`,
+        rawObject: asset,
+      });
+    }
+
     for (const b of bookmarks) {
       list.push({
         id: `bm-${b.id}`,
@@ -180,7 +246,7 @@ export function StudyMaterialHub({
     }
 
     return list;
-  }, [notes, pdfDocuments, pyqs, bookmarks, subjectLookup]);
+  }, [notes, pdfDocuments, pyqs, audioLessons, mediaAssets, bookmarks, subjectLookup]);
 
   const filteredItems = useMemo(() => {
     return unifiedItems.filter((item) => {
@@ -191,6 +257,8 @@ export function StudyMaterialHub({
           if (item.category !== 'pdf') return false;
         } else if (activeCategory === 'mcq' || activeCategory === 'practice') {
           if (item.category !== 'pyq') return false;
+        } else if (activeCategory === 'recorded_lectures') {
+          if (item.category !== 'video_lessons') return false;
         } else {
           return false;
         }
@@ -222,6 +290,15 @@ export function StudyMaterialHub({
 
   return (
     <div className="space-y-6 pb-12">
+      {previewMedia && (
+        <AssetPreviewModal
+          assetId={previewMedia.assetId}
+          title={previewMedia.title}
+          kind={previewMedia.kind}
+          token={previewMedia.token}
+          onClose={() => setPreviewMedia(null)}
+        />
+      )}
       <div className="sticky top-16 z-20 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-b border-slate-200 dark:border-slate-800 shadow-xs">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-3">
           <nav
@@ -365,9 +442,35 @@ export function StudyMaterialHub({
                     <Button
                       variant="primary"
                       onClick={() => {
-                        if (item.category === 'notes' || item.rawObject.contentMarkdown) {
+                        if (item.rawObject?.deliveryUrl && (item.rawObject.kind === 'video' || item.rawObject.kind === 'image')) {
+                          void getFreshToken()
+                            .catch(() => null)
+                            .then((tok) => {
+                              setPreviewMedia({
+                                assetId: item.rawObject.id,
+                                title: item.title,
+                                kind: item.rawObject.kind === 'video' ? 'video' : 'image',
+                                token: tok ?? null,
+                              });
+                            });
+                        } else if (item.rawObject?.deliveryUrl && item.rawObject.kind === 'audio') {
+                          onStartAudio(item.rawObject.id, item.title, undefined, item.rawObject.deliveryUrl);
+                        } else if (item.rawObject?.transcriptText !== undefined || item.rawObject?.audioAssetId) {
+                          onStartAudio(
+                            item.rawObject.id,
+                            item.title,
+                            item.rawObject.transcriptText,
+                            item.rawObject.audioAssetId
+                              ? `/api/files/${encodeURIComponent(item.rawObject.audioAssetId)}`
+                              : undefined
+                          );
+                        } else if (item.category === 'notes' || item.rawObject.contentMarkdown) {
                           onOpenNote(item.rawObject);
-                        } else if (item.category === 'pdf' || item.rawObject.pdfAssetId) {
+                        } else if (
+                          item.category === 'pdf' ||
+                          item.rawObject.pdfAssetId ||
+                          (item.rawObject?.deliveryUrl && item.rawObject.kind === 'pdf')
+                        ) {
                           onOpenPdf({
                             assetId: item.rawObject.pdfAssetId || item.rawObject.id,
                             title: item.title,

@@ -1,7 +1,9 @@
 /**
  * Validated Asset Delivery Route (/api/files/:assetId)
- * Streams persisted PDFs, audio files, DOCX downloads, and subject icons safely.
- * Draft/unpublished assets require a verified administrator Bearer token.
+ * Streams persisted PDFs, audio, videos, DOCX downloads, images, and icons safely.
+ * - Draft/unpublished assets require a verified administrator Bearer token.
+ * - Authenticated-only assets require a verified student or admin Bearer token.
+ * - Supports HTTP Range streaming for Cloudinary audio/video lessons.
  */
 
 import { Router } from 'express';
@@ -12,6 +14,7 @@ import {
   resolveAdminRole,
   verifyFirebaseIdToken,
 } from '../middleware/auth.ts';
+import { buildCloudinaryDeliveryUrl } from '../services/cloudinaryService.ts';
 import {
   firestoreGetDocument,
   firestoreQueryPublished,
@@ -28,26 +31,39 @@ filesRouter.get('/:assetId', async (req, res) => {
     return;
   }
 
+  let verifiedUid: string | undefined;
   let adminBearer: string | undefined;
   const rawToken = extractBearerToken(req.headers.authorization);
   if (rawToken) {
     try {
       const identity = await verifyFirebaseIdToken(rawToken);
+      verifiedUid = identity.uid;
       const role = await resolveAdminRole(identity);
       if (role) {
         adminBearer = identity.bearerToken;
       }
     } catch {
+      verifiedUid = undefined;
       adminBearer = undefined;
     }
   }
 
   try {
-    const asset = await firestoreGetDocument<UploadedAssetRecord>(
-      'uploaded_assets',
-      assetId,
-      adminBearer
-    );
+    let asset: UploadedAssetRecord | null = null;
+    try {
+      asset = await firestoreGetDocument<UploadedAssetRecord>(
+        'uploaded_assets',
+        assetId,
+        adminBearer
+      );
+    } catch (lookupErr: unknown) {
+      const msg = lookupErr instanceof Error ? lookupErr.message : '';
+      if (msg.includes('(403)') || msg.includes('PERMISSION_DENIED')) {
+        res.status(404).json({ error: 'Asset not found or access denied.' });
+        return;
+      }
+      throw lookupErr;
+    }
 
     if (!asset) {
       res.status(404).json({ error: 'Asset not found or access denied.' });
@@ -56,6 +72,70 @@ filesRouter.get('/:assetId', async (req, res) => {
 
     if (asset.status !== 'published' && !adminBearer) {
       res.status(403).json({ error: 'Unpublished assets require administrator authorization.' });
+      return;
+    }
+
+    if (asset.accessLevel === 'authenticated' && !verifiedUid && !adminBearer) {
+      res.status(401).json({ error: 'Sign in required to access this restricted study resource.' });
+      return;
+    }
+
+    if (asset.storageProvider === 'cloudinary' && asset.cloudinaryPublicId) {
+      const deliveryUrl = buildCloudinaryDeliveryUrl({
+        publicId: asset.cloudinaryPublicId,
+        resourceType:
+          asset.cloudinaryResourceType ??
+          (asset.kind === 'audio' || asset.kind === 'video'
+            ? 'video'
+            : asset.kind === 'image' || asset.kind === 'icon'
+            ? 'image'
+            : 'raw'),
+        format: asset.cloudinaryFormat,
+        deliveryType: asset.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
+        secureUrl: asset.cloudinarySecureUrl,
+      });
+
+      if (!deliveryUrl) {
+        res.status(404).json({ error: 'Cloudinary delivery URL unavailable for this asset.' });
+        return;
+      }
+
+      const upstreamHeaders: Record<string, string> = {};
+      if (typeof req.headers.range === 'string') {
+        upstreamHeaders.Range = req.headers.range;
+      }
+
+      const cloudRes = await fetch(deliveryUrl, { headers: upstreamHeaders });
+      if (!cloudRes.ok && cloudRes.status !== 206) {
+        res.status(cloudRes.status === 404 ? 404 : 502).json({
+          error: `Unable to stream asset from media storage (${cloudRes.status}).`,
+        });
+        return;
+      }
+
+      const contentType =
+        asset.mimeType || cloudRes.headers.get('content-type') || 'application/octet-stream';
+      res.status(cloudRes.status === 206 ? 206 : 200);
+      res.setHeader('Content-Type', contentType);
+      res.setHeader('X-Content-Type-Options', 'nosniff');
+      res.setHeader(
+        'Content-Disposition',
+        asset.kind === 'docx'
+          ? `attachment; filename="${asset.fileName}"`
+          : `inline; filename="${asset.fileName}"`
+      );
+      const acceptRanges = cloudRes.headers.get('accept-ranges');
+      const contentRange = cloudRes.headers.get('content-range');
+      const contentLength = cloudRes.headers.get('content-length');
+      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
+      if (contentRange) res.setHeader('Content-Range', contentRange);
+      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (asset.accessLevel === 'authenticated' || asset.status !== 'published') {
+        res.setHeader('Cache-Control', 'private, no-store');
+      }
+
+      const binary = Buffer.from(await cloudRes.arrayBuffer());
+      res.send(binary);
       return;
     }
 

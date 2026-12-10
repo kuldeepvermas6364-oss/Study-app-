@@ -1,8 +1,9 @@
 /**
- * Server-Side Gemini AI Study Assistant & Personalized AI Teacher Service
+ * Server-Side AI Study Assistant & Personalized AI Teacher Service
  *
- * Uses @google/genai server-side exclusively with GEMINI_API_KEY from process.env.
- * Never returns simulated/hardcoded model outputs if configuration or API fails.
+ * Primary provider: Groq Free API (`GROQ_API_KEY` / `GROQ_MODEL`, default `llama-3.3-70b-versatile`,
+ * vision `meta-llama/llama-4-scout-17b-16e-instruct`).
+ * Falls back to Gemini only if `GROQ_API_KEY` is unset and `GEMINI_API_KEY` is explicitly present.
  */
 
 import { GoogleGenAI, ThinkingLevel, Type, type ContentListUnion, type Schema } from '@google/genai';
@@ -20,40 +21,42 @@ import type {
   AiToolMode,
   AiVerifiedSourceRef,
 } from '../../shared/types/ai.ts';
+import {
+  AiConfigurationMissingError,
+  AiProviderRequestError,
+  callGroqChatCompletion,
+  extractJsonObjectFromText,
+  getActiveGroqModel,
+  isGroqConfigured,
+  type GroqChatMessage,
+  type GroqTokenUsage,
+} from './groqAiService.ts';
 
-export class AiConfigurationMissingError extends Error {
-  readonly code = 'AI_CONFIG_MISSING';
-  readonly statusCode = 503;
-  constructor(
-    message = 'Gemini AI service is not configured on the server. Add GEMINI_API_KEY in Settings > Secrets to enable the AI Study Assistant.'
-  ) {
-    super(message);
-    this.name = 'AiConfigurationMissingError';
-  }
-}
+export { AiConfigurationMissingError, AiProviderRequestError, isGroqConfigured };
 
-export class AiProviderRequestError extends Error {
-  readonly statusCode: number;
-  readonly code: string;
-  constructor(message: string, statusCode = 502, code = 'AI_PROVIDER_ERROR') {
-    super(message);
-    this.name = 'AiProviderRequestError';
-    this.statusCode = statusCode;
-    this.code = code;
-  }
-}
-
-const DEFAULT_MODEL = 'gemini-4-hydrogen';
-const REQUEST_TIMEOUT_MS = 35000;
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const REQUEST_TIMEOUT_MS = 35_000;
 
 export function isGeminiConfigured(): boolean {
   return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
 }
 
+export function isAnyAiConfigured(): boolean {
+  return isGroqConfigured() || isGeminiConfigured();
+}
+
+export function getPrimaryAiProvider(): 'groq' | 'gemini' | 'unconfigured' {
+  if (isGroqConfigured()) return 'groq';
+  if (isGeminiConfigured()) return 'gemini';
+  return 'unconfigured';
+}
+
 function getGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
-    throw new AiConfigurationMissingError();
+    throw new AiConfigurationMissingError(
+      'AI Teacher requires GROQ_API_KEY configured on the server.'
+    );
   }
   return new GoogleGenAI({
     apiKey,
@@ -141,6 +144,8 @@ export interface GenerateTeacherParams {
   difficulty?: DifficultyLevel;
   studentProgressSummary?: string;
   recentMessages?: AiChatMessage[];
+  selectedModel?: string;
+  studentUidForDedup?: string;
   imageAttachment?: {
     base64Data: string;
     mimeType: string;
@@ -166,21 +171,26 @@ function normalizeSourceClassification(
   return hasVerified ? 'mixed_verified_and_general' : 'general_knowledge_out_of_syllabus';
 }
 
-function mapProviderError(err: unknown): AiProviderRequestError {
-  if (err instanceof AiConfigurationMissingError) {
-    throw err;
+function mapGeminiError(err: unknown): AiProviderRequestError {
+  if (err instanceof AiConfigurationMissingError || err instanceof AiProviderRequestError) {
+    return err;
   }
   const msg = err instanceof Error ? err.message : String(err);
-  if (msg.includes('API_KEY_INVALID') || msg.includes('PERMISSION_DENIED') || msg.includes('401') || msg.includes('403')) {
+  if (
+    msg.includes('API_KEY_INVALID') ||
+    msg.includes('PERMISSION_DENIED') ||
+    msg.includes('401') ||
+    msg.includes('403')
+  ) {
     return new AiProviderRequestError(
-      'Gemini API key is invalid or unauthorized. Please check Settings > Secrets.',
+      'AI API key is invalid or unauthorized. Please verify server environment secrets.',
       401,
       'AI_KEY_INVALID'
     );
   }
   if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
     return new AiProviderRequestError(
-      'Gemini AI rate limit or quota reached. Please wait a moment and try again.',
+      'AI rate limit or quota reached. Please wait a moment and try again.',
       429,
       'AI_RATE_LIMIT'
     );
@@ -195,109 +205,15 @@ function mapProviderError(err: unknown): AiProviderRequestError {
   return new AiProviderRequestError(`AI Teacher service error: ${msg}`, 502, 'AI_UPSTREAM_ERROR');
 }
 
-export async function generateAiTeacherResponse(
-  params: GenerateTeacherParams
-): Promise<AiTeacherResponsePayload> {
-  const ai = getGeminiClient();
-  const systemInstruction = buildTeacherSystemInstruction({
-    context: params.context,
-    toolMode: params.toolMode,
-    notesFormat: params.notesFormat,
-    practiceType: params.practiceType,
-    difficulty: params.difficulty,
-    studentProgressSummary: params.studentProgressSummary,
-  });
-
-  const historyLines = (params.recentMessages ?? [])
-    .slice(-6)
-    .map((m) => `${m.role === 'student' ? 'Student' : 'Teacher'}: ${m.text.slice(0, 600)}`)
-    .join('\n');
-
-  const fullUserPrompt = [
-    params.groundingTextBlock,
-    historyLines ? `Recent Conversation Context:\n${historyLines}` : '',
-    `Student Request (${params.toolMode}):\n${params.prompt}`,
-  ]
-    .filter(Boolean)
-    .join('\n\n---\n\n');
-
-  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-  if (params.imageAttachment) {
-    parts.push({
-      inlineData: {
-        mimeType: params.imageAttachment.mimeType,
-        data: params.imageAttachment.base64Data,
-      },
-    });
-  }
-  parts.push({ text: fullUserPrompt });
-
-  const contents: ContentListUnion = { parts };
-
-  const invokeWithTimeout = async () => {
-    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
-    try {
-      const callPromise = ai.models.generateContent({
-        model: DEFAULT_MODEL,
-        contents,
-        config: {
-          systemInstruction,
-          responseMimeType: 'application/json',
-          responseSchema: TEACHER_RESPONSE_SCHEMA,
-          thinkingConfig: {
-            thinkingLevel: ThinkingLevel.LOW,
-          },
-        },
-      });
-      const timeoutPromise = new Promise<never>((_, reject) => {
-        timeoutHandle = setTimeout(() => {
-          reject(new Error('TIMEOUT: AI request exceeded 35 seconds'));
-        }, REQUEST_TIMEOUT_MS);
-      });
-      return await Promise.race([callPromise, timeoutPromise]);
-    } finally {
-      if (timeoutHandle) clearTimeout(timeoutHandle);
-    }
-  };
-
-  let rawResponseText = '';
-  let lastError: unknown = null;
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const response = await invokeWithTimeout();
-      rawResponseText = (response.text ?? '').trim();
-      if (rawResponseText) break;
-    } catch (err: unknown) {
-      lastError = err;
-      const mapped = mapProviderError(err);
-      if (mapped.statusCode === 401 || mapped.statusCode === 429) {
-        throw mapped;
-      }
-      if (attempt === 1) throw mapped;
-    }
-  }
-
-  if (!rawResponseText) {
-    if (lastError) throw mapProviderError(lastError);
-    throw new AiProviderRequestError('Gemini returned an empty response. Please retry.', 502);
-  }
-
-  let parsed: Record<string, unknown> = {};
-  try {
-    parsed = JSON.parse(rawResponseText) as Record<string, unknown>;
-  } catch {
-    parsed = {
-      answerMarkdown: rawResponseText,
-      spokenSummary: rawResponseText.replace(/[#*_`]/g, ' ').trim(),
-      sourceClassification:
-        params.verifiedSourcesUsed.length > 0
-          ? 'mixed_verified_and_general'
-          : 'general_knowledge_out_of_syllabus',
-      isOutOfSyllabus: false,
-    };
-  }
-
-  const hasVerified = params.verifiedSourcesUsed.length > 0;
+function normalizeTeacherPayload(params: {
+  parsed: Record<string, unknown>;
+  input: GenerateTeacherParams;
+  providerUsed: 'groq' | 'gemini';
+  modelUsed: string;
+  tokenUsage?: GroqTokenUsage;
+}): AiTeacherResponsePayload {
+  const { parsed, input } = params;
+  const hasVerified = input.verifiedSourcesUsed.length > 0;
   const isOutOfSyllabus = Boolean(parsed.isOutOfSyllabus);
   const sourceClassification = normalizeSourceClassification(
     parsed.sourceClassification,
@@ -305,8 +221,8 @@ export async function generateAiTeacherResponse(
     isOutOfSyllabus
   );
 
-  const practiceDifficulty: DifficultyLevel = params.difficulty ?? 'medium';
-  const practiceQType: AiPracticeQuestionType = params.practiceType ?? 'mcq';
+  const practiceDifficulty: DifficultyLevel = input.difficulty ?? 'medium';
+  const practiceQType: AiPracticeQuestionType = input.practiceType ?? 'mcq';
   const rawQuestions = Array.isArray(parsed.generatedQuestions) ? parsed.generatedQuestions : [];
   const generatedQuestions: AiGeneratedPracticeItem[] = rawQuestions
     .slice(0, 5)
@@ -322,11 +238,12 @@ export async function generateAiTeacherResponse(
           : [],
         correctAnswer: typeof item.correctAnswer === 'string' ? item.correctAnswer : '',
         explanation: typeof item.explanation === 'string' ? item.explanation : '',
-        concept: typeof item.concept === 'string' ? item.concept : params.context.topicTitle || 'Core Concept',
+        concept:
+          typeof item.concept === 'string' ? item.concept : input.context.topicTitle || 'Core Concept',
         relatedChapterOrTopic:
           typeof item.relatedChapterOrTopic === 'string'
             ? item.relatedChapterOrTopic
-            : params.context.chapterTitle || params.context.subjectName || 'Selected Syllabus',
+            : input.context.chapterTitle || input.context.subjectName || 'Selected Syllabus',
         isSubjectiveModelFeedback: !['mcq', 'numerical'].includes(practiceQType),
         label: 'AI-Generated Practice Question (Not an Official PYQ)' as const,
       };
@@ -334,9 +251,9 @@ export async function generateAiTeacherResponse(
     .filter((q) => q.questionText.trim().length > 0);
 
   const contentLabel =
-    params.toolMode === 'notes_generator'
+    input.toolMode === 'notes_generator'
       ? 'AI Generated Notes (Unverified · Not Official Board Material)'
-      : params.toolMode === 'practice_generator'
+      : input.toolMode === 'practice_generator'
       ? 'AI-Generated Practice Questions (Not Official PYQs)'
       : hasVerified
       ? 'Grounded in Verified VidyaSetu Content + AI Teacher Explanation'
@@ -358,10 +275,10 @@ export async function generateAiTeacherResponse(
       : undefined;
 
   return {
-    requestId: createSafeId('aireq', params.toolMode.slice(0, 6)),
-    toolMode: params.toolMode,
-    language: params.context.language,
-    explanationLevel: params.context.explanationLevel,
+    requestId: createSafeId('aireq', input.toolMode.slice(0, 6)),
+    toolMode: input.toolMode,
+    language: input.context.language,
+    explanationLevel: input.context.explanationLevel,
     answerMarkdown,
     spokenSummary,
     structured: structuredRaw
@@ -397,7 +314,7 @@ export async function generateAiTeacherResponse(
       : undefined,
     generatedQuestions: generatedQuestions.length > 0 ? generatedQuestions : undefined,
     sourceClassification,
-    verifiedSourcesUsed: params.verifiedSourcesUsed,
+    verifiedSourcesUsed: input.verifiedSourcesUsed,
     isOutOfSyllabus,
     syllabusNotice:
       typeof parsed.syllabusNotice === 'string' && parsed.syllabusNotice.trim()
@@ -405,16 +322,193 @@ export async function generateAiTeacherResponse(
         : !hasVerified
         ? 'No published VidyaSetu material is stored for this chapter yet; this explanation uses general curriculum knowledge and should be cross-checked with your board textbook.'
         : undefined,
-    imageReadable:
-      params.imageAttachment
-        ? typeof parsed.imageReadable === 'boolean'
-          ? parsed.imageReadable
-          : true
-        : undefined,
+    imageReadable: input.imageAttachment
+      ? typeof parsed.imageReadable === 'boolean'
+        ? parsed.imageReadable
+        : true
+      : undefined,
     imageReadabilityNote:
       typeof parsed.imageReadabilityNote === 'string' ? parsed.imageReadabilityNote : undefined,
     reviewStatus: 'ai_generated',
     contentLabel,
+    providerUsed: params.providerUsed,
+    modelUsed: params.modelUsed,
+    tokenUsage: params.tokenUsage,
     generatedAt: new Date().toISOString(),
   };
+}
+
+export async function generateAiTeacherResponse(
+  params: GenerateTeacherParams
+): Promise<AiTeacherResponsePayload> {
+  const systemInstruction = buildTeacherSystemInstruction({
+    context: params.context,
+    toolMode: params.toolMode,
+    notesFormat: params.notesFormat,
+    practiceType: params.practiceType,
+    difficulty: params.difficulty,
+    studentProgressSummary: params.studentProgressSummary,
+  });
+
+  const historyLines = (params.recentMessages ?? [])
+    .slice(-6)
+    .map((m) => `${m.role === 'student' ? 'Student' : 'Teacher'}: ${m.text.slice(0, 600)}`)
+    .join('\n');
+
+  const fullUserPrompt = [
+    params.groundingTextBlock,
+    historyLines ? `Recent Conversation Context:\n${historyLines}` : '',
+    `Student Request (${params.toolMode}):\n${params.prompt}`,
+  ]
+    .filter(Boolean)
+    .join('\n\n---\n\n');
+
+  // Primary Provider: Groq Free API
+  if (isGroqConfigured()) {
+    const jsonInstruction = [
+      systemInstruction,
+      '',
+      'OUTPUT FORMAT (STRICT JSON OBJECT ONLY):',
+      'Return valid JSON matching this exact structure (no trailing commas or extra prose outside JSON):',
+      '{',
+      '  "answerMarkdown": "Complete educational response in requested language with clear Markdown headings/steps",',
+      '  "spokenSummary": "Plain natural-speech summary for screen readers & TTS without Markdown symbols",',
+      '  "sourceClassification": "verified_vidyasetu" | "mixed_verified_and_general" | "general_knowledge_out_of_syllabus",',
+      '  "isOutOfSyllabus": boolean,',
+      '  "syllabusNotice": "Optional clarification string",',
+      '  "imageReadable": boolean,',
+      '  "imageReadabilityNote": "Optional note if an image is blurry",',
+      '  "structured": { "definition": "...", "mainIdea": "...", "stepByStepExplanation": ["..."], "examples": ["..."], "importantPoints": ["..."], "formulas": ["..."], "accessibleDiagramDescription": "...", "shortSummary": "...", "whyOtherOptionsIncorrect": ["..."], "studentMistakeAnalysis": "..." },',
+      '  "generatedQuestions": [{ "questionText": "...", "options": ["..."], "correctAnswer": "...", "explanation": "...", "concept": "...", "relatedChapterOrTopic": "..." }]',
+      '}',
+    ].join('\n');
+
+    const hasImage = Boolean(params.imageAttachment);
+    const userContent: GroqChatMessage['content'] = hasImage
+      ? [
+          {
+            type: 'image_url',
+            image_url: {
+              url: `data:${params.imageAttachment!.mimeType};base64,${params.imageAttachment!.base64Data}`,
+            },
+          },
+          { type: 'text', text: fullUserPrompt },
+        ]
+      : fullUserPrompt;
+
+    const result = await callGroqChatCompletion({
+      messages: [
+        { role: 'system', content: jsonInstruction },
+        { role: 'user', content: userContent },
+      ],
+      model: getActiveGroqModel(params.selectedModel, hasImage),
+      hasVisionAttachment: hasImage,
+      expectJsonObject: !hasImage,
+      dedupKeySeed: `${params.studentUidForDedup ?? 'anon'}:${params.toolMode}:${params.context.language}:${params.prompt.slice(0, 250)}:${hasImage ? 'img' : 'txt'}`,
+    });
+
+    const parsedJson = extractJsonObjectFromText(result.rawText);
+    const parsed: Record<string, unknown> = parsedJson ?? {
+      answerMarkdown: result.rawText,
+      spokenSummary: result.rawText.replace(/[#*_`]/g, ' ').trim(),
+      sourceClassification:
+        params.verifiedSourcesUsed.length > 0
+          ? 'mixed_verified_and_general'
+          : 'general_knowledge_out_of_syllabus',
+      isOutOfSyllabus: false,
+    };
+
+    return normalizeTeacherPayload({
+      parsed,
+      input: params,
+      providerUsed: 'groq',
+      modelUsed: result.model,
+      tokenUsage: result.tokenUsage,
+    });
+  }
+
+  // Optional Gemini fallback only when GROQ_API_KEY is absent & GEMINI_API_KEY is explicitly configured
+  if (!isGeminiConfigured()) {
+    throw new AiConfigurationMissingError(
+      'Groq AI service is not configured on the server. Add GROQ_API_KEY in environment variables.'
+    );
+  }
+
+  const ai = getGeminiClient();
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
+  if (params.imageAttachment) {
+    parts.push({
+      inlineData: {
+        mimeType: params.imageAttachment.mimeType,
+        data: params.imageAttachment.base64Data,
+      },
+    });
+  }
+  parts.push({ text: fullUserPrompt });
+  const contents: ContentListUnion = { parts };
+
+  const invokeWithTimeout = async () => {
+    let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const callPromise = ai.models.generateContent({
+        model: DEFAULT_GEMINI_MODEL,
+        contents,
+        config: {
+          systemInstruction,
+          responseMimeType: 'application/json',
+          responseSchema: TEACHER_RESPONSE_SCHEMA,
+          thinkingConfig: {
+            thinkingLevel: ThinkingLevel.LOW,
+          },
+        },
+      });
+      const timeoutPromise = new Promise<never>((_, reject) => {
+        timeoutHandle = setTimeout(() => {
+          reject(new Error('TIMEOUT: AI request exceeded 35 seconds'));
+        }, REQUEST_TIMEOUT_MS);
+      });
+      return await Promise.race([callPromise, timeoutPromise]);
+    } finally {
+      if (timeoutHandle) clearTimeout(timeoutHandle);
+    }
+  };
+
+  let rawResponseText = '';
+  let lastError: unknown = null;
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    try {
+      const response = await invokeWithTimeout();
+      rawResponseText = (response.text ?? '').trim();
+      if (rawResponseText) break;
+    } catch (err: unknown) {
+      lastError = err;
+      const mapped = mapGeminiError(err);
+      if (mapped.statusCode === 401 || mapped.statusCode === 429) {
+        throw mapped;
+      }
+      if (attempt === 1) throw mapped;
+    }
+  }
+
+  if (!rawResponseText) {
+    if (lastError) throw mapGeminiError(lastError);
+    throw new AiProviderRequestError('AI provider returned an empty response. Please retry.', 502);
+  }
+
+  const parsed = extractJsonObjectFromText(rawResponseText) ?? {
+    answerMarkdown: rawResponseText,
+    spokenSummary: rawResponseText.replace(/[#*_`]/g, ' ').trim(),
+    sourceClassification:
+      params.verifiedSourcesUsed.length > 0
+        ? 'mixed_verified_and_general'
+        : 'general_knowledge_out_of_syllabus',
+    isOutOfSyllabus: false,
+  };
+
+  return normalizeTeacherPayload({
+    parsed,
+    input: params,
+    providerUsed: 'gemini',
+    modelUsed: DEFAULT_GEMINI_MODEL,
+  });
 }

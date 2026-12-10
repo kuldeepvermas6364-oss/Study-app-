@@ -1,8 +1,8 @@
 /**
- * Server-Side Gemini Multilingual OCR, Diagram Accessibility & Visual Solver Service
+ * Server-Side Multilingual OCR, Diagram Accessibility & Visual Solver Service
  *
- * Uses @google/genai server-side exclusively with GEMINI_API_KEY from process.env.
- * Never returns simulated OCR or fake visual answers when configuration/API fails or image is unreadable.
+ * Primary provider: Groq Vision (`meta-llama/llama-4-scout-17b-16e-instruct`) / Groq Text (`GROQ_MODEL`).
+ * Falls back to Gemini only when GROQ_API_KEY is unset and GEMINI_API_KEY is explicitly configured.
  */
 
 import { GoogleGenAI, ThinkingLevel, Type, type ContentListUnion, type Schema } from '@google/genai';
@@ -17,17 +17,24 @@ import type {
 import {
   AiConfigurationMissingError,
   AiProviderRequestError,
+  isAnyAiConfigured,
   isGeminiConfigured,
+  isGroqConfigured,
 } from './aiTeacherService.ts';
+import {
+  callGroqChatCompletion,
+  extractJsonObjectFromText,
+  type GroqMessageContentPart,
+} from './groqAiService.ts';
 
-const DEFAULT_MODEL = 'gemini-4-hydrogen';
-const REQUEST_TIMEOUT_MS = 35000;
+const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
+const REQUEST_TIMEOUT_MS = 35_000;
 
 function getScannerGeminiClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY?.trim();
   if (!apiKey) {
     throw new AiConfigurationMissingError(
-      'Gemini AI OCR & visual solver require GEMINI_API_KEY configured on the server (Settings > Secrets).'
+      'Scanner OCR & visual solver require GROQ_API_KEY configured on the server.'
     );
   }
   return new GoogleGenAI({
@@ -40,9 +47,9 @@ function getScannerGeminiClient(): GoogleGenAI {
   });
 }
 
-function mapProviderError(err: unknown): AiProviderRequestError {
-  if (err instanceof AiConfigurationMissingError) {
-    throw err;
+function mapGeminiError(err: unknown): AiProviderRequestError {
+  if (err instanceof AiConfigurationMissingError || err instanceof AiProviderRequestError) {
+    return err;
   }
   const msg = err instanceof Error ? err.message : String(err);
   if (
@@ -52,14 +59,14 @@ function mapProviderError(err: unknown): AiProviderRequestError {
     msg.includes('403')
   ) {
     return new AiProviderRequestError(
-      'Gemini API key is invalid or unauthorized. Please verify Settings > Secrets.',
+      'AI API key is invalid or unauthorized. Please check server configuration.',
       401,
       'AI_KEY_INVALID'
     );
   }
   if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
     return new AiProviderRequestError(
-      'Gemini rate limit or quota reached. Please wait briefly and retry.',
+      'AI rate limit or quota reached. Please wait briefly and retry.',
       429,
       'AI_RATE_LIMIT'
     );
@@ -77,63 +84,20 @@ function mapProviderError(err: unknown): AiProviderRequestError {
 const OCR_PAGE_SCHEMA: Schema = {
   type: Type.OBJECT,
   properties: {
-    readable: {
-      type: Type.BOOLEAN,
-      description: 'True only if page text/diagram is genuinely legible. False if blurred, clipped, dark, or illegible.',
-    },
-    unreadableReason: {
-      type: Type.STRING,
-      description: 'If readable is false or partially unreadable, describe honestly why (blur, glare, cutoff, illegible handwriting).',
-    },
-    detectedLanguage: {
-      type: Type.STRING,
-      description: 'English, Hindi, or Bilingual.',
-    },
-    contentKind: {
-      type: Type.STRING,
-      description: 'One of: printed_text, handwritten_notes, mathematics, chemistry, diagram, question_paper, mixed.',
-    },
-    confidenceScore: {
-      type: Type.NUMBER,
-      description: 'Confidence from 0 to 100 reflecting true legibility.',
-    },
-    extractedText: {
-      type: Type.STRING,
-      description:
-        'Accurate verbatim OCR preserving Hindi Devanagari, English, headings, numbered questions, lists, math operators, and chemistry formulas/arrows.',
-    },
-    accessibleImageDescription: {
-      type: Type.STRING,
-      description:
-        'Blind-friendly full audio-ready description: content type, heading, visible content, labels, diagram structure, relationships, exam points.',
-    },
-    diagramComponents: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    diagramRelationships: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    formulasAndEquations: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    stepByStepSolution: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    finalAnswer: {
-      type: Type.STRING,
-    },
-    examImportantPoints: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
-    limitationsNote: {
-      type: Type.STRING,
-      description: 'Honest note for any uncertain handwritten words, ambiguous symbols, or missing labels.',
-    },
+    readable: { type: Type.BOOLEAN },
+    unreadableReason: { type: Type.STRING },
+    detectedLanguage: { type: Type.STRING },
+    contentKind: { type: Type.STRING },
+    confidenceScore: { type: Type.NUMBER },
+    extractedText: { type: Type.STRING },
+    accessibleImageDescription: { type: Type.STRING },
+    diagramComponents: { type: Type.ARRAY, items: { type: Type.STRING } },
+    diagramRelationships: { type: Type.ARRAY, items: { type: Type.STRING } },
+    formulasAndEquations: { type: Type.ARRAY, items: { type: Type.STRING } },
+    stepByStepSolution: { type: Type.ARRAY, items: { type: Type.STRING } },
+    finalAnswer: { type: Type.STRING },
+    examImportantPoints: { type: Type.ARRAY, items: { type: Type.STRING } },
+    limitationsNote: { type: Type.STRING },
   },
   required: [
     'readable',
@@ -152,31 +116,14 @@ const VISUAL_SOLVE_SCHEMA: Schema = {
     unreadableReason: { type: Type.STRING },
     inferredSubject: { type: Type.STRING },
     inferredChapter: { type: Type.STRING },
-    questionType: {
-      type: Type.STRING,
-      description: 'One of: mathematics, physics, chemistry, diagram, theory, other.',
-    },
-    observedFromImage: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Strictly what is visibly printed/written on the page.',
-    },
-    ambiguousSymbols: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-      description: 'Any cut-off exponents, illegible digits, missing reactants/conditions, or unclear symbols.',
-    },
-    stepByStepSolution: {
-      type: Type.ARRAY,
-      items: { type: Type.STRING },
-    },
+    questionType: { type: Type.STRING },
+    observedFromImage: { type: Type.ARRAY, items: { type: Type.STRING } },
+    ambiguousSymbols: { type: Type.ARRAY, items: { type: Type.STRING } },
+    stepByStepSolution: { type: Type.ARRAY, items: { type: Type.STRING } },
     finalAnswer: { type: Type.STRING },
     diagramSpatialDescription: { type: Type.STRING },
     chemistryReactionBreakdown: { type: Type.STRING },
-    accessibleSpokenSummary: {
-      type: Type.STRING,
-      description: 'Plain natural-speech explanation without Markdown symbols for blind/low-vision learners.',
-    },
+    accessibleSpokenSummary: { type: Type.STRING },
     answerMarkdown: { type: Type.STRING },
     limitations: { type: Type.STRING },
   },
@@ -193,19 +140,69 @@ const VISUAL_SOLVE_SCHEMA: Schema = {
   ],
 };
 
-async function callGeminiStructured(params: {
+async function callScannerStructured(params: {
   systemInstruction: string;
   schema: Schema;
-  parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }>;
+  jsonTemplateDescription: string;
+  images: Array<{ base64Data: string; mimeType: string }>;
+  promptText: string;
 }): Promise<Record<string, unknown>> {
+  if (isGroqConfigured()) {
+    const hasImages = params.images.length > 0;
+    const systemPrompt = `${params.systemInstruction}\n\nOUTPUT FORMAT (VALID JSON OBJECT ONLY):\n${params.jsonTemplateDescription}`;
+    const userContent: string | GroqMessageContentPart[] = hasImages
+      ? [
+          ...params.images.map((img) => ({
+            type: 'image_url' as const,
+            image_url: { url: `data:${img.mimeType};base64,${img.base64Data}` },
+          })),
+          { type: 'text' as const, text: params.promptText },
+        ]
+      : params.promptText;
+
+    const result = await callGroqChatCompletion({
+      messages: [
+        { role: 'system', content: systemPrompt },
+        { role: 'user', content: userContent },
+      ],
+      hasVisionAttachment: hasImages,
+      expectJsonObject: !hasImages,
+    });
+
+    const parsed = extractJsonObjectFromText(result.rawText);
+    if (parsed) return parsed;
+    return {
+      readable: true,
+      extractedText: result.rawText,
+      accessibleImageDescription: result.rawText,
+      answerMarkdown: result.rawText,
+      accessibleSpokenSummary: result.rawText.replace(/[#*_`]/g, ' '),
+      observedFromImage: [],
+      stepByStepSolution: [result.rawText],
+      finalAnswer: '',
+    };
+  }
+
+  if (!isGeminiConfigured()) {
+    throw new AiConfigurationMissingError(
+      'Live OCR & visual solver require GROQ_API_KEY configured on the server.'
+    );
+  }
+
   const ai = getScannerGeminiClient();
-  const contents: ContentListUnion = { parts: params.parts };
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    ...params.images.map((img) => ({
+      inlineData: { mimeType: img.mimeType, data: img.base64Data },
+    })),
+    { text: params.promptText },
+  ];
+  const contents: ContentListUnion = { parts };
 
   const invokeOnce = async () => {
     let timeoutHandle: ReturnType<typeof setTimeout> | undefined;
     try {
       const callPromise = ai.models.generateContent({
-        model: DEFAULT_MODEL,
+        model: DEFAULT_GEMINI_MODEL,
         contents,
         config: {
           systemInstruction: params.systemInstruction,
@@ -236,7 +233,7 @@ async function callGeminiStructured(params: {
       if (rawText) break;
     } catch (err: unknown) {
       lastError = err;
-      const mapped = mapProviderError(err);
+      const mapped = mapGeminiError(err);
       if (mapped.statusCode === 401 || mapped.statusCode === 429) {
         throw mapped;
       }
@@ -245,15 +242,15 @@ async function callGeminiStructured(params: {
   }
 
   if (!rawText) {
-    if (lastError) throw mapProviderError(lastError);
-    throw new AiProviderRequestError('Gemini returned an empty OCR response.', 502);
+    if (lastError) throw mapGeminiError(lastError);
+    throw new AiProviderRequestError('Scanner AI returned an empty response.', 502);
   }
 
-  try {
-    return JSON.parse(rawText) as Record<string, unknown>;
-  } catch {
-    throw new AiProviderRequestError('Gemini OCR returned malformed JSON.', 502);
+  const parsed = extractJsonObjectFromText(rawText);
+  if (!parsed) {
+    throw new AiProviderRequestError('Scanner AI returned malformed JSON.', 502);
   }
+  return parsed;
 }
 
 function normalizeContentKind(raw: unknown): ScanContentKind {
@@ -280,9 +277,9 @@ export async function extractAndDescribeScanPage(params: {
   subjectName?: string;
   chapterTitle?: string;
 }): Promise<ScannedPageOcrResult> {
-  if (!isGeminiConfigured()) {
+  if (!isAnyAiConfigured()) {
     throw new AiConfigurationMissingError(
-      'Live OCR requires GEMINI_API_KEY configured on the server (Settings > Secrets).'
+      'Live OCR requires GROQ_API_KEY configured on the server.'
     );
   }
 
@@ -309,18 +306,13 @@ export async function extractAndDescribeScanPage(params: {
     .filter(Boolean)
     .join('\n');
 
-  const parsed = await callGeminiStructured({
+  const parsed = await callScannerStructured({
     systemInstruction,
     schema: OCR_PAGE_SCHEMA,
-    parts: [
-      {
-        inlineData: {
-          mimeType: params.mimeType,
-          data: params.base64Data,
-        },
-      },
-      { text: prompt },
-    ],
+    jsonTemplateDescription:
+      '{ "readable": boolean, "unreadableReason": string, "detectedLanguage": "English"|"Hindi"|"Bilingual", "contentKind": "printed_text"|"handwritten_notes"|"mathematics"|"chemistry"|"diagram"|"question_paper"|"mixed", "confidenceScore": number, "extractedText": string, "accessibleImageDescription": string, "diagramComponents": string[], "diagramRelationships": string[], "formulasAndEquations": string[], "stepByStepSolution": string[], "finalAnswer": string, "examImportantPoints": string[], "limitationsNote": string }',
+    images: [{ base64Data: params.base64Data, mimeType: params.mimeType }],
+    promptText: prompt,
   });
 
   const readable = typeof parsed.readable === 'boolean' ? parsed.readable : true;
@@ -411,9 +403,9 @@ export async function solveScanQuestionWithGemini(params: {
   chapterTitle?: string;
   groundingTextBlock?: string;
 }): Promise<ScanVisualSolveResponse> {
-  if (!isGeminiConfigured()) {
+  if (!isAnyAiConfigured()) {
     throw new AiConfigurationMissingError(
-      'AI Visual Solver requires GEMINI_API_KEY configured on the server (Settings > Secrets).'
+      'AI Visual Solver requires GROQ_API_KEY configured on the server.'
     );
   }
 
@@ -443,19 +435,16 @@ export async function solveScanQuestionWithGemini(params: {
     .filter(Boolean)
     .join('\n\n---\n\n');
 
-  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> =
-    params.images.slice(0, 4).map((img) => ({
-      inlineData: {
-        mimeType: img.mimeType,
-        data: img.base64Data,
-      },
-    }));
-  parts.push({ text: textParts });
-
-  const parsed = await callGeminiStructured({
+  const parsed = await callScannerStructured({
     systemInstruction,
     schema: VISUAL_SOLVE_SCHEMA,
-    parts,
+    jsonTemplateDescription:
+      '{ "readable": boolean, "unreadableReason": string, "inferredSubject": string, "inferredChapter": string, "questionType": "mathematics"|"physics"|"chemistry"|"diagram"|"theory"|"other", "observedFromImage": string[], "ambiguousSymbols": string[], "stepByStepSolution": string[], "finalAnswer": string, "diagramSpatialDescription": string, "chemistryReactionBreakdown": string, "accessibleSpokenSummary": string, "answerMarkdown": string, "limitations": string }',
+    images: params.images.slice(0, 4).map((img) => ({
+      base64Data: img.base64Data,
+      mimeType: img.mimeType,
+    })),
+    promptText: textParts,
   });
 
   const qTypeRaw = parsed.questionType;

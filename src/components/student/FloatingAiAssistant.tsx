@@ -20,6 +20,10 @@ import { Button } from '../design-system/Button.tsx';
 
 interface FloatingAiAssistantProps {
   highContrast: boolean;
+  boardId?: string;
+  classLevel?: 10 | 12;
+  streamId?: string;
+  language?: 'en' | 'hi';
   currentContextTitle?: string;
   currentContextText?: string;
   onAnnounce: (msg: string) => void;
@@ -28,6 +32,10 @@ interface FloatingAiAssistantProps {
 
 export function FloatingAiAssistant({
   highContrast,
+  boardId = 'board-cbse',
+  classLevel = 12,
+  streamId = '',
+  language = 'en',
   currentContextTitle,
   currentContextText,
   onAnnounce,
@@ -135,11 +143,12 @@ export function FloatingAiAssistant({
         toolMode: 'chat',
         prompt: userText,
         context: {
-          boardId: 'board-cbse',
-          classLevel: 12,
+          boardId,
+          classLevel,
+          streamId: streamId || undefined,
           subjectId: '',
           chapterId: '',
-          language: 'en',
+          language,
           explanationLevel: 'standard',
         },
         selectedMaterialText: currentContextText,
@@ -148,10 +157,14 @@ export function FloatingAiAssistant({
       const reply = res.response.answerMarkdown || res.response.spokenSummary || 'Maine aapka question samajh liya hai.';
       setConversation((prev) => [...prev, { role: 'assistant', text: reply }]);
       onAnnounce('VidyaBot responded to your question.');
-    } catch (err: any) {
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error && err.message
+          ? err.message
+          : 'Maaf kijiye, abhi AI server se connect nahi ho pa rahe hain. Kripya punah prayas karein.';
       setConversation((prev) => [
         ...prev,
-        { role: 'assistant', text: 'Maaf kijiye, abhi AI server se connect nahi ho pa rahe hain. Kripya punah prayas karein.' },
+        { role: 'assistant', text: msg },
       ]);
     } finally {
       setLoading(false);

@@ -49,9 +49,11 @@ import { CONFIGURED_BOARDS_SHELL, getStreamsForClassAndBoard, isAllowedClassLeve
 import { computeAdminAggregateStudentReport } from '../../shared/domain/studentAnalytics.ts';
 import {
   buildSecureStoragePath,
+  getMaxAllowedBytesForKind,
   parsePyqImportCandidates,
   safelyExtractDocxPlainText,
   validateUploadBuffer,
+  validateUploadMetadata,
 } from '../../shared/domain/uploadSecurity.ts';
 import {
   encodeExplanationWithAnswerKey,
@@ -3039,6 +3041,53 @@ adminRouter.patch(
 // 15. Secure File Upload & Storage Management (PDF, DOCX, Audio, Icon, Image)
 // ---------------------------------------------------------------------------
 
+import {
+  createSignedCloudinaryUploadPayload,
+  deleteFromCloudinary,
+  getCloudinaryStatus,
+  isCloudinaryConfigured,
+  pingCloudinaryConnection,
+  uploadBufferToCloudinary,
+} from '../services/cloudinaryService.ts';
+import {
+  getGroqStatus,
+  testGroqConnection,
+} from '../services/groqAiService.ts';
+import {
+  getPrimaryAiProvider,
+  isAnyAiConfigured,
+} from '../services/aiTeacherService.ts';
+
+function normalizeAssetSyllabusMetadata(body: Record<string, unknown>) {
+  const rawClass = Number(body.classLevel);
+  const classLevel = rawClass === 10 || rawClass === 12 ? (rawClass as 10 | 12) : undefined;
+  const accessLevel: 'public' | 'authenticated' =
+    body.accessLevel === 'authenticated' ? 'authenticated' : 'public';
+  return {
+    title: typeof body.title === 'string' && body.title.trim() ? body.title.trim().slice(0, 160) : undefined,
+    accessLevel,
+    boardId: typeof body.boardId === 'string' && body.boardId.trim() ? body.boardId.trim().slice(0, 100) : undefined,
+    classLevel,
+    streamId: typeof body.streamId === 'string' && body.streamId.trim() ? body.streamId.trim().slice(0, 100) : undefined,
+    subjectId: typeof body.subjectId === 'string' && body.subjectId.trim() ? body.subjectId.trim().slice(0, 100) : undefined,
+    chapterId: typeof body.chapterId === 'string' && body.chapterId.trim() ? body.chapterId.trim().slice(0, 100) : undefined,
+    topicId: typeof body.topicId === 'string' && body.topicId.trim() ? body.topicId.trim().slice(0, 100) : undefined,
+    studyCategory:
+      typeof body.studyCategory === 'string' && body.studyCategory.trim()
+        ? body.studyCategory.trim().slice(0, 60)
+        : undefined,
+  };
+}
+
+const ALLOWED_ASSET_KINDS: readonly UploadAssetKind[] = [
+  'pdf',
+  'docx',
+  'audio',
+  'video',
+  'icon',
+  'image',
+];
+
 adminRouter.get(
   '/assets',
   asyncHandler(async (req, res) => {
@@ -3046,6 +3095,152 @@ adminRouter.get(
     const assets = await firestoreListCollection<UploadedAssetRecord>('uploaded_assets', token);
     const sorted = [...assets].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     res.json({ assets: sorted });
+  })
+);
+
+adminRouter.post(
+  '/cloudinary/signature',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    if (!isCloudinaryConfigured()) {
+      res.status(503).json({
+        error: 'Cloudinary is not configured on the server. Using local/Firestore fallback upload instead.',
+      });
+      return;
+    }
+
+    const kind = req.body?.kind as UploadAssetKind;
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const byteSize = Number(req.body?.byteSize ?? 0);
+    const accessLevel: 'public' | 'authenticated' =
+      req.body?.accessLevel === 'authenticated' ? 'authenticated' : 'public';
+
+    if (!ALLOWED_ASSET_KINDS.includes(kind)) {
+      res.status(400).json({ error: 'Unsupported upload kind.' });
+      return;
+    }
+
+    const metaCheck = validateUploadMetadata({
+      kind,
+      fileName,
+      mimeType,
+      byteSize,
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, true),
+    });
+    if (!metaCheck.valid) {
+      res.status(400).json({ error: metaCheck.reason });
+      return;
+    }
+
+    const assetId = createSafeId('ast', kind);
+    const storagePath = buildSecureStoragePath(kind, assetId, metaCheck.sanitizedFileName!);
+    const signed = createSignedCloudinaryUploadPayload({
+      kind,
+      assetId,
+      accessLevel,
+    });
+
+    res.json({
+      assetId,
+      sanitizedFileName: metaCheck.sanitizedFileName,
+      storagePath,
+      ...signed,
+    });
+  })
+);
+
+adminRouter.post(
+  '/cloudinary/register',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const assetId = typeof req.body?.assetId === 'string' ? req.body.assetId : '';
+    const kind = req.body?.kind as UploadAssetKind;
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : 'application/octet-stream';
+    const byteSize = Number(req.body?.byteSize ?? 0);
+    const cloudinaryPublicId =
+      typeof req.body?.cloudinaryPublicId === 'string' ? req.body.cloudinaryPublicId.trim() : '';
+    const cloudinaryResourceType =
+      req.body?.cloudinaryResourceType === 'image' ||
+      req.body?.cloudinaryResourceType === 'video' ||
+      req.body?.cloudinaryResourceType === 'raw'
+        ? req.body.cloudinaryResourceType
+        : 'raw';
+    const cloudinaryFormat =
+      typeof req.body?.cloudinaryFormat === 'string' ? req.body.cloudinaryFormat.trim() : '';
+    const cloudinarySecureUrl =
+      typeof req.body?.cloudinarySecureUrl === 'string' ? req.body.cloudinarySecureUrl.trim() : '';
+    const status = req.body?.status === 'published' ? 'published' : 'draft';
+
+    if (!isValidEntityId(assetId) || !ALLOWED_ASSET_KINDS.includes(kind) || !cloudinaryPublicId) {
+      res.status(400).json({ error: 'Valid assetId, kind, and Cloudinary public ID are required.' });
+      return;
+    }
+    if (status === 'published' && !canPublishContent(ctx.role)) {
+      res.status(403).json({ error: 'Only Content Manager, Admin, or Super Admin can publish assets immediately.' });
+      return;
+    }
+
+    const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
+    const storagePath = buildSecureStoragePath(kind, assetId, fileName || assetId);
+
+    const recordData: Record<string, unknown> = {
+      id: assetId,
+      kind,
+      fileName: fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200),
+      mimeType,
+      byteSize: Math.max(1, Math.round(byteSize)),
+      chunkCount: 0,
+      storageProvider: 'cloudinary',
+      storagePath,
+      cloudinaryPublicId,
+      cloudinaryResourceType,
+      cloudinaryFormat,
+      cloudinarySecureUrl,
+      accessLevel: meta.accessLevel,
+      uploadedByUid: ctx.uid,
+      status,
+    };
+    if (meta.title) recordData.title = meta.title;
+    if (meta.boardId) recordData.boardId = meta.boardId;
+    if (meta.classLevel) recordData.classLevel = meta.classLevel;
+    if (meta.streamId) recordData.streamId = meta.streamId;
+    if (meta.subjectId) recordData.subjectId = meta.subjectId;
+    if (meta.chapterId) recordData.chapterId = meta.chapterId;
+    if (meta.topicId) recordData.topicId = meta.topicId;
+    if (meta.studyCategory) recordData.studyCategory = meta.studyCategory;
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: recordData,
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPLOAD_ASSET_CLOUDINARY',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Uploaded ${kind.toUpperCase()} "${recordData.fileName}" to Cloudinary (${cloudinaryPublicId}).`,
+    });
+
+    res.status(201).json({
+      assetId,
+      fileName: recordData.fileName,
+      mimeType,
+      byteSize: recordData.byteSize,
+      storageProvider: 'cloudinary',
+      storagePath,
+      cloudinaryPublicId,
+      cloudinarySecureUrl,
+      extractedText: '',
+    });
   })
 );
 
@@ -3059,8 +3254,8 @@ adminRouter.post(
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
     const contentBase64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64 : '';
 
-    if (kind !== 'pdf' && kind !== 'docx' && kind !== 'audio' && kind !== 'icon' && kind !== 'image') {
-      res.status(400).json({ error: 'Unsupported upload kind. Use pdf, docx, audio, icon, or image.' });
+    if (!ALLOWED_ASSET_KINDS.includes(kind)) {
+      res.status(400).json({ error: 'Unsupported upload kind. Use pdf, docx, audio, video, icon, or image.' });
       return;
     }
 
@@ -3072,12 +3267,14 @@ adminRouter.post(
     const strippedBase64 = contentBase64.includes(',') ? contentBase64.split(',').pop()! : contentBase64;
     const buffer = Buffer.from(strippedBase64, 'base64');
     const bytes = new Uint8Array(buffer);
+    const useCloudinary = isCloudinaryConfigured();
 
     const validation = validateUploadBuffer({
       kind,
       fileName,
       mimeType,
       bytes,
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary),
     });
     if (!validation.valid) {
       res.status(400).json({ error: validation.reason });
@@ -3096,28 +3293,77 @@ adminRouter.post(
       }
     }
 
-    const CHUNK_CHAR_LIMIT = 450_000;
-    const chunks: string[] = [];
-    for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
-      chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
-    }
-    if (chunks.length > 16) {
-      res.status(400).json({ error: 'File exceeds maximum chunked storage capacity.' });
-      return;
-    }
-
+    const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
+    const requestedStatus = req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
     const assetId = createSafeId('ast', kind);
     const storagePath = buildSecureStoragePath(kind, assetId, validation.sanitizedFileName!);
-    const storedInGcs = await tryUploadToFirebaseStorage({
-      storagePath,
-      mimeType: mimeType || 'application/octet-stream',
-      buffer,
-      bearerToken: ctx.bearerToken,
-    });
 
-    const storageProvider: 'firebase_storage' | 'firestore_chunked' = storedInGcs
-      ? 'firebase_storage'
-      : 'firestore_chunked';
+    let storageProvider: 'cloudinary' | 'firebase_storage' | 'firestore_chunked' = 'firestore_chunked';
+    let cloudinaryMeta: {
+      cloudinaryPublicId?: string;
+      cloudinaryResourceType?: 'image' | 'video' | 'raw';
+      cloudinaryFormat?: string;
+      cloudinarySecureUrl?: string;
+    } = {};
+
+    let chunks: string[] = [];
+    if (useCloudinary) {
+      const uploaded = await uploadBufferToCloudinary({
+        kind,
+        assetId,
+        fileName: validation.sanitizedFileName!,
+        mimeType: mimeType || 'application/octet-stream',
+        buffer,
+        accessLevel: meta.accessLevel,
+      });
+      storageProvider = 'cloudinary';
+      cloudinaryMeta = {
+        cloudinaryPublicId: uploaded.publicId,
+        cloudinaryResourceType: uploaded.resourceType,
+        cloudinaryFormat: uploaded.format,
+        cloudinarySecureUrl: uploaded.secureUrl,
+      };
+    } else {
+      const CHUNK_CHAR_LIMIT = 450_000;
+      for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
+        chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
+      }
+      if (chunks.length > 16) {
+        res.status(400).json({ error: 'File exceeds maximum chunked storage capacity.' });
+        return;
+      }
+
+      const storedInGcs = await tryUploadToFirebaseStorage({
+        storagePath,
+        mimeType: mimeType || 'application/octet-stream',
+        buffer,
+        bearerToken: ctx.bearerToken,
+      });
+      storageProvider = storedInGcs ? 'firebase_storage' : 'firestore_chunked';
+    }
+
+    const recordData: Record<string, unknown> = {
+      id: assetId,
+      kind,
+      fileName: validation.sanitizedFileName!,
+      mimeType: mimeType || 'application/octet-stream',
+      byteSize: bytes.byteLength,
+      chunkCount: storageProvider === 'firestore_chunked' ? chunks.length : 0,
+      storageProvider,
+      storagePath,
+      accessLevel: meta.accessLevel,
+      uploadedByUid: ctx.uid,
+      status: requestedStatus,
+      ...cloudinaryMeta,
+    };
+    if (meta.title) recordData.title = meta.title;
+    if (meta.boardId) recordData.boardId = meta.boardId;
+    if (meta.classLevel) recordData.classLevel = meta.classLevel;
+    if (meta.streamId) recordData.streamId = meta.streamId;
+    if (meta.subjectId) recordData.subjectId = meta.subjectId;
+    if (meta.chapterId) recordData.chapterId = meta.chapterId;
+    if (meta.topicId) recordData.topicId = meta.topicId;
+    if (meta.studyCategory) recordData.studyCategory = meta.studyCategory;
 
     await firestoreCommitDocument({
       collectionName: 'uploaded_assets',
@@ -3126,21 +3372,10 @@ adminRouter.post(
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: ctx.bearerToken,
-      data: {
-        id: assetId,
-        kind,
-        fileName: validation.sanitizedFileName!,
-        mimeType: mimeType || 'application/octet-stream',
-        byteSize: bytes.byteLength,
-        chunkCount: storedInGcs ? 0 : chunks.length,
-        storageProvider,
-        storagePath,
-        uploadedByUid: ctx.uid,
-        status: 'draft',
-      },
+      data: recordData,
     });
 
-    if (!storedInGcs) {
+    if (storageProvider === 'firestore_chunked') {
       for (let i = 0; i < chunks.length; i += 1) {
         const chunkId = `${assetId}_c${i}`;
         await firestoreCommitDocument({
@@ -3153,7 +3388,7 @@ adminRouter.post(
             assetId,
             chunkIndex: i,
             dataBase64: chunks[i],
-            status: 'draft',
+            status: requestedStatus,
           },
         });
       }
@@ -3174,8 +3409,73 @@ adminRouter.post(
       byteSize: bytes.byteLength,
       storageProvider,
       storagePath,
+      cloudinaryPublicId: cloudinaryMeta.cloudinaryPublicId,
+      cloudinarySecureUrl: cloudinaryMeta.cloudinarySecureUrl,
       extractedText,
     });
+  })
+);
+
+adminRouter.patch(
+  '/assets/:assetId',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const assetId = req.params.assetId;
+    if (!isValidEntityId(assetId)) {
+      res.status(400).json({ error: 'Invalid asset ID.' });
+      return;
+    }
+    const ctx = req.adminContext!;
+    const current = await firestoreGetDocument<UploadedAssetRecord>(
+      'uploaded_assets',
+      assetId,
+      ctx.bearerToken
+    );
+    if (!current) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+
+    const nextStatus = isPublishStatus(req.body?.status) ? req.body.status : current.status;
+    if (nextStatus === 'published' && !canPublishContent(ctx.role)) {
+      res.status(403).json({ error: 'Only Content Manager, Admin, or Super Admin can publish assets.' });
+      return;
+    }
+
+    const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
+    const nextDoc: Record<string, unknown> = {
+      ...current,
+      status: nextStatus,
+      accessLevel: req.body?.accessLevel ? meta.accessLevel : current.accessLevel ?? 'public',
+      title: meta.title ?? current.title,
+      boardId: meta.boardId ?? current.boardId,
+      classLevel: meta.classLevel ?? current.classLevel,
+      streamId: meta.streamId ?? current.streamId,
+      subjectId: meta.subjectId ?? current.subjectId,
+      chapterId: meta.chapterId ?? current.chapterId,
+      topicId: meta.topicId ?? current.topicId,
+      studyCategory: meta.studyCategory ?? current.studyCategory,
+      createdAt: current.createdAt,
+    };
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: nextDoc,
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_ASSET_METADATA',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Updated asset "${current.fileName}" (${nextStatus}).`,
+    });
+
+    res.json({ asset: await firestoreGetDocument('uploaded_assets', assetId, ctx.bearerToken) });
   })
 );
 
@@ -3212,40 +3512,73 @@ adminRouter.put(
     const strippedBase64 = contentBase64.includes(',') ? contentBase64.split(',').pop()! : contentBase64;
     const buffer = Buffer.from(strippedBase64, 'base64');
     const bytes = new Uint8Array(buffer);
+    const useCloudinary = isCloudinaryConfigured();
 
     const validation = validateUploadBuffer({
       kind,
       fileName,
       mimeType,
       bytes,
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary),
     });
     if (!validation.valid) {
       res.status(400).json({ error: validation.reason });
       return;
     }
 
-    const CHUNK_CHAR_LIMIT = 450_000;
-    const chunks: string[] = [];
-    for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
-      chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
-    }
-    if (chunks.length > 16) {
-      res.status(400).json({ error: 'Replacement file exceeds chunk capacity.' });
-      return;
-    }
-
     await deleteAssetChunks(assetId, ctx.bearerToken);
 
     const storagePath = buildSecureStoragePath(kind, assetId, validation.sanitizedFileName!);
-    const storedInGcs = await tryUploadToFirebaseStorage({
-      storagePath,
-      mimeType: mimeType || 'application/octet-stream',
-      buffer,
-      bearerToken: ctx.bearerToken,
-    });
-    const storageProvider: 'firebase_storage' | 'firestore_chunked' = storedInGcs
-      ? 'firebase_storage'
-      : 'firestore_chunked';
+    let storageProvider: 'cloudinary' | 'firebase_storage' | 'firestore_chunked' = 'firestore_chunked';
+    let cloudinaryMeta: {
+      cloudinaryPublicId?: string;
+      cloudinaryResourceType?: 'image' | 'video' | 'raw';
+      cloudinaryFormat?: string;
+      cloudinarySecureUrl?: string;
+    } = {};
+    let chunks: string[] = [];
+
+    if (useCloudinary) {
+      if (current.cloudinaryPublicId) {
+        await deleteFromCloudinary({
+          publicId: current.cloudinaryPublicId,
+          resourceType: current.cloudinaryResourceType ?? 'raw',
+          deliveryType: current.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
+        }).catch(() => {});
+      }
+      const uploaded = await uploadBufferToCloudinary({
+        kind,
+        assetId,
+        fileName: validation.sanitizedFileName!,
+        mimeType: mimeType || 'application/octet-stream',
+        buffer,
+        accessLevel: current.accessLevel ?? 'public',
+      });
+      storageProvider = 'cloudinary';
+      cloudinaryMeta = {
+        cloudinaryPublicId: uploaded.publicId,
+        cloudinaryResourceType: uploaded.resourceType,
+        cloudinaryFormat: uploaded.format,
+        cloudinarySecureUrl: uploaded.secureUrl,
+      };
+    } else {
+      const CHUNK_CHAR_LIMIT = 450_000;
+      for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
+        chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
+      }
+      if (chunks.length > 16) {
+        res.status(400).json({ error: 'Replacement file exceeds chunk capacity.' });
+        return;
+      }
+
+      const storedInGcs = await tryUploadToFirebaseStorage({
+        storagePath,
+        mimeType: mimeType || 'application/octet-stream',
+        buffer,
+        bearerToken: ctx.bearerToken,
+      });
+      storageProvider = storedInGcs ? 'firebase_storage' : 'firestore_chunked';
+    }
 
     await firestoreCommitDocument({
       collectionName: 'uploaded_assets',
@@ -3259,14 +3592,15 @@ adminRouter.put(
         fileName: validation.sanitizedFileName!,
         mimeType: mimeType || 'application/octet-stream',
         byteSize: bytes.byteLength,
-        chunkCount: storedInGcs ? 0 : chunks.length,
+        chunkCount: storageProvider === 'firestore_chunked' ? chunks.length : 0,
         storageProvider,
         storagePath,
+        ...cloudinaryMeta,
         createdAt: current.createdAt,
       },
     });
 
-    if (!storedInGcs) {
+    if (storageProvider === 'firestore_chunked') {
       for (let i = 0; i < chunks.length; i += 1) {
         const chunkId = `${assetId}_c${i}`;
         await firestoreCommitDocument({
@@ -3290,7 +3624,7 @@ adminRouter.put(
       action: 'REPLACE_ASSET',
       resourceType: 'uploaded_assets',
       resourceId: assetId,
-      summary: `Replaced asset ${assetId} with "${validation.sanitizedFileName}".`,
+      summary: `Replaced asset ${assetId} with "${validation.sanitizedFileName}" (${storageProvider}).`,
     });
 
     res.json({ asset: await firestoreGetDocument('uploaded_assets', assetId, ctx.bearerToken) });
@@ -3311,6 +3645,14 @@ adminRouter.delete(
     if (!current) {
       res.status(404).json({ error: 'Asset not found.' });
       return;
+    }
+
+    if (current.storageProvider === 'cloudinary' && current.cloudinaryPublicId) {
+      await deleteFromCloudinary({
+        publicId: current.cloudinaryPublicId,
+        resourceType: current.cloudinaryResourceType ?? 'raw',
+        deliveryType: current.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
+      }).catch(() => {});
     }
 
     await deleteAssetChunks(assetId, token);
@@ -4285,12 +4627,63 @@ adminRouter.put(
 // ---------------------------------------------------------------------------
 
 adminRouter.get(
+  '/services/status',
+  asyncHandler(async (_req, res) => {
+    const aiCfg = getAiFeatureConfig();
+    const cloudinary = getCloudinaryStatus();
+    const groq = getGroqStatus(aiCfg.selectedModel);
+    const provider = getPrimaryAiProvider();
+    res.json({
+      cloudinary,
+      groq,
+      aiProvider: provider,
+      aiConfigured: isAnyAiConfigured(),
+      geminiFallbackConfigured: isGeminiConfigured(),
+    });
+  })
+);
+
+adminRouter.post(
+  '/services/test-cloudinary',
+  requireSettingsManage,
+  asyncHandler(async (_req, res) => {
+    const result = await pingCloudinaryConnection();
+    res.json(result);
+  })
+);
+
+adminRouter.post(
+  '/services/test-groq',
+  requireSettingsManage,
+  asyncHandler(async (_req, res) => {
+    const aiCfg = getAiFeatureConfig();
+    const result = await testGroqConnection(aiCfg.selectedModel);
+    res.json(result);
+  })
+);
+
+adminRouter.get(
   '/ai/overview',
   asyncHandler(async (_req, res) => {
+    const config = getAiFeatureConfig();
+    const groqStatus = getGroqStatus(config.selectedModel);
+    const baseStats = getAggregatedAiUsageStats();
+    const provider = getPrimaryAiProvider();
     res.json({
-      configured: isGeminiConfigured(),
-      config: getAiFeatureConfig(),
-      stats: getAggregatedAiUsageStats(),
+      configured: isAnyAiConfigured(),
+      provider,
+      groq: groqStatus,
+      config,
+      stats: {
+        ...baseStats,
+        activeProvider: provider,
+        activeModel:
+          provider === 'groq'
+            ? groqStatus.activeModel
+            : provider === 'gemini'
+            ? 'gemini-4-hydrogen'
+            : undefined,
+      },
       generatedContent: listGeneratedAiContentForAdmin(),
       reports: listAiReportsForAdmin(),
     });
@@ -4313,6 +4706,8 @@ adminRouter.put(
             : undefined,
         maxPromptChars:
           typeof req.body?.maxPromptChars === 'number' ? req.body.maxPromptChars : undefined,
+        selectedModel:
+          typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : undefined,
         enabledTools:
           req.body?.enabledTools && typeof req.body.enabledTools === 'object'
             ? req.body.enabledTools
@@ -4326,7 +4721,7 @@ adminRouter.put(
       action: 'UPDATE_AI_CONFIG',
       resourceType: 'ai_config',
       resourceId: 'global',
-      summary: `Updated AI Study Assistant config (enabled=${updated.aiEnabled}, dailyLimit=${updated.dailyStudentLimit}).`,
+      summary: `Updated AI Study Assistant config (enabled=${updated.aiEnabled}, dailyLimit=${updated.dailyStudentLimit}, model=${updated.selectedModel || 'env-default'}).`,
     });
 
     res.json({ config: updated });

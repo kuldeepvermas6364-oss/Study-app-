@@ -400,6 +400,27 @@ export function AudioLearningDashboard({
                 ),
               };
             }),
+          ...(curr.mediaAssets ?? [])
+            .filter(
+              (m) =>
+                m.kind === 'audio' &&
+                !curr.audioLessons.some((a) => a.audioAssetId === m.id)
+            )
+            .map((m) => {
+              const sub = curr.subjects.find((s) => s.id === m.subjectId);
+              const ch = curr.chapters.find((c) => c.id === m.chapterId);
+              return {
+                id: m.id,
+                title: m.title || m.fileName,
+                sourceType: 'audio_lesson' as const,
+                subjectLabel: sub?.name ?? 'Media Audio',
+                chapterLabel: ch ? `Chapter ${ch.chapterNumber}: ${ch.title}` : 'Published Audio',
+                topicLabel: m.accessLevel === 'authenticated' ? 'Authenticated Audio' : 'Public Audio',
+                textContent: m.title || m.fileName,
+                audioUrl: m.deliveryUrl,
+                estimatedDurationSeconds: 120,
+              };
+            }),
         ];
         if (dynamicTracks.length > 0) {
           onReplaceQueue(dynamicTracks);

@@ -994,6 +994,10 @@ export default function App() {
       {/* FLOATING CARTOON AI ASSISTANT (VIDYABOT) */}
       <FloatingAiAssistant
         highContrast={prefs.highContrastBorders}
+        boardId={selectedBoardId}
+        classLevel={selectedClass}
+        streamId={selectedStreamId}
+        language={prefs.speechLanguage === 'hi-IN' ? 'hi' : 'en'}
         onAnnounce={announce}
         onStartAudio={(id, title, text) => handleStartTrack(id, title, text)}
       />

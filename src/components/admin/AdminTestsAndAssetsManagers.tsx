@@ -1,20 +1,24 @@
 import {
+  CheckCircle2,
   ClipboardCheck,
+  Cloud,
   Edit2,
   Eye,
   FileUp,
   HardDriveUpload,
   Plus,
   RefreshCw,
+  Search,
   Settings,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Trash2,
   Upload,
   UserPlus,
   Users,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
   authorizeAdminTeamMember,
   createAdminTest,
@@ -23,22 +27,28 @@ import {
   deleteAdminTest,
   deleteAdminTestQuestion,
   evaluateAdminTestAttempt,
+  fetchAdminServicesStatus,
   fetchAdminTestAttempts,
   fetchAdminTestQuestions,
   importAdminTestQuestions,
   replaceAdminAsset,
   revokeAdminTeamMember,
+  testAdminCloudinaryConnection,
+  testAdminGroqConnection,
+  updateAdminAssetMetadata,
   updateAdminSettings,
   updateAdminTeamMember,
   updateAdminTest,
   updateAdminTestQuestion,
   uploadAdminAsset,
+  type AdminServicesStatusResponse,
 } from '../../services/apiClient.ts';
 import { ALLOWED_PUBLISH_STATUSES } from '../../shared/domain/adminValidation.ts';
 import {
   canDeleteRecords,
   canManageAdmins,
   canManageAppSettings,
+  canPublishContent,
   canVerifyContent,
   canWriteCurriculumAndContent,
 } from '../../shared/domain/rbac.ts';
@@ -52,6 +62,7 @@ import type {
   AdminRole,
   AdminUserProfile,
   AppSettingsRecord,
+  ClassLevel,
   DifficultyLevel,
   ExtendedQuestionType,
   PracticeTest,
@@ -1393,6 +1404,7 @@ export function AssetsManager({
   highContrast,
   token,
   adminRole,
+  data,
   assets,
   onRefresh,
   onFeedback,
@@ -1400,15 +1412,28 @@ export function AssetsManager({
   highContrast: boolean;
   token: string;
   adminRole: AdminRole;
+  data?: ContentDataBundle;
   assets: UploadedAssetRecord[];
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
 }) {
   const canWrite = canWriteCurriculumAndContent(adminRole);
+  const canPublish = canPublishContent(adminRole);
   const canDelete = canDeleteRecords(adminRole);
 
   const [kind, setKind] = useState<UploadAssetKind>('pdf');
+  const [title, setTitle] = useState('');
+  const [accessLevel, setAccessLevel] = useState<'public' | 'authenticated'>('public');
+  const [studyCategory, setStudyCategory] = useState('');
+  const [publishImmediately, setPublishImmediately] = useState(canPublish);
+  const [boardId, setBoardId] = useState(data?.boards[0]?.id ?? 'board-cbse');
+  const [classLevel, setClassLevel] = useState<ClassLevel>(12);
+  const [streamId, setStreamId] = useState('');
+  const [subjectId, setSubjectId] = useState('');
+  const [chapterId, setChapterId] = useState('');
+
   const [filterKind, setFilterKind] = useState<'all' | UploadAssetKind>('all');
+  const [searchQuery, setSearchQuery] = useState('');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [failedFile, setFailedFile] = useState<{ file: File; kind: UploadAssetKind } | null>(null);
@@ -1417,6 +1442,14 @@ export function AssetsManager({
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [previewAsset, setPreviewAsset] = useState<UploadedAssetRecord | null>(null);
+
+  const availableSubjects = (data?.subjects ?? []).filter(
+    (s) =>
+      (!boardId || s.boardId === boardId) &&
+      Number(s.classLevel) === Number(classLevel) &&
+      (!streamId || s.streamId === streamId)
+  );
+  const availableChapters = (data?.chapters ?? []).filter((c) => !subjectId || c.subjectId === subjectId);
 
   const handleUpload = async (file: File | null, targetKind = kind) => {
     if (!file) return;
@@ -1427,8 +1460,20 @@ export function AssetsManager({
     try {
       const res = await uploadAdminAsset(token, targetKind, file, {
         onProgress: (pct) => setUploadProgress(pct),
+        title: title.trim() || undefined,
+        status: publishImmediately && canPublish ? 'published' : 'draft',
+        accessLevel,
+        boardId: boardId || undefined,
+        classLevel,
+        streamId: streamId || undefined,
+        subjectId: subjectId || undefined,
+        chapterId: chapterId || undefined,
+        studyCategory: studyCategory || undefined,
       });
-      onFeedback(`Stored "${res.fileName}" at ${res.storagePath ?? res.assetId}.`);
+      onFeedback(
+        `Stored "${res.fileName}" via ${res.storageProvider ?? 'cloudinary'} (${res.storagePath ?? res.assetId}).`
+      );
+      setTitle('');
       await onRefresh();
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'File upload failed.';
@@ -1457,18 +1502,63 @@ export function AssetsManager({
     }
   };
 
-  const visible = assets.filter((a) => (filterKind === 'all' ? true : a.kind === filterKind));
+  const handleTogglePublish = async (asset: UploadedAssetRecord) => {
+    if (!canPublish) return;
+    setBusy(true);
+    try {
+      const nextStatus: PublishStatus = asset.status === 'published' ? 'draft' : 'published';
+      await updateAdminAssetMetadata(token, asset.id, { status: nextStatus });
+      onFeedback(`Updated "${asset.title || asset.fileName}" status to ${nextStatus}.`);
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Failed to update asset status.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleToggleAccessLevel = async (asset: UploadedAssetRecord) => {
+    if (!canWrite) return;
+    setBusy(true);
+    try {
+      const nextAccess = asset.accessLevel === 'authenticated' ? 'public' : 'authenticated';
+      await updateAdminAssetMetadata(token, asset.id, { accessLevel: nextAccess });
+      onFeedback(
+        `Set "${asset.title || asset.fileName}" access to ${
+          nextAccess === 'authenticated' ? 'Student Login Required' : 'Public'
+        }.`
+      );
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Failed to update asset access level.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const visible = assets.filter((a) => {
+    if (filterKind !== 'all' && a.kind !== filterKind) return false;
+    if (searchQuery.trim()) {
+      const q = searchQuery.toLowerCase();
+      const hitTitle = (a.title || '').toLowerCase().includes(q);
+      const hitFile = a.fileName.toLowerCase().includes(q);
+      const hitPath = (a.storagePath || '').toLowerCase().includes(q);
+      if (!hitTitle && !hitFile && !hitPath) return false;
+    }
+    return true;
+  });
 
   return (
     <div className="space-y-6">
       {previewAsset &&
         (previewAsset.kind === 'pdf' ||
           previewAsset.kind === 'audio' ||
+          previewAsset.kind === 'video' ||
           previewAsset.kind === 'icon' ||
           previewAsset.kind === 'image') && (
           <AssetPreviewModal
             assetId={previewAsset.id}
-            title={previewAsset.fileName}
+            title={previewAsset.title || previewAsset.fileName}
             kind={previewAsset.kind}
             token={token}
             onClose={() => setPreviewAsset(null)}
@@ -1478,17 +1568,17 @@ export function AssetsManager({
       <SurfacePanel highContrast={highContrast} className="space-y-4">
         <div className="space-y-1">
           <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-            Secure File Storage &amp; Asset Library
+            Central Media Storage &amp; Asset Library (Cloudinary + Fallback)
           </h2>
           <p className="text-xs text-slate-600 dark:text-slate-300">
-            Every uploaded file undergoes magic-byte signature validation, file-size enforcement,
-            and structured path assignment before storage.
+            Supports PDFs, DOCX, Audio Lessons, Video Lectures (MP4/WEBM/MOV), Diagrams, and Subject Icons
+            with signed uploads, folder mapping (<code>vidyasetu/&lt;kind&gt;/&lt;year&gt;</code>), and role-based access control.
           </p>
         </div>
 
         {canWrite && (
           <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50 dark:bg-slate-950">
-            <div className="flex flex-wrap items-center gap-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="space-y-1">
                 <label htmlFor="asset-kind-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   File Category
@@ -1499,29 +1589,181 @@ export function AssetsManager({
                   onChange={(e) => setKind(e.target.value as UploadAssetKind)}
                   className={INPUT_CLASS}
                 >
-                  <option value="pdf">PDF Document (Study Notes / Papers)</option>
+                  <option value="pdf">PDF Document (up to 25 MB on Cloudinary)</option>
                   <option value="docx">Word DOCX (Auto-Extract Text)</option>
                   <option value="audio">Audio Lesson (MP3/WAV/OGG/M4A)</option>
+                  <option value="video">Video Lecture (MP4/WEBM/MOV up to 50 MB)</option>
                   <option value="image">Educational Image / Diagram (PNG/JPG/WEBP)</option>
-                  <option value="icon">Subject Icon (PNG/JPG/WEBP/SVG)</option>
+                  <option value="icon">Subject Icon (PNG/JPG/WEBP)</option>
                 </select>
               </div>
 
-              <div className="pt-5">
-                <label
-                  htmlFor="asset-upload-input"
-                  className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold cursor-pointer hover:bg-blue-800"
-                >
-                  <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
-                  <span>{uploading ? `Uploading (${uploadProgress}%)` : 'Upload Validated File'}</span>
-                  <input
-                    id="asset-upload-input"
-                    type="file"
-                    onChange={(e) => void handleUpload(e.target.files?.[0] ?? null)}
-                    className="sr-only"
-                  />
+              <div className="space-y-1">
+                <label htmlFor="asset-title-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Display Title (Optional)
                 </label>
+                <input
+                  id="asset-title-input"
+                  value={title}
+                  onChange={(e) => setTitle(e.target.value)}
+                  placeholder="e.g. Electrostatics Video Lecture 01"
+                  className={INPUT_CLASS}
+                />
               </div>
+
+              <div className="space-y-1">
+                <label htmlFor="asset-study-cat" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Study Material Hub Section
+                </label>
+                <select
+                  id="asset-study-cat"
+                  value={studyCategory}
+                  onChange={(e) => setStudyCategory(e.target.value)}
+                  className={INPUT_CLASS}
+                >
+                  <option value="">Auto-detect from file type</option>
+                  <option value="video_lessons">Video Lessons</option>
+                  <option value="recorded_lectures">Recorded Lectures</option>
+                  <option value="audio_lessons">Audio Lessons</option>
+                  <option value="pdf">PDF / Study Document</option>
+                  <option value="ncert_books">NCERT Books</option>
+                  <option value="sample_paper">Sample Paper</option>
+                  <option value="formula_sheets">Formula Sheets</option>
+                  <option value="diagrams">Diagrams / Visual Aids</option>
+                  <option value="worksheets">Worksheets</option>
+                </select>
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="asset-access-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                  Delivery Access Policy
+                </label>
+                <select
+                  id="asset-access-select"
+                  value={accessLevel}
+                  onChange={(e) => setAccessLevel(e.target.value === 'authenticated' ? 'authenticated' : 'public')}
+                  className={INPUT_CLASS}
+                >
+                  <option value="public">Public (Published Curriculum)</option>
+                  <option value="authenticated">Authenticated Students Only (Signed Proxy)</option>
+                </select>
+              </div>
+
+              {data && (
+                <>
+                  <div className="space-y-1">
+                    <label htmlFor="asset-board-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Board
+                    </label>
+                    <select
+                      id="asset-board-select"
+                      value={boardId}
+                      onChange={(e) => {
+                        setBoardId(e.target.value);
+                        setSubjectId('');
+                        setChapterId('');
+                      }}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">All Boards</option>
+                      {data.boards.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.code} — {b.name}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="asset-class-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Class Level
+                    </label>
+                    <select
+                      id="asset-class-select"
+                      value={classLevel}
+                      onChange={(e) => {
+                        setClassLevel(Number(e.target.value) as ClassLevel);
+                        setSubjectId('');
+                        setChapterId('');
+                      }}
+                      className={INPUT_CLASS}
+                    >
+                      <option value={10}>Class 10</option>
+                      <option value={12}>Class 12</option>
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="asset-subject-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Subject (Optional)
+                    </label>
+                    <select
+                      id="asset-subject-select"
+                      value={subjectId}
+                      onChange={(e) => {
+                        setSubjectId(e.target.value);
+                        setChapterId('');
+                      }}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">All Stream Subjects</option>
+                      {availableSubjects.map((s) => (
+                        <option key={s.id} value={s.id}>
+                          {s.name} ({s.code})
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label htmlFor="asset-chapter-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                      Chapter (Optional)
+                    </label>
+                    <select
+                      id="asset-chapter-select"
+                      value={chapterId}
+                      onChange={(e) => setChapterId(e.target.value)}
+                      className={INPUT_CLASS}
+                    >
+                      <option value="">General / All Chapters</option>
+                      {availableChapters.map((c) => (
+                        <option key={c.id} value={c.id}>
+                          Ch {c.chapterNumber}: {c.title}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                </>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
+              {canPublish && (
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={publishImmediately}
+                    onChange={(e) => setPublishImmediately(e.target.checked)}
+                    className="w-4 h-4"
+                  />
+                  <span>Publish immediately to student Study Material Hub</span>
+                </label>
+              )}
+
+              <label
+                htmlFor="asset-upload-input"
+                className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold cursor-pointer hover:bg-blue-800"
+              >
+                <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
+                <span>{uploading ? `Uploading (${uploadProgress}%)` : 'Upload Validated File'}</span>
+                <input
+                  id="asset-upload-input"
+                  type="file"
+                  disabled={uploading}
+                  onChange={(e) => void handleUpload(e.target.files?.[0] ?? null)}
+                  className="sr-only"
+                />
+              </label>
             </div>
 
             {(uploading || replacingId) && (
@@ -1557,22 +1799,37 @@ export function AssetsManager({
           </div>
         )}
 
-        <div role="group" aria-label="Filter stored files by category" className="flex flex-wrap gap-2">
-          {(['all', 'pdf', 'docx', 'audio', 'image', 'icon'] as const).map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => setFilterKind(k)}
-              aria-pressed={filterKind === k}
-              className={`min-h-11 px-3.5 py-2 rounded-lg text-xs font-semibold uppercase cursor-pointer ${
-                filterKind === k
-                  ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
-                  : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
-              }`}
-            >
-              {k}
-            </button>
-          ))}
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div role="group" aria-label="Filter stored files by category" className="flex flex-wrap gap-2">
+            {(['all', 'pdf', 'docx', 'audio', 'video', 'image', 'icon'] as const).map((k) => (
+              <button
+                key={k}
+                type="button"
+                onClick={() => setFilterKind(k)}
+                aria-pressed={filterKind === k}
+                className={`min-h-11 px-3.5 py-2 rounded-lg text-xs font-semibold uppercase cursor-pointer ${
+                  filterKind === k
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
+                    : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200'
+                }`}
+              >
+                {k}
+              </button>
+            ))}
+          </div>
+
+          <div className="relative min-w-[220px] flex-1 sm:flex-initial">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none" aria-hidden="true" />
+            <label htmlFor="asset-search-input" className="sr-only">Search assets</label>
+            <input
+              id="asset-search-input"
+              type="search"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search file name or title..."
+              className="w-full min-h-11 pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            />
+          </div>
         </div>
       </SurfacePanel>
 
@@ -1595,17 +1852,20 @@ export function AssetsManager({
                   <div className="space-y-1 min-w-0 flex-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                        {asset.fileName}
+                        {asset.title || asset.fileName}
                       </span>
                       <StatusTag status={asset.status} />
                       <span className="text-[11px] font-mono uppercase text-blue-700 dark:text-blue-400">
                         {asset.kind}
                       </span>
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded border border-slate-300 dark:border-slate-700 text-slate-600 dark:text-slate-300">
+                        {asset.accessLevel === 'authenticated' ? 'Auth Only' : 'Public'}
+                      </span>
                     </div>
                     <p className="text-xs font-mono text-slate-500 dark:text-slate-400 truncate">
-                      {Math.max(1, Math.round(asset.byteSize / 1024))} KB ·{' '}
+                      {asset.fileName} · {Math.max(1, Math.round(asset.byteSize / 1024))} KB ·{' '}
                       {asset.storageProvider ?? 'firestore_chunked'} ·{' '}
-                      {asset.storagePath ?? asset.id}
+                      {asset.cloudinaryPublicId || asset.storagePath || asset.id}
                     </p>
                   </div>
 
@@ -1616,20 +1876,39 @@ export function AssetsManager({
                         <span>Preview</span>
                       </Button>
                     )}
-                    {canWrite && (
-                      <label
-                        htmlFor={`replace-${asset.id}`}
-                        className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                    {canPublish && (
+                      <Button
+                        variant={asset.status === 'published' ? 'secondary' : 'primary'}
+                        disabled={busy}
+                        onClick={() => void handleTogglePublish(asset)}
                       >
-                        <FileUp className="w-4 h-4" aria-hidden="true" />
-                        <span>{replacingId === asset.id ? `${uploadProgress}%` : 'Replace'}</span>
-                        <input
-                          id={`replace-${asset.id}`}
-                          type="file"
-                          onChange={(e) => void handleReplace(asset, e.target.files?.[0] ?? null)}
-                          className="sr-only"
-                        />
-                      </label>
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                        <span>{asset.status === 'published' ? 'Set Draft' : 'Publish'}</span>
+                      </Button>
+                    )}
+                    {canWrite && (
+                      <>
+                        <Button
+                          variant="secondary"
+                          disabled={busy}
+                          onClick={() => void handleToggleAccessLevel(asset)}
+                        >
+                          <span>{asset.accessLevel === 'authenticated' ? 'Make Public' : 'Require Login'}</span>
+                        </Button>
+                        <label
+                          htmlFor={`replace-${asset.id}`}
+                          className="inline-flex items-center gap-1.5 min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                        >
+                          <FileUp className="w-4 h-4" aria-hidden="true" />
+                          <span>{replacingId === asset.id ? `${uploadProgress}%` : 'Replace'}</span>
+                          <input
+                            id={`replace-${asset.id}`}
+                            type="file"
+                            onChange={(e) => void handleReplace(asset, e.target.files?.[0] ?? null)}
+                            className="sr-only"
+                          />
+                        </label>
+                      </>
                     )}
                     {canDelete && (
                       <Button variant="secondary" onClick={() => setDeleteId(asset.id)}>
@@ -1936,6 +2215,22 @@ export function AppSettingsManager({
   );
   const [busy, setBusy] = useState(false);
 
+  const [servicesStatus, setServicesStatus] = useState<AdminServicesStatusResponse | null>(null);
+  const [testingCloud, setTestingCloud] = useState(false);
+  const [testingGroq, setTestingGroq] = useState(false);
+  const [serviceTestResult, setServiceTestResult] = useState<{
+    service: 'cloudinary' | 'groq';
+    ok: boolean;
+    message: string;
+  } | null>(null);
+
+  useEffect(() => {
+    if (!token) return;
+    fetchAdminServicesStatus(token)
+      .then((res) => setServicesStatus(res))
+      .catch(() => {});
+  }, [token]);
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     setBusy(true);
@@ -1955,89 +2250,213 @@ export function AppSettingsManager({
     }
   };
 
+  const handleTestCloudinary = async () => {
+    if (!canManage || testingCloud) return;
+    setTestingCloud(true);
+    try {
+      const res = await testAdminCloudinaryConnection(token);
+      setServiceTestResult({ service: 'cloudinary', ok: res.ok, message: res.message });
+      onFeedback(res.message, !res.ok);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Cloudinary connection check failed.';
+      setServiceTestResult({ service: 'cloudinary', ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setTestingCloud(false);
+    }
+  };
+
+  const handleTestGroq = async () => {
+    if (!canManage || testingGroq) return;
+    setTestingGroq(true);
+    try {
+      const res = await testAdminGroqConnection(token);
+      setServiceTestResult({ service: 'groq', ok: res.ok, message: res.message });
+      onFeedback(res.message, !res.ok);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Groq connection check failed.';
+      setServiceTestResult({ service: 'groq', ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setTestingGroq(false);
+    }
+  };
+
   return (
-    <SurfacePanel highContrast={highContrast} className="space-y-5">
-      <div className="flex items-start gap-3">
-        <Sliders className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
-        <div className="space-y-1">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-            Platform Settings &amp; Governance
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            Configure global PYQ lookback window, student self-registration policy, and upload limits.
-          </p>
-        </div>
-      </div>
-
-      <form onSubmit={(e) => void handleSave(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-        <div className="sm:col-span-2 space-y-1">
-          <label htmlFor="set-banner" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Platform Study Notice (Optional)
-          </label>
-          <input
-            id="set-banner"
-            disabled={!canManage}
-            value={platformBanner}
-            onChange={(e) => setPlatformBanner(e.target.value)}
-            placeholder="e.g. Board Exam PYQ Archive Updated for Class 10 & 12"
-            className={INPUT_CLASS}
-          />
+    <div className="space-y-6">
+      <SurfacePanel highContrast={highContrast} className="space-y-5">
+        <div className="flex items-start gap-3">
+          <Sliders className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0 mt-0.5" aria-hidden="true" />
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+              Platform Settings &amp; Governance
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Configure global PYQ lookback window, student self-registration policy, and upload limits.
+            </p>
+          </div>
         </div>
 
-        <div className="space-y-1">
-          <label htmlFor="set-pyq-years" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            PYQ Lookback Years (Default 5)
-          </label>
-          <input
-            id="set-pyq-years"
-            type="number"
-            min={1}
-            max={25}
-            disabled={!canManage}
-            value={pyqLookbackYears}
-            onChange={(e) => setPyqLookbackYears(Number(e.target.value))}
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div className="space-y-1">
-          <label htmlFor="set-max-mb" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-            Max Upload Size (MB)
-          </label>
-          <input
-            id="set-max-mb"
-            type="number"
-            min={1}
-            max={50}
-            disabled={!canManage}
-            value={maxUploadMegabytes}
-            onChange={(e) => setMaxUploadMegabytes(Number(e.target.value))}
-            className={INPUT_CLASS}
-          />
-        </div>
-
-        <div className="sm:col-span-2">
-          <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 dark:text-slate-200 cursor-pointer">
+        <form onSubmit={(e) => void handleSave(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <div className="sm:col-span-2 space-y-1">
+            <label htmlFor="set-banner" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Platform Study Notice (Optional)
+            </label>
             <input
-              type="checkbox"
+              id="set-banner"
               disabled={!canManage}
-              checked={allowStudentSelfRegistration}
-              onChange={(e) => setAllowStudentSelfRegistration(e.target.checked)}
-              className="w-4 h-4"
+              value={platformBanner}
+              onChange={(e) => setPlatformBanner(e.target.value)}
+              placeholder="e.g. Board Exam PYQ Archive Updated for Class 10 & 12"
+              className={INPUT_CLASS}
             />
-            <span>Allow public Class 10 &amp; Class 12 student self-registration</span>
-          </label>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="set-pyq-years" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              PYQ Lookback Years (Default 5)
+            </label>
+            <input
+              id="set-pyq-years"
+              type="number"
+              min={1}
+              max={25}
+              disabled={!canManage}
+              value={pyqLookbackYears}
+              onChange={(e) => setPyqLookbackYears(Number(e.target.value))}
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="set-max-mb" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Max Upload Size (MB)
+            </label>
+            <input
+              id="set-max-mb"
+              type="number"
+              min={1}
+              max={50}
+              disabled={!canManage}
+              value={maxUploadMegabytes}
+              onChange={(e) => setMaxUploadMegabytes(Number(e.target.value))}
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="sm:col-span-2">
+            <label className="inline-flex items-center gap-2.5 text-sm text-slate-800 dark:text-slate-200 cursor-pointer">
+              <input
+                type="checkbox"
+                disabled={!canManage}
+                checked={allowStudentSelfRegistration}
+                onChange={(e) => setAllowStudentSelfRegistration(e.target.checked)}
+                className="w-4 h-4"
+              />
+              <span>Allow public Class 10 &amp; Class 12 student self-registration</span>
+            </label>
+          </div>
+
+          {canManage && (
+            <div className="sm:col-span-2">
+              <Button type="submit" variant="primary" disabled={busy}>
+                <Settings className="w-4 h-4" aria-hidden="true" />
+                <span>{busy ? 'Saving...' : 'Save App Settings'}</span>
+              </Button>
+            </div>
+          )}
+        </form>
+      </SurfacePanel>
+
+      {/* Cloudinary & Groq Server-Side Service Integration Diagnostics */}
+      <SurfacePanel highContrast={highContrast} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Cloud className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+              <span>Central Media (Cloudinary) &amp; Groq Free AI Status</span>
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+              Environment variables remain strictly server-side and are never exposed to the client bundle.
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            onClick={() => void fetchAdminServicesStatus(token).then(setServicesStatus).catch(() => {})}
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>Check Status</span>
+          </Button>
         </div>
 
-        {canManage && (
-          <div className="sm:col-span-2">
-            <Button type="submit" variant="primary" disabled={busy}>
-              <Settings className="w-4 h-4" aria-hidden="true" />
-              <span>{busy ? 'Saving...' : 'Save App Settings'}</span>
-            </Button>
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900 dark:text-slate-100">Cloudinary Media Storage</span>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                  servicesStatus?.cloudinary.configured
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                }`}
+              >
+                {servicesStatus?.cloudinary.configured ? 'Configured' : 'Fallback Mode'}
+              </span>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300">
+              {servicesStatus?.cloudinary.configured
+                ? `Cloud Name: ${servicesStatus.cloudinary.cloudName} · Signed uploads & Range streaming active.`
+                : 'Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET on the server to enable CDN storage.'}
+            </p>
+            {canManage && (
+              <Button variant="secondary" onClick={() => void handleTestCloudinary()} disabled={testingCloud}>
+                <Cloud className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{testingCloud ? 'Testing Cloudinary...' : 'Test Cloudinary Connection'}</span>
+              </Button>
+            )}
+          </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900 dark:text-slate-100">Groq Free AI Provider</span>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                  servicesStatus?.groq.configured
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                }`}
+              >
+                {servicesStatus?.groq.configured ? 'Configured' : 'Not Configured'}
+              </span>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300">
+              {servicesStatus?.groq.configured
+                ? `Text Model: ${servicesStatus.groq.activeModel} · Vision: ${servicesStatus.groq.visionModel}`
+                : 'Set GROQ_API_KEY (and optional GROQ_MODEL) on the server to activate AI Teacher, VidyaBot, and Scanner OCR.'}
+            </p>
+            {canManage && (
+              <Button variant="secondary" onClick={() => void handleTestGroq()} disabled={testingGroq}>
+                <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{testingGroq ? 'Testing Groq...' : 'Test Groq Connection'}</span>
+              </Button>
+            )}
+          </div>
+        </div>
+
+        {serviceTestResult && (
+          <div
+            role="status"
+            className={`rounded-lg border p-3 text-xs ${
+              serviceTestResult.ok
+                ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
+                : 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-900 dark:text-red-200'
+            }`}
+          >
+            <strong>{serviceTestResult.service === 'cloudinary' ? 'Cloudinary' : 'Groq AI'}:</strong>{' '}
+            {serviceTestResult.message}
           </div>
         )}
-      </form>
-    </SurfacePanel>
+      </SurfacePanel>
+    </div>
   );
 }

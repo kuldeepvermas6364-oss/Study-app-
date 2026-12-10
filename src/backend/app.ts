@@ -19,7 +19,7 @@ export function createApiApp() {
   const app = express();
 
   app.set('trust proxy', true);
-  app.use(express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '12mb' }));
   app.use('/api', createRateLimiter());
 
   // Security headers for API responses

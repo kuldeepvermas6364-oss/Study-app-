@@ -8,7 +8,9 @@ import type { PyqQuestion, UploadAssetKind } from '../types/academic.ts';
 
 export const MAX_ASSET_BYTES = 3 * 1024 * 1024; // 3 MB persisted safely in chunked storage
 export const MAX_ICON_BYTES = 512 * 1024; // 512 KB for subject icons
-export const MAX_IMAGE_BYTES = 2 * 1024 * 1024; // 2 MB for study diagrams & images
+export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB for study diagrams & images
+export const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB for video lessons
+export const MAX_CLOUDINARY_DOC_BYTES = 25 * 1024 * 1024; // 25 MB for Cloudinary PDFs & audio
 
 const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
   pdf: ['application/pdf'],
@@ -18,6 +20,7 @@ const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
     'application/octet-stream',
   ],
   audio: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/webm'],
+  video: ['video/mp4', 'video/webm', 'video/quicktime'],
   icon: ['image/png', 'image/jpeg', 'image/webp'],
   image: ['image/png', 'image/jpeg', 'image/webp'],
 };
@@ -26,6 +29,7 @@ const ALLOWED_EXT_MAP: Record<UploadAssetKind, readonly string[]> = {
   pdf: ['.pdf'],
   docx: ['.docx'],
   audio: ['.mp3', '.wav', '.ogg', '.m4a', '.webm'],
+  video: ['.mp4', '.webm', '.mov'],
   icon: ['.png', '.jpg', '.jpeg', '.webp'],
   image: ['.png', '.jpg', '.jpeg', '.webp'],
 };
@@ -53,6 +57,12 @@ export function hasMagicHeader(kind: UploadAssetKind, bytes: Uint8Array): boolea
       bytes[11] === 0x50;
     return isPng || isJpg || isWebp;
   }
+  if (kind === 'video') {
+    const isEbml = bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
+    const isFtyp =
+      bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
+    return isEbml || isFtyp;
+  }
   // Audio: ID3, MPEG frame sync (FF FB / FF F3 / FF F2), RIFF (WAV), OggS, ftyp (M4A), EBML (WebM)
   const isId3 = bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
   const isMp3Sync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
@@ -75,29 +85,36 @@ export function buildSecureStoragePath(
   return `uploads/${kind}/${year}/${safeAsset}-${safeName}`;
 }
 
-export function validateUploadBuffer(params: {
+export function getMaxAllowedBytesForKind(
+  kind: UploadAssetKind,
+  cloudinaryEnabled = false
+): number {
+  if (kind === 'icon') return MAX_ICON_BYTES;
+  if (kind === 'image') return MAX_IMAGE_BYTES;
+  if (kind === 'video') return cloudinaryEnabled ? MAX_VIDEO_BYTES : MAX_ASSET_BYTES;
+  if (cloudinaryEnabled && (kind === 'pdf' || kind === 'audio')) return MAX_CLOUDINARY_DOC_BYTES;
+  return MAX_ASSET_BYTES;
+}
+
+export function validateUploadMetadata(params: {
   kind: UploadAssetKind;
   fileName: string;
   mimeType: string;
-  bytes: Uint8Array;
+  byteSize: number;
+  maxBytesOverride?: number;
 }): { valid: boolean; reason?: string; sanitizedFileName?: string } {
   const cleanName = params.fileName.replace(/[^a-zA-Z0-9._-]/g, '_').slice(0, 200);
   const lower = cleanName.toLowerCase();
   const allowedExts = ALLOWED_EXT_MAP[params.kind];
-  if (!allowedExts.some((ext) => lower.endsWith(ext))) {
+  if (!allowedExts || !allowedExts.some((ext) => lower.endsWith(ext))) {
     return {
       valid: false,
-      reason: `Unsupported file extension for ${params.kind}. Allowed: ${allowedExts.join(', ')}`,
+      reason: `Unsupported file extension for ${params.kind}. Allowed: ${(allowedExts ?? []).join(', ')}`,
     };
   }
 
-  const maxLimit =
-    params.kind === 'icon'
-      ? MAX_ICON_BYTES
-      : params.kind === 'image'
-      ? MAX_IMAGE_BYTES
-      : MAX_ASSET_BYTES;
-  if (params.bytes.byteLength === 0 || params.bytes.byteLength > maxLimit) {
+  const maxLimit = params.maxBytesOverride ?? getMaxAllowedBytesForKind(params.kind, false);
+  if (!Number.isFinite(params.byteSize) || params.byteSize <= 0 || params.byteSize > maxLimit) {
     return {
       valid: false,
       reason: `File size must be between 1 byte and ${Math.round(maxLimit / 1024)} KB.`,
@@ -112,6 +129,25 @@ export function validateUploadBuffer(params: {
     };
   }
 
+  return { valid: true, sanitizedFileName: cleanName };
+}
+
+export function validateUploadBuffer(params: {
+  kind: UploadAssetKind;
+  fileName: string;
+  mimeType: string;
+  bytes: Uint8Array;
+  maxBytesOverride?: number;
+}): { valid: boolean; reason?: string; sanitizedFileName?: string } {
+  const metaCheck = validateUploadMetadata({
+    kind: params.kind,
+    fileName: params.fileName,
+    mimeType: params.mimeType,
+    byteSize: params.bytes.byteLength,
+    maxBytesOverride: params.maxBytesOverride,
+  });
+  if (!metaCheck.valid) return metaCheck;
+
   if (!hasMagicHeader(params.kind, params.bytes)) {
     return {
       valid: false,
@@ -119,7 +155,7 @@ export function validateUploadBuffer(params: {
     };
   }
 
-  return { valid: true, sanitizedFileName: cleanName };
+  return metaCheck;
 }
 
 export function extractTextFromDocxXml(xml: string): string {

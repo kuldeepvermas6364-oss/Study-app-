@@ -120,7 +120,7 @@ export function AssetPreviewModal({
 }: {
   assetId: string;
   title: string;
-  kind: 'pdf' | 'audio' | 'icon' | 'image';
+  kind: 'pdf' | 'audio' | 'video' | 'icon' | 'image';
   token?: string | null;
   onClose: () => void;
 }) {
@@ -196,6 +196,13 @@ export function AssetPreviewModal({
               <audio src={objectUrl} controls className="w-full" />
               <p className="text-xs text-slate-500 dark:text-slate-400">
                 Play back uploaded lesson audio before publishing to Audio Learning Mode.
+              </p>
+            </div>
+          ) : kind === 'video' ? (
+            <div className="w-full max-w-3xl space-y-2 text-center">
+              <video src={objectUrl} controls className="w-full max-h-[68vh] rounded-lg bg-black" />
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Play back uploaded educational video before publishing to Study Material Hub.
               </p>
             </div>
           ) : (

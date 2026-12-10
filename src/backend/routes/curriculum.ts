@@ -24,6 +24,7 @@ import type {
   Subject,
   TestQuestion,
   Topic,
+  UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import { parseClassLevelParam, sanitizeIdParam } from '../middleware/validate.ts';
 import {
@@ -149,17 +150,29 @@ curriculumRouter.get('/content', async (req, res) => {
   }
 
   try {
-    const [allSubjects, allChapters, allTopics, allNotes, allPdfs, allAudio, allTests, allTestQuestions] =
-      await Promise.all([
-        firestoreQueryPublished<Subject>('subjects'),
-        firestoreQueryPublished<Chapter>('chapters'),
-        firestoreQueryPublished<Topic>('topics'),
-        firestoreQueryPublished<StudyNote>('notes'),
-        firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
-        firestoreQueryPublished<AudioContentItem>('audio_content'),
-        firestoreQueryPublished<PracticeTest>('tests'),
-        firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
-      ]);
+    const [
+      allSubjects,
+      allChapters,
+      allTopics,
+      allNotes,
+      allPdfs,
+      allAudio,
+      allTests,
+      allTestQuestions,
+      allAssets,
+    ] = await Promise.all([
+      firestoreQueryPublished<Subject>('subjects'),
+      firestoreQueryPublished<Chapter>('chapters'),
+      firestoreQueryPublished<Topic>('topics'),
+      firestoreQueryPublished<StudyNote>('notes'),
+      firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
+      firestoreQueryPublished<AudioContentItem>('audio_content'),
+      firestoreQueryPublished<PracticeTest>('tests'),
+      firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
+      firestoreQueryPublished<UploadedAssetRecord>('uploaded_assets').catch(
+        () => [] as UploadedAssetRecord[]
+      ),
+    ]);
 
     const subjects = allSubjects.filter(
       (s) =>
@@ -200,6 +213,35 @@ curriculumRouter.get('/content', async (req, res) => {
       )
       .map((t) => enrichTestRecord(t, qCounts.get(t.id) ?? 0, nowMs));
 
+    const mediaAssets = allAssets
+      .filter((asset) => {
+        if (asset.kind === 'icon') return false;
+        if (asset.boardId && asset.boardId !== boardId) return false;
+        if (asset.classLevel && Number(asset.classLevel) !== classLevel) return false;
+        if (streamId && asset.streamId && asset.streamId !== streamId) return false;
+        return true;
+      })
+      .map((asset) => ({
+        id: asset.id,
+        kind: asset.kind,
+        title: asset.title || asset.fileName,
+        fileName: asset.fileName,
+        mimeType: asset.mimeType,
+        byteSize: asset.byteSize,
+        storageProvider: asset.storageProvider,
+        accessLevel: asset.accessLevel ?? 'public',
+        boardId: asset.boardId,
+        classLevel: asset.classLevel,
+        streamId: asset.streamId,
+        subjectId: asset.subjectId,
+        chapterId: asset.chapterId,
+        topicId: asset.topicId,
+        studyCategory: asset.studyCategory,
+        status: asset.status,
+        deliveryUrl: `/api/files/${encodeURIComponent(asset.id)}`,
+        createdAt: asset.createdAt,
+      }));
+
     res.json({
       filter: { boardId, classLevel, streamId },
       databaseConnected: true,
@@ -210,6 +252,7 @@ curriculumRouter.get('/content', async (req, res) => {
       pdfs: notes.filter((n) => n.contentType === 'pdf_note' && n.documentAssetId),
       pdfDocuments,
       audioLessons,
+      mediaAssets,
       mockTests,
       message:
         subjects.length > 0

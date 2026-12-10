@@ -28,7 +28,7 @@ export type NoteContentType = 'text_lesson' | 'pdf_note' | 'docx_note' | 'mixed'
 
 export type PyqSourceType = 'manual' | 'document_import' | 'ocr_extracted';
 
-export type UploadAssetKind = 'pdf' | 'docx' | 'audio' | 'icon' | 'image';
+export type UploadAssetKind = 'pdf' | 'docx' | 'audio' | 'video' | 'icon' | 'image';
 
 export type AdminRole =
   | 'super_admin'
@@ -652,12 +652,25 @@ export interface AdminActivityLog {
 export interface UploadedAssetRecord {
   id: string;
   kind: UploadAssetKind;
+  title?: string;
   fileName: string;
   mimeType: string;
   byteSize: number;
   chunkCount: number;
-  storageProvider?: 'firebase_storage' | 'firestore_chunked';
+  storageProvider?: 'cloudinary' | 'firebase_storage' | 'firestore_chunked';
   storagePath?: string;
+  cloudinaryPublicId?: string;
+  cloudinaryResourceType?: 'image' | 'video' | 'raw';
+  cloudinaryFormat?: string;
+  cloudinarySecureUrl?: string;
+  accessLevel?: 'public' | 'authenticated';
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+  chapterId?: string;
+  topicId?: string;
+  studyCategory?: string;
   uploadedByUid: string;
   status: 'draft' | 'published' | 'archived';
   createdAt: string;
