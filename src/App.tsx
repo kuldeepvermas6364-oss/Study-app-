@@ -1,5 +1,6 @@
-import { Compass, FileText, Home, Plus, Sparkles, User, X } from 'lucide-react';
+import { Compass, FileText, Headphones, Home, Layers, Plus, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.tsx';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
 import { SkipLink } from './components/layout/SkipLink.tsx';
@@ -913,6 +914,89 @@ export default function App() {
           )}
         </>
       )}
+
+      {/* EXACT 5 BOTTOM NAVIGATION TABS */}
+      <nav
+        aria-label="Main bottom navigation"
+        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1 shadow-2xl"
+      >
+        <button
+          type="button"
+          onClick={() => handleNavigate('landing')}
+          aria-current={currentView === 'landing' ? 'page' : undefined}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+            currentView === 'landing'
+              ? 'text-blue-700 dark:text-blue-400 font-bold'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <Home className="w-5 h-5" aria-hidden="true" />
+          <span>Home</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleOpenStudentWorkspace('normal', 'study_material')}
+          aria-current={currentView === 'normal' && activeStudentSection === 'study_material' ? 'page' : undefined}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+            currentView === 'normal' && activeStudentSection === 'study_material'
+              ? 'text-blue-700 dark:text-blue-400 font-bold'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <Layers className="w-5 h-5" aria-hidden="true" />
+          <span>Study Material</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleNavigate('audio')}
+          aria-current={currentView === 'audio' ? 'page' : undefined}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+            currentView === 'audio'
+              ? 'text-blue-700 dark:text-blue-400 font-bold'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <Headphones className="w-5 h-5" aria-hidden="true" />
+          <span>Audio Learning</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleOpenStudentWorkspace('normal', 'planner')}
+          aria-current={currentView === 'normal' && activeStudentSection === 'planner' ? 'page' : undefined}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+            currentView === 'normal' && activeStudentSection === 'planner'
+              ? 'text-blue-700 dark:text-blue-400 font-bold'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <FileText className="w-5 h-5" aria-hidden="true" />
+          <span>Study Planner</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })}
+          aria-current={currentView === 'normal' && activeStudentSection === 'profile' ? 'page' : undefined}
+          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+            currentView === 'normal' && activeStudentSection === 'profile'
+              ? 'text-blue-700 dark:text-blue-400 font-bold'
+              : 'text-slate-600 dark:text-slate-300'
+          }`}
+        >
+          <User className="w-5 h-5" aria-hidden="true" />
+          <span>Profile</span>
+        </button>
+      </nav>
+
+      {/* FLOATING CARTOON AI ASSISTANT (VIDYABOT) */}
+      <FloatingAiAssistant
+        highContrast={prefs.highContrastBorders}
+        onAnnounce={announce}
+        onStartAudio={(id, title, text) => handleStartTrack(id, title, text)}
+      />
     </div>
   );
 }

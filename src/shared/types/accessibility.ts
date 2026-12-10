@@ -51,11 +51,13 @@ export type StudentSectionId =
   | 'home'
   | 'classes'
   | 'subjects'
+  | 'study_material'
   | 'notes'
   | 'pyq'
   | 'practice'
   | 'scanner'
   | 'ai_teacher'
+  | 'planner'
   | 'notifications'
   | 'profile'
   | 'settings';

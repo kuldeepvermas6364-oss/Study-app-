@@ -10,6 +10,7 @@ import {
   X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
+import { StudyMaterialHub } from '../student/StudyMaterialHub.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   createStudentBookmark,
@@ -777,6 +778,41 @@ export function NormalLearningDashboard({
             Stream scope: {selectedStream?.description ?? 'Configurable per board.'}
           </p>
         </SurfacePanel>
+      )}
+
+      {/* CENTRAL STUDY MATERIAL HUB */}
+      {activeSection === 'study_material' && (
+        <StudyMaterialHub
+          mode="normal"
+          prefs={prefs}
+          highContrast={highContrast}
+          subjects={publishedSubjects}
+          chapters={publishedChapters}
+          topics={publishedTopics}
+          notes={publishedNotes}
+          pdfDocuments={publishedPdfDocuments}
+          pyqs={verifiedPyqs}
+          bookmarks={bookmarks}
+          onOpenPdf={(doc) => {
+            setPreviewPdf({
+              assetId: doc.assetId,
+              title: doc.title,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              initialPage: doc.pageNumber ?? 1,
+            });
+          }}
+          onOpenNote={(note) => {
+            onAnnounce(`Opened note: ${note.title}`);
+          }}
+          onOpenPyq={() => onSelectSection('pyq')}
+          onOpenPractice={() => onSelectSection('practice')}
+          onStartAudio={onStartAudio}
+          onToggleBookmark={(resType, resId, title, subId, chId, page, snippet) =>
+            void handleToggleBookmark(resType as any, resId, title, subId, chId ?? '', { pageNumber: page, snippet })
+          }
+          onAnnounce={onAnnounce}
+        />
       )}
 
       {/* SUBJECTS */}
