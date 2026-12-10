@@ -1,3 +1,4 @@
+import { Compass, FileText, Home, Plus, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
@@ -5,9 +6,11 @@ import { ThemeAndTextControls } from './components/design-system/ThemeAndTextCon
 import { SkipLink } from './components/layout/SkipLink.tsx';
 import { TopBar, type AppViewRoute } from './components/layout/TopBar.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallAndOffline.tsx';
+import type { TestsDashboardTab } from './components/student/PracticeTestsSection.tsx';
+import type { ProfileWorkspaceTab } from './components/student/StudentProfilePanel.tsx';
 import { AdminPanel } from './components/views/AdminPanel.tsx';
 import { AudioLearningDashboard } from './components/views/AudioLearningDashboard.tsx';
-import { LandingPage } from './components/views/LandingPage.tsx';
+import { LandingPage, type WorkspaceNavigationOptions } from './components/views/LandingPage.tsx';
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
 import { useAuth } from './context/AuthContext.tsx';
 import {
@@ -149,6 +152,9 @@ export default function App() {
   const [selectedBoardId, setSelectedBoardId] = useState<string>('board-cbse');
   const [selectedStreamId, setSelectedStreamId] = useState<string>('board-cbse-12-science');
   const [activeStudentSection, setActiveStudentSection] = useState<StudentSectionId>('home');
+  const [initialProfileTab, setInitialProfileTab] = useState<ProfileWorkspaceTab | undefined>(undefined);
+  const [initialPracticeTab, setInitialPracticeTab] = useState<TestsDashboardTab | undefined>(undefined);
+  const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
 
   useEffect(() => {
     if (studentProfile) {
@@ -549,6 +555,20 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [announce]);
 
+  const handleOpenStudentWorkspace = useCallback(
+    (
+      mode: 'normal' | 'audio',
+      section: StudentSectionId,
+      options?: WorkspaceNavigationOptions
+    ) => {
+      setInitialProfileTab(options?.profileTab);
+      setInitialPracticeTab(options?.practiceTab);
+      setActiveStudentSection(section);
+      handleNavigate(mode);
+    },
+    [handleNavigate]
+  );
+
   useEffect(() => {
     if (currentView === 'admin-login' && adminProfile) {
       handleNavigate('admin');
@@ -597,7 +617,15 @@ export default function App() {
         {currentView === 'landing' && (
           <LandingPage
             highContrast={prefs.highContrastBorders}
+            isVerifiedAdmin={Boolean(adminProfile)}
+            selectedClass={selectedClass}
+            selectedBoardId={selectedBoardId}
+            selectedStreamId={selectedStreamId}
+            onSelectClass={setSelectedClass}
+            onSelectBoard={setSelectedBoardId}
+            onSelectStream={setSelectedStreamId}
             onNavigate={handleNavigate}
+            onOpenStudentWorkspace={handleOpenStudentWorkspace}
           />
         )}
         {currentView === 'normal' && (
@@ -608,11 +636,17 @@ export default function App() {
             selectedBoardId={selectedBoardId}
             selectedStreamId={selectedStreamId}
             activeSection={activeStudentSection}
+            initialProfileTab={initialProfileTab}
+            initialPracticeTab={initialPracticeTab}
             audioState={audioState}
             onSelectClass={setSelectedClass}
             onSelectBoard={setSelectedBoardId}
             onSelectStream={setSelectedStreamId}
-            onSelectSection={setActiveStudentSection}
+            onSelectSection={(sec) => {
+              setInitialProfileTab(undefined);
+              setInitialPracticeTab(undefined);
+              setActiveStudentSection(sec);
+            }}
             onUpdatePrefs={setPrefs}
             onStartAudio={handleStartTrack}
             onPauseAudio={handlePauseAudio}
@@ -673,7 +707,7 @@ export default function App() {
 
       <OfflineIndicator />
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-12">
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-24 md:pb-6">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
           <p>
             VidyaSetu · Accessible Smart Education Platform for Class 10 &amp; Class 12
@@ -704,6 +738,153 @@ export default function App() {
           </div>
         </div>
       </footer>
+
+      {/* Mobile Bottom App Navigation Bar (compact <=56px height, <7% of 844px viewport) */}
+      {(currentView === 'landing' || currentView === 'normal' || currentView === 'audio') && (
+        <>
+          <nav
+            aria-label="Mobile quick navigation"
+            className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1 shadow-lg"
+          >
+            <button
+              type="button"
+              onClick={() => handleNavigate('landing')}
+              aria-current={currentView === 'landing' ? 'page' : undefined}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                currentView === 'landing'
+                  ? 'text-violet-700 dark:text-violet-400'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Home className="w-5 h-5" aria-hidden="true" />
+              <span>होम</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => handleOpenStudentWorkspace('normal', 'subjects')}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                currentView === 'normal' && activeStudentSection === 'subjects'
+                  ? 'text-violet-700 dark:text-violet-400'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <Compass className="w-5 h-5" aria-hidden="true" />
+              <span>एक्सप्लोर</span>
+            </button>
+
+            <div className="flex flex-col items-center justify-center relative">
+              <button
+                type="button"
+                onClick={() => setMobileCreateSheetOpen(true)}
+                aria-label="Quick study tools menu"
+                className="w-11 h-11 -mt-4 rounded-full bg-gradient-to-br from-violet-600 to-purple-700 text-white shadow-lg flex items-center justify-center border-2 border-white dark:border-slate-950 cursor-pointer"
+              >
+                <Plus className="w-6 h-6" aria-hidden="true" />
+              </button>
+              <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 leading-none mt-0.5">
+                बनाएँ
+              </span>
+            </div>
+
+            <button
+              type="button"
+              onClick={() => handleOpenStudentWorkspace('normal', 'pyq')}
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                currentView === 'normal' && activeStudentSection === 'pyq'
+                  ? 'text-violet-700 dark:text-violet-400'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <FileText className="w-5 h-5" aria-hidden="true" />
+              <span>PYQ</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() =>
+                handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })
+              }
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                currentView === 'normal' && activeStudentSection === 'profile'
+                  ? 'text-violet-700 dark:text-violet-400'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              <User className="w-5 h-5" aria-hidden="true" />
+              <span>प्रोफाइल</span>
+            </button>
+          </nav>
+
+          {mobileCreateSheetOpen && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Quick Study Actions"
+              className="md:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end"
+            >
+              <div className="w-full rounded-t-3xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 p-5 space-y-4">
+                <div className="flex items-center justify-between">
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                    त्वरित टूल्स (Quick Actions)
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => setMobileCreateSheetOpen(false)}
+                    aria-label="Close quick actions"
+                    className="min-h-11 min-w-11 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+                <div className="grid grid-cols-2 gap-3">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileCreateSheetOpen(false);
+                      handleOpenStudentWorkspace('normal', 'scanner');
+                    }}
+                    className="min-h-12 p-3 rounded-2xl bg-amber-100 dark:bg-amber-950/60 text-amber-950 dark:text-amber-100 font-bold text-xs text-left cursor-pointer"
+                  >
+                    Scan &amp; Learn (OCR)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileCreateSheetOpen(false);
+                      handleOpenStudentWorkspace('normal', 'ai_teacher');
+                    }}
+                    className="min-h-12 p-3 rounded-2xl bg-emerald-100 dark:bg-emerald-950/60 text-emerald-950 dark:text-emerald-100 font-bold text-xs text-left flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <Sparkles className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>AI Study Assistant</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileCreateSheetOpen(false);
+                      handleOpenStudentWorkspace('normal', 'practice', { practiceTab: 'available' });
+                    }}
+                    className="min-h-12 p-3 rounded-2xl bg-teal-100 dark:bg-teal-950/60 text-teal-950 dark:text-teal-100 font-bold text-xs text-left cursor-pointer"
+                  >
+                    Mock Tests
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileCreateSheetOpen(false);
+                      handleNavigate('audio');
+                    }}
+                    className="min-h-12 p-3 rounded-2xl bg-purple-100 dark:bg-purple-950/60 text-purple-950 dark:text-purple-100 font-bold text-xs text-left cursor-pointer"
+                  >
+                    Audio Learning Mode
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 }

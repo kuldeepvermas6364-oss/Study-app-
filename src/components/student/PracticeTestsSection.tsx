@@ -36,7 +36,7 @@ import { EmptyState } from '../design-system/EmptyState.tsx';
 import { OnlineTestRunner } from './OnlineTestRunner.tsx';
 import { StudentPerformanceAnalytics } from './StudentPerformanceAnalytics.tsx';
 
-type TestsDashboardTab = 'available' | 'saved' | 'history' | 'analytics';
+export type TestsDashboardTab = 'available' | 'saved' | 'history' | 'analytics';
 
 const TEST_TYPE_LABELS: Record<'all' | TestType, string> = {
   all: 'All Test Types',
@@ -65,6 +65,7 @@ export function PracticeTestsSection({
   onPauseAudio,
   onStopAudio,
   onOpenProfile,
+  initialTab,
   onAnnounce,
 }: {
   highContrast: boolean;
@@ -84,10 +85,17 @@ export function PracticeTestsSection({
   onPauseAudio?: () => void;
   onStopAudio?: () => void;
   onOpenProfile: () => void;
+  initialTab?: TestsDashboardTab;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
 }) {
   const { user, getFreshToken } = useAuth();
-  const [activeTab, setActiveTab] = useState<TestsDashboardTab>('available');
+  const [activeTab, setActiveTab] = useState<TestsDashboardTab>(initialTab ?? 'available');
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Filters
   const [filterBoardId, setFilterBoardId] = useState<string>(selectedBoardId || 'all');

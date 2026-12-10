@@ -74,7 +74,7 @@ import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
 
 type AuthFormMode = 'login' | 'register' | 'reset';
-type ProfileWorkspaceTab =
+export type ProfileWorkspaceTab =
   | 'dashboard'
   | 'profile'
   | 'history'
@@ -140,6 +140,7 @@ export interface StudentProfilePanelProps {
   onSyncLanguage?: (lang: PreferredStudyLanguage) => void;
   onOpenBookmarkTarget?: (bm: RichStudentBookmark) => void;
   onResumeActivity?: (event: LearningActivityEvent) => void;
+  initialTab?: ProfileWorkspaceTab;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
 }
 
@@ -159,6 +160,7 @@ export function StudentProfilePanel({
   onSyncLanguage,
   onOpenBookmarkTarget,
   onResumeActivity,
+  initialTab,
   onAnnounce,
 }: StudentProfilePanelProps) {
   const {
@@ -182,8 +184,14 @@ export function StudentProfilePanel({
   const [password, setPassword] = useState('');
   const [selfRegAllowed, setSelfRegAllowed] = useState(true);
 
-  const [activeTab, setActiveTab] = useState<ProfileWorkspaceTab>('dashboard');
+  const [activeTab, setActiveTab] = useState<ProfileWorkspaceTab>(initialTab ?? 'dashboard');
   const [loadingDashboard, setLoadingDashboard] = useState(false);
+
+  useEffect(() => {
+    if (initialTab) {
+      setActiveTab(initialTab);
+    }
+  }, [initialTab]);
 
   // Dashboard & unified analytics state
   const [metrics, setMetrics] = useState<StudentDashboardMetrics | null>(null);

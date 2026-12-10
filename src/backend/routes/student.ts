@@ -16,6 +16,7 @@ import {
   makeBookmarkDedupeKey,
   sanitizeStreamForClass,
 } from '../../shared/domain/studentAnalytics.ts';
+import { evaluatePyqPracticeSubmission } from '../../shared/domain/pyqEngine.ts';
 import {
   applyPlanToStudentQuestions,
   buildAttemptQuestionPlan,
@@ -29,6 +30,8 @@ import type {
   ActiveTestSession,
   Chapter,
   PracticeTest,
+  PyqAttemptRecord,
+  PyqQuestion,
   RichTestAttemptRecord,
   StudentAccountRecord,
   StudentBookmark,
@@ -1209,5 +1212,125 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to grade test attempt.' });
+  }
+});
+
+studentRouter.get('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const all = await firestoreListCollection<PyqAttemptRecord>('pyq_attempts', id.bearerToken);
+    const mine = all
+      .filter((a) => a.studentId === id.uid)
+      .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+    res.json({ attempts: mine });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to load PYQ practice attempts.',
+    });
+  }
+});
+
+studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const pyqId = typeof req.body?.pyqId === 'string' ? req.body.pyqId.trim() : '';
+  if (!isValidEntityId(pyqId)) {
+    res.status(400).json({ error: 'Valid pyqId is required.' });
+    return;
+  }
+
+  try {
+    const question = await firestoreGetDocument<PyqQuestion>('pyqs', pyqId, id.bearerToken);
+    if (!question) {
+      res.status(404).json({ error: 'PYQ question not found.' });
+      return;
+    }
+
+    const selectedOptionIndex =
+      typeof req.body?.selectedOptionIndex === 'number' &&
+      Number.isInteger(req.body.selectedOptionIndex)
+        ? Math.max(-1, Math.min(10, req.body.selectedOptionIndex))
+        : -1;
+    const descriptiveResponse =
+      typeof req.body?.descriptiveResponse === 'string'
+        ? req.body.descriptiveResponse.slice(0, 8000)
+        : '';
+    const markedForRevision = Boolean(req.body?.markedForRevision);
+    const completed = Boolean(req.body?.completed);
+    const modeUsed = req.body?.modeUsed === 'audio' ? 'audio' : 'normal';
+
+    const evaluation = evaluatePyqPracticeSubmission({
+      question,
+      selectedOptionIndex,
+      descriptiveResponse,
+    });
+
+    const attemptId = createSafeId('pyqatt', `${id.uid.slice(0, 8)}-${pyqId.slice(0, 12)}`);
+    await firestoreCommitDocument({
+      collectionName: 'pyq_attempts',
+      docId: attemptId,
+      isCreate: true,
+      includeSubmittedAtServerTime: true,
+      bearerToken: id.bearerToken,
+      data: {
+        id: attemptId,
+        studentId: id.uid,
+        pyqId: question.id,
+        boardId: question.boardId,
+        classLevel: Number(question.classLevel),
+        subjectId: question.subjectId,
+        chapterId: question.chapterId || '',
+        examYear: Number(question.examYear),
+        questionFormat: question.questionFormat,
+        selectedOptionIndex,
+        descriptiveResponse,
+        isCorrect: evaluation.isCorrect,
+        markedForRevision,
+        completed,
+        modeUsed,
+      },
+    });
+
+    const saved = await firestoreGetDocument<PyqAttemptRecord>(
+      'pyq_attempts',
+      attemptId,
+      id.bearerToken
+    );
+
+    recordStudentHistoryEvent(id.uid, {
+      mode: modeUsed,
+      activityType: 'pyq_attempted',
+      resourceId: question.id,
+      title: `PYQ (${question.examYear}): ${question.questionText.slice(0, 80)}`,
+      subjectId: question.subjectId,
+      chapterId: question.chapterId || '',
+      completed,
+      progressPercent: completed ? 100 : null,
+    });
+
+    res.status(201).json({
+      attempt: saved ?? {
+        id: attemptId,
+        studentId: id.uid,
+        pyqId: question.id,
+        boardId: question.boardId,
+        classLevel: question.classLevel,
+        subjectId: question.subjectId,
+        chapterId: question.chapterId || '',
+        examYear: question.examYear,
+        questionFormat: question.questionFormat,
+        selectedOptionIndex,
+        descriptiveResponse,
+        isCorrect: evaluation.isCorrect,
+        markedForRevision,
+        completed,
+        modeUsed,
+        submittedAt: new Date().toISOString(),
+      },
+      evaluation,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to save PYQ practice attempt.',
+    });
   }
 });

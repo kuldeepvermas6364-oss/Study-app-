@@ -5,6 +5,12 @@
 
 import type { ServiceStatusDescriptor } from '../backend/services/interfaces.ts';
 import type { DatabaseTableSpec } from '../shared/database/schema.ts';
+import type {
+  BoardFiveYearWindow,
+  BoardPyqAnalyticsSummary,
+  EnrichedRepeatedCluster,
+  PyqPracticeEvaluation,
+} from '../shared/domain/pyqEngine.ts';
 import type { GradedTestSummary } from '../shared/domain/rbac.ts';
 import type { StudyMaterialSearchHit } from '../shared/domain/studyMaterials.ts';
 import type {
@@ -23,7 +29,9 @@ import type {
   LearningMode,
   PracticeTest,
   PublishStatus,
+  PyqAttemptRecord,
   PyqQuestion,
+  PyqRepetitionCategory,
   QuestionPaper,
   RepeatedQuestionCluster,
   RichTestAttemptRecord,
@@ -109,12 +117,16 @@ export interface PyqRecordsResponse {
   databaseConnected: boolean;
   verifiedPaperCount: number;
   lookbackYears: number;
+  fiveYearWindow?: BoardFiveYearWindow;
   questions: PyqQuestion[];
   papers: QuestionPaper[];
+  subjects?: Subject[];
+  chapters?: Chapter[];
+  topics?: Topic[];
   repeatedClusters: {
-    exactRepeat: RepeatedQuestionCluster[];
-    similarWording: RepeatedQuestionCluster[];
-    repeatedConcept: RepeatedQuestionCluster[];
+    exactRepeat: EnrichedRepeatedCluster[];
+    similarWording: EnrichedRepeatedCluster[];
+    repeatedConcept: EnrichedRepeatedCluster[];
   };
 }
 
@@ -535,6 +547,30 @@ export async function submitStudentTestAttempt(
   });
 }
 
+export async function fetchStudentPyqAttempts(
+  token: string
+): Promise<{ attempts: PyqAttemptRecord[] }> {
+  return apiJson('/api/student/pyq-attempts', { headers: authHeaders(token) });
+}
+
+export async function submitStudentPyqAttempt(
+  token: string,
+  payload: {
+    pyqId: string;
+    selectedOptionIndex?: number;
+    descriptiveResponse?: string;
+    markedForRevision?: boolean;
+    completed?: boolean;
+    modeUsed: LearningMode;
+  }
+): Promise<{ attempt: PyqAttemptRecord; evaluation: PyqPracticeEvaluation }> {
+  return apiJson('/api/student/pyq-attempts', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Protected Admin API Endpoints
 // ---------------------------------------------------------------------------
@@ -822,10 +858,33 @@ export async function createAdminPyq(
   });
 }
 
+export async function fetchAdminPyqAnalytics(token: string): Promise<{
+  summary: BoardPyqAnalyticsSummary;
+  boardWindows: Array<BoardFiveYearWindow & { boardCode: string; boardName: string }>;
+}> {
+  return apiJson('/api/admin/pyqs/analytics', { headers: authHeaders(token) });
+}
+
+export async function extractAdminPyqsFromPaper(
+  token: string,
+  payload: { paperId: string; rawText: string; defaultChapterId?: string; allowDuplicate?: boolean }
+): Promise<{
+  extractedCount: number;
+  skippedDuplicateCount: number;
+  createdIds: string[];
+  model: string;
+}> {
+  return apiJson('/api/admin/pyqs/extract-from-paper', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function importAdminPyqs(
   token: string,
   payload: Record<string, unknown>
-): Promise<{ importedCount: number; createdIds: string[] }> {
+): Promise<{ importedCount: number; skippedDuplicateCount?: number; createdIds: string[] }> {
   return apiJson('/api/admin/pyqs/import', {
     method: 'POST',
     headers: authHeaders(token),
@@ -914,6 +973,26 @@ export async function updateAdminRepeatedCluster(
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
+  });
+}
+
+export async function analyzeAdminRepeatedQuestions(
+  token: string,
+  subjectId: string
+): Promise<{
+  subjectId: string;
+  suggestions: Array<{
+    category: PyqRepetitionCategory;
+    canonicalConceptTitle: string;
+    linkedPyqIds: string[];
+    rationale: string;
+  }>;
+  model: string;
+}> {
+  return apiJson('/api/admin/repeated-questions/analyze', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ subjectId }),
   });
 }
 

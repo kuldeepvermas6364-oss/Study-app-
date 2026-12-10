@@ -55,10 +55,10 @@ import type { AppViewRoute } from '../layout/TopBar.tsx';
 import { AiStudyAssistant } from '../student/AiStudyAssistant.tsx';
 import { NotesReader } from '../student/NotesReader.tsx';
 import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
-import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
+import { PracticeTestsSection, type TestsDashboardTab } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
-import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
+import { StudentProfilePanel, type ProfileWorkspaceTab } from '../student/StudentProfilePanel.tsx';
 import { StudentSectionNav } from '../student/StudentSectionNav.tsx';
 
 interface NormalLearningDashboardProps {
@@ -68,6 +68,8 @@ interface NormalLearningDashboardProps {
   selectedBoardId: string;
   selectedStreamId: string;
   activeSection: StudentSectionId;
+  initialProfileTab?: ProfileWorkspaceTab;
+  initialPracticeTab?: TestsDashboardTab;
   audioState: CoordinatedAudioState;
   onSelectClass: (level: ClassLevel) => void;
   onSelectBoard: (boardId: string) => void;
@@ -99,6 +101,8 @@ export function NormalLearningDashboard({
   selectedBoardId,
   selectedStreamId,
   activeSection,
+  initialProfileTab,
+  initialPracticeTab,
   audioState,
   onSelectClass,
   onSelectBoard,
@@ -1235,6 +1239,7 @@ export function NormalLearningDashboard({
           selectedBoardId={selectedBoardId}
           selectedClass={selectedClass}
           selectedStreamId={selectedStreamId}
+          initialTab={initialPracticeTab}
           onStartAudio={(id, title, text) => onStartAudio(id, title, text)}
           onPauseAudio={onPauseAudio}
           onStopAudio={onStopAudio}
@@ -1408,6 +1413,7 @@ export function NormalLearningDashboard({
           streams={streams}
           subjects={publishedSubjects}
           chapters={publishedChapters}
+          initialTab={initialProfileTab}
           onSyncClass={onSelectClass}
           onSyncBoard={onSelectBoard}
           onSyncStream={onSelectStream}
