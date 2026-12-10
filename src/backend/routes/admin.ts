@@ -45,6 +45,18 @@ import {
   safelyExtractDocxPlainText,
   validateUploadBuffer,
 } from '../../shared/domain/uploadSecurity.ts';
+import {
+  encodeExplanationWithAnswerKey,
+  encodeQuestionTextWithPublicMeta,
+  encodeTestDescriptionWithMeta,
+  enrichTestRecord,
+  isObjectiveQuestionType,
+  normalizeDifficulty,
+  normalizeQuestionType,
+  parseBulkTestQuestionsText,
+  parseExplanationAndAnswerKey,
+  parseQuestionTextAndPublicMeta,
+} from '../../shared/domain/testSystem.ts';
 import type {
   AcademicClass,
   AcademicStream,
@@ -61,11 +73,13 @@ import type {
   PyqRepetitionCategory,
   QuestionPaper,
   RepeatedQuestionCluster,
+  RichTestAttemptRecord,
   StudentAccountRecord,
   StudentProgressRecord,
   StudyNote,
   PdfDocument,
   Subject,
+  TestAttempt,
   TestQuestion,
   Topic,
   UploadAssetKind,
@@ -83,6 +97,11 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
+import {
+  getRichAttemptById,
+  listRichAttemptsForTest,
+  saveRichAttemptEvaluation,
+} from '../services/testSessionStore.ts';
 
 const requireContentWrite = requireAdminPermission(
   canWriteCurriculumAndContent,
@@ -2809,10 +2828,10 @@ adminRouter.get(
       firestoreListCollection<PracticeTest>('tests', token),
       firestoreListCollection<TestQuestion>('test_questions', token),
     ]);
-    const enriched = tests.map((t) => ({
-      ...t,
-      questionCount: questions.filter((q) => q.testId === t.id).length,
-    }));
+    const nowMs = Date.now();
+    const enriched = tests.map((t) =>
+      enrichTestRecord(t, questions.filter((q) => q.testId === t.id).length, nowMs)
+    );
     res.json({ tests: enriched });
   })
 );
@@ -2828,7 +2847,15 @@ adminRouter.post(
     const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
     const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
     const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
-    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const rawInstructions =
+      typeof req.body?.instructionsText === 'string'
+        ? req.body.instructionsText
+        : typeof req.body?.description === 'string'
+        ? req.body.description
+        : '';
+    const encodedDescription = req.body?.testMeta
+      ? encodeTestDescriptionWithMeta(rawInstructions, req.body.testMeta)
+      : rawInstructions.trim().slice(0, 1000);
     const durationMinutes = Math.max(1, Math.min(300, Math.round(Number(req.body?.durationMinutes) || 20)));
     const status = isPublishStatus(req.body?.status) ? req.body.status : 'draft';
 
@@ -2859,7 +2886,7 @@ adminRouter.post(
         subjectId,
         chapterId: chapterId.slice(0, 128),
         title: title.slice(0, 240),
-        description: description.slice(0, 1000),
+        description: encodedDescription,
         durationMinutes,
         totalMarks: 0,
         status,
@@ -2871,10 +2898,11 @@ adminRouter.post(
       action: 'CREATE_PRACTICE_TEST',
       resourceType: 'tests',
       resourceId: id,
-      summary: `Created practice test "${title}" (${durationMinutes} min).`,
+      summary: `Created test "${title}" (${durationMinutes} min).`,
     });
 
-    res.status(201).json({ test: await firestoreGetDocument('tests', id, token) });
+    const created = await firestoreGetDocument<PracticeTest>('tests', id, token);
+    res.status(201).json({ test: created ? enrichTestRecord(created, 0) : null });
   })
 );
 
@@ -2895,6 +2923,19 @@ adminRouter.put(
     }
 
     const nextStatus = isPublishStatus(req.body?.status) ? req.body.status : current.status;
+    let nextDescription = current.description;
+    if (req.body?.testMeta) {
+      const rawInst =
+        typeof req.body?.instructionsText === 'string'
+          ? req.body.instructionsText
+          : typeof req.body?.description === 'string'
+          ? req.body.description
+          : current.description;
+      nextDescription = encodeTestDescriptionWithMeta(rawInst, req.body.testMeta);
+    } else if (typeof req.body?.description === 'string') {
+      nextDescription = req.body.description.trim().slice(0, 1000);
+    }
+
     await firestoreCommitDocument({
       collectionName: 'tests',
       docId: id,
@@ -2911,10 +2952,7 @@ adminRouter.put(
         subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : current.subjectId,
         chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim().slice(0, 128) : current.chapterId,
         title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
-        description:
-          typeof req.body?.description === 'string'
-            ? req.body.description.trim().slice(0, 1000)
-            : current.description,
+        description: nextDescription,
         durationMinutes: Math.max(
           1,
           Math.min(300, Math.round(Number(req.body?.durationMinutes ?? current.durationMinutes) || 20))
@@ -2930,10 +2968,11 @@ adminRouter.put(
       action: 'UPDATE_PRACTICE_TEST',
       resourceType: 'tests',
       resourceId: id,
-      summary: `Updated practice test "${id}" (${nextStatus}).`,
+      summary: `Updated test "${id}" (${nextStatus}).`,
     });
 
-    res.json({ test: await firestoreGetDocument('tests', id, token) });
+    const updated = await firestoreGetDocument<PracticeTest>('tests', id, token);
+    res.json({ test: updated ? enrichTestRecord(updated) : null });
   })
 );
 
@@ -2957,11 +2996,116 @@ adminRouter.delete(
       action: 'DELETE_PRACTICE_TEST',
       resourceType: 'tests',
       resourceId: id,
-      summary: `Deleted practice test ${id}.`,
+      summary: `Deleted practice test ${id} (historical student test_attempts preserved).`,
     });
     res.json({ deleted: true, id });
   })
 );
+
+function enrichAdminQuestion(q: TestQuestion): TestQuestion & { displayExplanation?: string } {
+  const { displayQuestionText, publicMeta } = parseQuestionTextAndPublicMeta(q.questionText);
+  const { displayExplanation, answerKey } = parseExplanationAndAnswerKey(q.explanation);
+  return {
+    ...q,
+    displayQuestionText,
+    publicMeta,
+    answerKey,
+    displayExplanation,
+  };
+}
+
+function buildValidatedQuestionPayload(body: Record<string, unknown>, fallbackStatus: PublishStatus) {
+  const qType = normalizeQuestionType(body?.questionType ?? (body?.publicMeta as Record<string, unknown> | undefined)?.questionType);
+  const rawPrompt = typeof body?.questionText === 'string' ? body.questionText.trim() : '';
+  const publicMetaInput =
+    typeof body?.publicMeta === 'object' && body.publicMeta !== null
+      ? (body.publicMeta as Record<string, unknown>)
+      : {};
+  const answerKeyInput =
+    typeof body?.answerKey === 'object' && body.answerKey !== null
+      ? (body.answerKey as Record<string, unknown>)
+      : {};
+
+  let options = Array.isArray(body?.options)
+    ? (body.options as unknown[]).map((o) => String(o).trim()).filter(Boolean).slice(0, 6)
+    : [];
+
+  if (qType === 'true_false') {
+    options = ['True', 'False'];
+  } else if (!isObjectiveQuestionType(qType) || qType === 'numerical') {
+    if (options.length < 2) {
+      options = ['Written / Numerical Response', 'Submitted for Review'];
+    }
+  }
+
+  let correctOptionIndex = Number(body?.correctOptionIndex);
+  if (!isObjectiveQuestionType(qType) || qType === 'numerical') {
+    correctOptionIndex = 0;
+  } else if (qType === 'multiple_select') {
+    const indices = Array.isArray(answerKeyInput.correctOptionIndices)
+      ? (answerKeyInput.correctOptionIndices as unknown[])
+          .map((n) => Number(n))
+          .filter((n) => Number.isInteger(n) && n >= 0 && n < options.length)
+      : Number.isInteger(correctOptionIndex) && correctOptionIndex >= 0 && correctOptionIndex < options.length
+      ? [correctOptionIndex]
+      : [0];
+    correctOptionIndex = indices[0] ?? 0;
+    answerKeyInput.correctOptionIndices = indices;
+  }
+
+  if (rawPrompt.length < 3 || options.length < 2) {
+    return { error: 'Question prompt (min 3 chars) and at least 2 options (for MCQ/MSQ) are required.' as const };
+  }
+  if (!Number.isInteger(correctOptionIndex) || correctOptionIndex < 0 || correctOptionIndex >= options.length) {
+    return { error: 'Valid correctOptionIndex matching options is required.' as const };
+  }
+
+  const encodedQuestionText = encodeQuestionTextWithPublicMeta(rawPrompt, {
+    questionType: qType,
+    difficulty: publicMetaInput.difficulty ? normalizeDifficulty(publicMetaInput.difficulty) : undefined,
+    topicId: typeof publicMetaInput.topicId === 'string' ? publicMetaInput.topicId : undefined,
+    topicName: typeof publicMetaInput.topicName === 'string' ? publicMetaInput.topicName : undefined,
+    sectionName: typeof publicMetaInput.sectionName === 'string' ? publicMetaInput.sectionName : undefined,
+    diagramAssetId: typeof publicMetaInput.diagramAssetId === 'string' ? publicMetaInput.diagramAssetId : undefined,
+    diagramCaption: typeof publicMetaInput.diagramCaption === 'string' ? publicMetaInput.diagramCaption : undefined,
+  });
+
+  const rawExp = typeof body?.explanation === 'string' ? body.explanation.trim() : '';
+  const encodedExplanation = encodeExplanationWithAnswerKey(rawExp, {
+    correctOptionIndices: Array.isArray(answerKeyInput.correctOptionIndices)
+      ? (answerKeyInput.correctOptionIndices as number[])
+      : undefined,
+    expectedNumerical:
+      typeof answerKeyInput.expectedNumerical === 'number' && Number.isFinite(answerKeyInput.expectedNumerical)
+        ? answerKeyInput.expectedNumerical
+        : undefined,
+    numericalTolerance:
+      typeof answerKeyInput.numericalTolerance === 'number' && Number.isFinite(answerKeyInput.numericalTolerance)
+        ? answerKeyInput.numericalTolerance
+        : undefined,
+    modelAnswer: typeof answerKeyInput.modelAnswer === 'string' ? answerKeyInput.modelAnswer : undefined,
+    negativeMarksOverride:
+      typeof answerKeyInput.negativeMarksOverride === 'number'
+        ? answerKeyInput.negativeMarksOverride
+        : undefined,
+  });
+
+  const marks = Math.max(1, Math.min(100, Math.round(Number(body?.marks) || 1)));
+  const orderIndex = Math.max(1, Math.min(200, Math.round(Number(body?.orderIndex) || 1)));
+  const status = isPublishStatus(body?.status) ? body.status : fallbackStatus;
+
+  return {
+    data: {
+      orderIndex,
+      questionText: encodedQuestionText,
+      options,
+      correctOptionIndex,
+      explanation: encodedExplanation,
+      marks,
+      status,
+    },
+  };
+}
 
 adminRouter.get(
   '/tests/:testId/questions',
@@ -2975,7 +3119,8 @@ adminRouter.get(
     const questions = await firestoreListCollection<TestQuestion>('test_questions', token);
     const filtered = questions
       .filter((q) => q.testId === testId)
-      .sort((a, b) => a.orderIndex - b.orderIndex);
+      .sort((a, b) => a.orderIndex - b.orderIndex)
+      .map(enrichAdminQuestion);
     res.json({ questions: filtered });
   })
 );
@@ -2996,26 +3141,13 @@ adminRouter.post(
       return;
     }
 
-    const questionText = typeof req.body?.questionText === 'string' ? req.body.questionText.trim() : '';
-    const options = Array.isArray(req.body?.options)
-      ? (req.body.options as unknown[]).map((o) => String(o).trim()).filter(Boolean).slice(0, 6)
-      : [];
-    const correctOptionIndex = Number(req.body?.correctOptionIndex);
-    const explanation = typeof req.body?.explanation === 'string' ? req.body.explanation.trim() : '';
-    const marks = Math.max(1, Math.min(100, Math.round(Number(req.body?.marks) || 1)));
-    const orderIndex = Math.max(1, Math.min(200, Math.round(Number(req.body?.orderIndex) || 1)));
-    const status = isPublishStatus(req.body?.status) ? req.body.status : parentTest.status;
-
-    if (questionText.length < 3 || options.length < 2) {
-      res.status(400).json({ error: 'Question text and at least 2 answer options are required.' });
-      return;
-    }
-    if (!Number.isInteger(correctOptionIndex) || correctOptionIndex < 0 || correctOptionIndex >= options.length) {
-      res.status(400).json({ error: 'Valid correctOptionIndex matching options is required.' });
+    const built = buildValidatedQuestionPayload(req.body ?? {}, parentTest.status);
+    if ('error' in built) {
+      res.status(400).json({ error: built.error });
       return;
     }
 
-    const id = createSafeId('tq', `${orderIndex}`);
+    const id = createSafeId('tq', `${built.data.orderIndex}`);
     await firestoreCommitDocument({
       collectionName: 'test_questions',
       docId: id,
@@ -3026,13 +3158,7 @@ adminRouter.post(
       data: {
         id,
         testId,
-        orderIndex,
-        questionText: questionText.slice(0, 4000),
-        options,
-        correctOptionIndex,
-        explanation: explanation.slice(0, 4000),
-        marks,
-        status,
+        ...built.data,
       },
     });
     await recalculateTestTotalMarks(testId, token);
@@ -3042,10 +3168,157 @@ adminRouter.post(
       action: 'CREATE_TEST_QUESTION',
       resourceType: 'test_questions',
       resourceId: id,
-      summary: `Added question #${orderIndex} to test ${testId}.`,
+      summary: `Added question #${built.data.orderIndex} to test ${testId}.`,
     });
 
-    res.status(201).json({ question: await firestoreGetDocument('test_questions', id, token) });
+    const created = await firestoreGetDocument<TestQuestion>('test_questions', id, token);
+    res.status(201).json({ question: created ? enrichAdminQuestion(created) : null });
+  })
+);
+
+adminRouter.put(
+  '/tests/:testId/questions/:questionId',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const { testId, questionId } = req.params;
+    if (!isValidEntityId(testId) || !isValidEntityId(questionId)) {
+      res.status(400).json({ error: 'Invalid test or question ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<TestQuestion>('test_questions', questionId, token);
+    if (!current || current.testId !== testId) {
+      res.status(404).json({ error: 'Test question not found.' });
+      return;
+    }
+
+    const built = buildValidatedQuestionPayload(req.body ?? {}, current.status);
+    if ('error' in built) {
+      res.status(400).json({ error: built.error });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'test_questions',
+      docId: questionId,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id: questionId,
+        testId,
+        ...built.data,
+        createdAt: current.createdAt,
+      },
+    });
+    await recalculateTestTotalMarks(testId, token);
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_TEST_QUESTION',
+      resourceType: 'test_questions',
+      resourceId: questionId,
+      summary: `Updated question ${questionId} in test ${testId}.`,
+    });
+
+    const updated = await firestoreGetDocument<TestQuestion>('test_questions', questionId, token);
+    res.json({ question: updated ? enrichAdminQuestion(updated) : null });
+  })
+);
+
+adminRouter.post(
+  '/tests/:testId/questions/import',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const testId = req.params.testId;
+    if (!isValidEntityId(testId)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const parentTest = await firestoreGetDocument<PracticeTest>('tests', testId, token);
+    if (!parentTest) {
+      res.status(404).json({ error: 'Parent practice test not found.' });
+      return;
+    }
+
+    const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText : '';
+    const parsed = parseBulkTestQuestionsText(rawText);
+    if (parsed.questions.length === 0) {
+      res.status(400).json({
+        error: parsed.errors[0] || 'No valid questions found in import payload.',
+        errors: parsed.errors,
+      });
+      return;
+    }
+
+    const existing = await firestoreListCollection<TestQuestion>('test_questions', token);
+    let nextOrder =
+      existing.filter((q) => q.testId === testId).reduce((m, q) => Math.max(m, q.orderIndex), 0) + 1;
+
+    const createdIds: string[] = [];
+    for (const draft of parsed.questions.slice(0, 50)) {
+      const built = buildValidatedQuestionPayload(
+        {
+          questionText: draft.questionText,
+          questionType: draft.questionType,
+          options: draft.options,
+          correctOptionIndex: draft.correctOptionIndex,
+          explanation: draft.explanation,
+          marks: draft.marks,
+          orderIndex: nextOrder,
+          status: parentTest.status,
+          publicMeta: {
+            questionType: draft.questionType,
+            topicName: draft.topicName,
+            sectionName: draft.sectionName,
+            difficulty: draft.difficulty,
+          },
+          answerKey: {
+            correctOptionIndices: draft.correctOptionIndices,
+            expectedNumerical: draft.expectedNumerical,
+            numericalTolerance: draft.numericalTolerance,
+            modelAnswer: draft.modelAnswer,
+          },
+        },
+        parentTest.status
+      );
+      if ('error' in built) {
+        parsed.errors.push(built.error ?? 'Invalid question payload.');
+        continue;
+      }
+      const qId = createSafeId('tq', `${nextOrder}`);
+      await firestoreCommitDocument({
+        collectionName: 'test_questions',
+        docId: qId,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: token,
+        data: {
+          id: qId,
+          testId,
+          ...built.data,
+        },
+      });
+      createdIds.push(qId);
+      nextOrder += 1;
+    }
+
+    await recalculateTestTotalMarks(testId, token);
+    await logAdminActivity({
+      req,
+      action: 'BULK_IMPORT_TEST_QUESTIONS',
+      resourceType: 'test_questions',
+      resourceId: testId,
+      summary: `Imported ${createdIds.length} question(s) into test ${testId}.`,
+    });
+
+    res.status(201).json({
+      importedCount: createdIds.length,
+      createdIds,
+      errors: parsed.errors,
+    });
   })
 );
 
@@ -3069,6 +3342,170 @@ adminRouter.delete(
       summary: `Deleted question ${questionId} from test ${testId}.`,
     });
     res.json({ deleted: true, id: questionId });
+  })
+);
+
+adminRouter.get(
+  '/tests/:testId/attempts',
+  asyncHandler(async (req, res) => {
+    const testId = req.params.testId;
+    if (!isValidEntityId(testId)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const [allAttempts, students] = await Promise.all([
+      firestoreListCollection<TestAttempt>('test_attempts', token),
+      firestoreListCollection<StudentAccountRecord>('students', token).catch(() => [] as StudentAccountRecord[]),
+    ]);
+    const studentMap = new Map(students.map((s) => [s.uid, s]));
+    const richMap = new Map(listRichAttemptsForTest(testId).map((r) => [r.attemptId, r]));
+
+    const filtered = allAttempts
+      .filter((a) => a.testId === testId)
+      .map((a) => {
+        const stu = studentMap.get(a.studentId);
+        const rich = richMap.get(a.id) ?? getRichAttemptById(a.id) ?? undefined;
+        return {
+          ...a,
+          studentName: rich?.studentName ?? stu?.fullName ?? a.studentId,
+          studentEmail: rich?.studentEmail ?? stu?.email ?? '',
+          richAttempt: rich,
+        };
+      })
+      .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+
+    res.json({ attempts: filtered });
+  })
+);
+
+adminRouter.patch(
+  '/test-attempts/:attemptId/evaluate',
+  requireAdminPermission(
+    canVerifyContent,
+    'Only Reviewer, Content Manager/Admin, or Super Admin can evaluate attempts.'
+  ),
+  asyncHandler(async (req, res) => {
+    const attemptId = req.params.attemptId;
+    if (!isValidEntityId(attemptId)) {
+      res.status(400).json({ error: 'Invalid attempt ID.' });
+      return;
+    }
+
+    const ctx = req.adminContext!;
+    const existingRich = getRichAttemptById(attemptId);
+    const firestoreAttempt = await firestoreGetDocument<TestAttempt>(
+      'test_attempts',
+      attemptId,
+      ctx.bearerToken
+    );
+
+    if (!firestoreAttempt && !existingRich) {
+      res.status(404).json({ error: 'Test attempt not found.' });
+      return;
+    }
+
+    const evaluations = Array.isArray(req.body?.evaluations)
+      ? (req.body.evaluations as Array<{
+          questionId: string;
+          marksAwarded: number;
+          reviewerComment?: string;
+        }>)
+      : [];
+    const evalMap = new Map(evaluations.map((e) => [e.questionId, e]));
+    const reviewerSummaryNote =
+      typeof req.body?.reviewerSummaryNote === 'string'
+        ? req.body.reviewerSummaryNote.trim().slice(0, 500)
+        : undefined;
+
+    let updatedRich: RichTestAttemptRecord | null = existingRich;
+    let nextScoreInt = firestoreAttempt?.score ?? 0;
+    let nextTotalMarks = firestoreAttempt?.totalMarks ?? 0;
+    let nextPercentage = firestoreAttempt?.percentage ?? 0;
+
+    if (existingRich) {
+      let exactSum = 0;
+      const updatedResults = existingRich.results.map((r) => {
+        const manual = evalMap.get(r.questionId);
+        if (manual && r.requiresManualReview) {
+          const clampedMarks = Math.max(0, Math.min(r.maxMarks, Number(manual.marksAwarded) || 0));
+          exactSum += clampedMarks;
+          return {
+            ...r,
+            marksAwarded: clampedMarks,
+            status: 'evaluated' as const,
+            isCorrect: clampedMarks >= r.maxMarks * 0.5,
+            reviewerComment: manual.reviewerComment?.trim().slice(0, 400) || r.reviewerComment,
+          };
+        }
+        exactSum += r.marksAwarded;
+        return r;
+      });
+
+      const clampedExact = Math.max(0, Math.round(exactSum * 100) / 100);
+      nextScoreInt = Math.max(0, Math.min(500, Math.round(clampedExact)));
+      nextTotalMarks = existingRich.totalMarks;
+      nextPercentage =
+        nextTotalMarks > 0
+          ? Math.max(0, Math.min(100, Math.round((clampedExact / nextTotalMarks) * 100)))
+          : 0;
+      const stillPending = updatedResults.filter(
+        (r) => r.requiresManualReview && r.status === 'pending_evaluation'
+      ).length;
+
+      updatedRich = {
+        ...existingRich,
+        score: nextScoreInt,
+        obtainedMarksExact: clampedExact,
+        percentage: nextPercentage,
+        pendingEvaluationCount: stillPending,
+        evaluationStatus: stillPending === 0 ? 'evaluated' : 'pending_evaluation',
+        evaluatedByUid: ctx.uid,
+        evaluatedByEmail: ctx.email,
+        evaluatedAt: new Date().toISOString(),
+        reviewerSummaryNote,
+        results: updatedResults,
+      };
+      saveRichAttemptEvaluation(updatedRich);
+    }
+
+    let firestoreSynced = false;
+    // Note: firestore.rules limits test_attempts updates strictly to isPlatformAdmin() (admin / super_admin).
+    if (firestoreAttempt && canManageStudents(ctx.role)) {
+      await firestoreCommitDocument({
+        collectionName: 'test_attempts',
+        docId: attemptId,
+        isCreate: false,
+        bearerToken: ctx.bearerToken,
+        data: {
+          ...firestoreAttempt,
+          score: nextScoreInt,
+          percentage: nextPercentage,
+        },
+      });
+      firestoreSynced = true;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'EVALUATE_TEST_ATTEMPT',
+      resourceType: 'test_attempts',
+      resourceId: attemptId,
+      summary: `Evaluated descriptive attempt ${attemptId} (new score: ${nextScoreInt}/${nextTotalMarks}).`,
+    });
+
+    res.json({
+      attempt: firestoreAttempt
+        ? {
+            ...firestoreAttempt,
+            score: nextScoreInt,
+            percentage: nextPercentage,
+            richAttempt: updatedRich ?? undefined,
+          }
+        : null,
+      richAttempt: updatedRich,
+      firestoreSynced,
+    });
   })
 );
 

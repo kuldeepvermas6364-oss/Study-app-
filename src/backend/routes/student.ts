@@ -6,12 +6,23 @@
 import { Router } from 'express';
 import { createSafeId, isValidEntityId } from '../../shared/domain/adminValidation.ts';
 import { isAllowedClassLevel } from '../../shared/domain/curriculum.ts';
-import { gradeTestAttempt } from '../../shared/domain/rbac.ts';
+import {
+  applyPlanToStudentQuestions,
+  buildAttemptQuestionPlan,
+  checkTestAvailability,
+  computeRemainingSeconds,
+  enrichTestRecord,
+  gradeFullTestAttempt,
+  parseTestDescriptionAndMeta,
+} from '../../shared/domain/testSystem.ts';
 import type {
+  ActiveTestSession,
   PracticeTest,
+  RichTestAttemptRecord,
   StudentAccountRecord,
   StudentBookmark,
   StudentProgressRecord,
+  StudentQuestionResponse,
   StudyPlanItem,
   TestAttempt,
   TestQuestion,
@@ -24,6 +35,16 @@ import {
   firestoreListCollection,
   firestoreQueryPublished,
 } from '../services/firestoreRest.ts';
+import {
+  getActiveSessionForStudentTest,
+  getRichAttemptById,
+  getSessionById,
+  getSubmittedAttemptForSession,
+  listIncompleteSessionsForStudent,
+  markSessionSubmittedAndSaveRichAttempt,
+  saveTestSession,
+  updateSessionProgress,
+} from '../services/testSessionStore.ts';
 
 export const studentRouter = Router();
 
@@ -370,19 +391,191 @@ studentRouter.delete('/study-plans/:id', async (req: AuthenticatedRequest, res) 
   }
 });
 
-// Server-Graded Practice Test Attempts
+// Server-Graded Online Tests, Timed Mock Sessions & Attempts
 studentRouter.get('/attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
     const all = await firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken);
-    res.json({
-      attempts: all
-        .filter((a) => a.studentId === id.uid)
-        .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || '')),
-    });
+    const mine = all
+      .filter((a) => a.studentId === id.uid)
+      .map((a) => {
+        const rich = getRichAttemptById(a.id);
+        return rich ? { ...a, richAttempt: rich } : a;
+      })
+      .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
+    res.json({ attempts: mine });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load test attempts.' });
   }
+});
+
+studentRouter.get('/test-sessions', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const incomplete = listIncompleteSessionsForStudent(id.uid);
+    const enriched = incomplete.map((s) => {
+      const timer = computeRemainingSeconds(s.startedAt, s.durationMinutes);
+      return {
+        ...s,
+        remainingSeconds: timer.remainingSeconds,
+        isExpired: timer.isExpired,
+      };
+    });
+    res.json({ sessions: enriched });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load saved test sessions.' });
+  }
+});
+
+studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const testId = req.params.testId;
+  if (!isValidEntityId(testId)) {
+    res.status(400).json({ error: 'Invalid test ID.' });
+    return;
+  }
+
+  const modeUsed = req.body?.modeUsed === 'audio' ? 'audio' : 'normal';
+  const languageSelected =
+    typeof req.body?.languageSelected === 'string' && req.body.languageSelected.trim()
+      ? req.body.languageSelected.trim().slice(0, 32)
+      : 'English';
+
+  try {
+    const test = await firestoreGetDocument<PracticeTest>('tests', testId, id.bearerToken);
+    if (!test || test.status !== 'published') {
+      res.status(404).json({ error: 'Published test not found.' });
+      return;
+    }
+
+    const { testMeta } = parseTestDescriptionAndMeta(test.description, test.chapterId);
+    const avail = checkTestAvailability(test, testMeta);
+    if (!avail.available) {
+      res.status(403).json({ error: avail.reason || 'This test is not currently available.' });
+      return;
+    }
+
+    const publishedQuestions = await firestoreQueryPublished<TestQuestion>('test_questions', {
+      bearerToken: id.bearerToken,
+    });
+    const rawQuestions = publishedQuestions
+      .filter((q) => q.testId === testId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+
+    if (rawQuestions.length === 0) {
+      res.status(400).json({ error: 'This test does not contain any published questions yet.' });
+      return;
+    }
+
+    if (testMeta.allowMultipleAttempts === false) {
+      const priorAttempts = await firestoreListCollection<TestAttempt>(
+        'test_attempts',
+        id.bearerToken
+      );
+      if (priorAttempts.some((a) => a.studentId === id.uid && a.testId === testId)) {
+        res.status(409).json({
+          error: 'Multiple attempts are disabled for this test, and you have already submitted an attempt.',
+        });
+        return;
+      }
+    }
+
+    let session = getActiveSessionForStudentTest(id.uid, testId);
+    if (session) {
+      const timer = computeRemainingSeconds(session.startedAt, session.durationMinutes);
+      const hasResponses = Object.keys(session.responsesByQuestionId).length > 0;
+      if (timer.isExpired && !hasResponses) {
+        session = null;
+      }
+    }
+
+    if (!session) {
+      const nowIso = new Date().toISOString();
+      const sessionId = createSafeId('tses', `${id.uid.slice(0, 8)}-${testId.slice(0, 10)}`);
+      const plan = buildAttemptQuestionPlan(rawQuestions, testMeta, sessionId);
+      const expiresAt = new Date(
+        Date.now() + Math.max(1, test.durationMinutes) * 60 * 1000
+      ).toISOString();
+
+      const freshSession: ActiveTestSession = {
+        sessionId,
+        testId,
+        testTitle: test.title,
+        studentId: id.uid,
+        modeUsed,
+        languageSelected,
+        startedAt: nowIso,
+        durationMinutes: Math.max(1, Number(test.durationMinutes) || 20),
+        expiresAt,
+        questionIdsOrder: plan.questionIdsOrder,
+        optionOrdersByQuestionId: plan.optionOrdersByQuestionId,
+        responsesByQuestionId: {},
+        currentQuestionIndex: 0,
+        status: 'in_progress',
+        updatedAt: nowIso,
+      };
+      session = saveTestSession(freshSession);
+    }
+
+    const questions = applyPlanToStudentQuestions(rawQuestions, {
+      questionIdsOrder: session.questionIdsOrder,
+      optionOrdersByQuestionId: session.optionOrdersByQuestionId,
+    });
+    const timer = computeRemainingSeconds(session.startedAt, session.durationMinutes);
+
+    res.status(200).json({
+      session,
+      test: enrichTestRecord(test, questions.length),
+      questions,
+      remainingSeconds: timer.remainingSeconds,
+      isExpired: timer.isExpired,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to start test session.',
+    });
+  }
+});
+
+studentRouter.put('/tests/:testId/progress', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const testId = req.params.testId;
+  const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
+
+  if (!isValidEntityId(testId) || !sessionId) {
+    res.status(400).json({ error: 'Valid testId and sessionId are required.' });
+    return;
+  }
+
+  const responses: StudentQuestionResponse[] = Array.isArray(req.body?.responses)
+    ? req.body.responses
+    : [];
+  const currentQuestionIndex =
+    typeof req.body?.currentQuestionIndex === 'number'
+      ? req.body.currentQuestionIndex
+      : undefined;
+  const languageSelected =
+    typeof req.body?.languageSelected === 'string' ? req.body.languageSelected : undefined;
+
+  const updated = updateSessionProgress({
+    sessionId,
+    studentId: id.uid,
+    responses,
+    currentQuestionIndex,
+    languageSelected,
+  });
+
+  if (!updated || updated.testId !== testId) {
+    res.status(404).json({ error: 'Active test session not found or already submitted.' });
+    return;
+  }
+
+  const timer = computeRemainingSeconds(updated.startedAt, updated.durationMinutes);
+  res.json({
+    session: updated,
+    remainingSeconds: timer.remainingSeconds,
+    isExpired: timer.isExpired,
+  });
 });
 
 studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, res) => {
@@ -393,55 +586,220 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
     return;
   }
 
-  const submittedAnswers = Array.isArray(req.body?.answers)
-    ? req.body.answers.map((v: unknown) => (Number.isInteger(Number(v)) ? Number(v) : -1))
-    : [];
+  const sessionId = typeof req.body?.sessionId === 'string' ? req.body.sessionId.trim() : '';
   const modeUsed = req.body?.modeUsed === 'audio' ? 'audio' : 'normal';
+  const languageSelected =
+    typeof req.body?.languageSelected === 'string' && req.body.languageSelected.trim()
+      ? req.body.languageSelected.trim().slice(0, 32)
+      : 'English';
 
   try {
+    // Duplicate submission protection
+    if (sessionId) {
+      const existingRich = getSubmittedAttemptForSession(sessionId);
+      if (existingRich && existingRich.studentId === id.uid && existingRich.testId === testId) {
+        const existingAttempt = await firestoreGetDocument<TestAttempt>(
+          'test_attempts',
+          existingRich.attemptId,
+          id.bearerToken
+        );
+        res.status(200).json({
+          duplicatePrevented: true,
+          attempt: existingAttempt
+            ? { ...existingAttempt, richAttempt: existingRich }
+            : {
+                id: existingRich.attemptId,
+                testId,
+                testTitle: existingRich.testTitle,
+                studentId: id.uid,
+                score: existingRich.score,
+                totalMarks: existingRich.totalMarks,
+                percentage: existingRich.percentage,
+                answers: [],
+                modeUsed: existingRich.modeUsed,
+                submittedAt: existingRich.submittedAt,
+                richAttempt: existingRich,
+              },
+          grading: {
+            score: existingRich.score,
+            totalMarks: existingRich.totalMarks,
+            percentage: existingRich.percentage,
+            results: existingRich.results.map((r) => ({
+              questionId: r.questionId,
+              selectedOptionIndex: r.selectedOptionIndex ?? -1,
+              correctOptionIndex: r.correctOptionIndex ?? 0,
+              isCorrect: r.isCorrect,
+              marksAwarded: r.marksAwarded,
+              maxMarks: r.maxMarks,
+              explanation: r.explanation ?? '',
+            })),
+          },
+          richAttempt: existingRich,
+        });
+        return;
+      }
+    }
+
     const test = await firestoreGetDocument<PracticeTest>('tests', testId, id.bearerToken);
     if (!test || test.status !== 'published') {
       res.status(404).json({ error: 'Published test not found.' });
       return;
     }
 
+    const { testMeta } = parseTestDescriptionAndMeta(test.description, test.chapterId);
     const publishedQuestions = await firestoreQueryPublished<TestQuestion>('test_questions', {
       bearerToken: id.bearerToken,
     });
-    const testQuestions = publishedQuestions
+    const rawQuestionsAll = publishedQuestions
       .filter((q) => q.testId === testId)
       .sort((a, b) => a.orderIndex - b.orderIndex);
 
-    if (testQuestions.length === 0) {
+    if (rawQuestionsAll.length === 0) {
       res.status(400).json({ error: 'This test does not contain any published questions yet.' });
       return;
     }
 
-    const graded = gradeTestAttempt(testQuestions, submittedAnswers);
+    const session = sessionId ? getSessionById(sessionId) : null;
+    const validSession =
+      session && session.studentId === id.uid && session.testId === testId ? session : null;
+
+    // Order questions according to active session plan if present
+    let orderedRawQuestions = rawQuestionsAll;
+    if (validSession && validSession.questionIdsOrder.length > 0) {
+      const byId = new Map(rawQuestionsAll.map((q) => [q.id, q]));
+      const mapped = validSession.questionIdsOrder
+        .map((qId) => byId.get(qId))
+        .filter((q): q is TestQuestion => Boolean(q));
+      if (mapped.length > 0) {
+        orderedRawQuestions = mapped;
+      }
+    }
+
+    // Build unified responses from either rich `responses` or legacy `answers`
+    let responses: StudentQuestionResponse[] = [];
+    if (Array.isArray(req.body?.responses)) {
+      responses = req.body.responses as StudentQuestionResponse[];
+    } else {
+      const legacyAnswers = Array.isArray(req.body?.answers)
+        ? req.body.answers.map((v: unknown) => (Number.isInteger(Number(v)) ? Number(v) : -1))
+        : [];
+      responses = orderedRawQuestions.map((q, idx) => ({
+        questionId: q.id,
+        selectedOptionIndex: legacyAnswers[idx] ?? -1,
+      }));
+    }
+
+    const graded = gradeFullTestAttempt({
+      rawQuestions: orderedRawQuestions,
+      testMeta,
+      responses,
+      optionOrdersByQuestionId: validSession?.optionOrdersByQuestionId,
+    });
+
     const attemptId = createSafeId('att', `${id.uid.slice(0, 12)}-${testId.slice(0, 16)}`);
+    const submittedAtIso = new Date().toISOString();
+    const maxSeconds = Math.max(60, Math.round((Number(test.durationMinutes) || 20) * 60));
+    const computedElapsed = validSession
+      ? Math.min(
+          maxSeconds,
+          computeRemainingSeconds(validSession.startedAt, test.durationMinutes).elapsedSeconds
+        )
+      : Math.max(0, Math.min(maxSeconds, Math.round(Number(req.body?.timeTakenSeconds) || 0)));
 
     await firestoreCommitDocument({
       collectionName: 'test_attempts',
       docId: attemptId,
       isCreate: true,
+      includeSubmittedAtServerTime: true,
       bearerToken: id.bearerToken,
       data: {
         id: attemptId,
         testId,
         testTitle: test.title,
         studentId: id.uid,
-        score: graded.score,
+        score: graded.scoreIntForFirestore,
         totalMarks: graded.totalMarks,
         percentage: graded.percentage,
-        answers: submittedAnswers.slice(0, 200),
+        answers: graded.canonicalIntegerAnswers,
         modeUsed,
-        submittedAt: new Date().toISOString(),
       },
     });
 
+    const firestoreAttempt = await firestoreGetDocument<TestAttempt>(
+      'test_attempts',
+      attemptId,
+      id.bearerToken
+    );
+
+    const richAttempt: RichTestAttemptRecord = {
+      attemptId,
+      testId,
+      testTitle: test.title,
+      studentId: id.uid,
+      studentName: id.fullName,
+      studentEmail: id.email,
+      subjectId: test.subjectId,
+      chapterId: test.chapterId,
+      testType: testMeta.testType,
+      modeUsed,
+      languageSelected,
+      startedAt: validSession?.startedAt,
+      submittedAt: firestoreAttempt?.submittedAt || submittedAtIso,
+      timeTakenSeconds: computedElapsed,
+      score: graded.scoreIntForFirestore,
+      obtainedMarksExact: graded.obtainedMarksExact,
+      totalMarks: graded.totalMarks,
+      percentage: graded.percentage,
+      accuracyPercentage: graded.accuracyPercentage,
+      correctCount: graded.correctCount,
+      incorrectCount: graded.incorrectCount,
+      unansweredCount: graded.unansweredCount,
+      pendingEvaluationCount: graded.pendingEvaluationCount,
+      negativeMarksDeducted: graded.negativeMarksDeducted,
+      evaluationStatus: graded.evaluationStatus,
+      responses,
+      results: graded.results,
+    };
+
+    markSessionSubmittedAndSaveRichAttempt({
+      sessionId: validSession?.sessionId,
+      richAttempt,
+    });
+
+    const legacyCompatibleGrading = {
+      score: graded.scoreIntForFirestore,
+      totalMarks: graded.totalMarks,
+      percentage: graded.percentage,
+      results: graded.results.map((r) => ({
+        questionId: r.questionId,
+        selectedOptionIndex: r.selectedOptionIndex ?? -1,
+        correctOptionIndex: r.correctOptionIndex ?? 0,
+        isCorrect: r.isCorrect,
+        marksAwarded: r.marksAwarded,
+        maxMarks: r.maxMarks,
+        explanation: r.explanation ?? '',
+      })),
+    };
+
     res.status(201).json({
-      attempt: await firestoreGetDocument<TestAttempt>('test_attempts', attemptId, id.bearerToken),
-      graded,
+      attempt: firestoreAttempt
+        ? { ...firestoreAttempt, richAttempt }
+        : {
+            id: attemptId,
+            testId,
+            testTitle: test.title,
+            studentId: id.uid,
+            score: graded.scoreIntForFirestore,
+            totalMarks: graded.totalMarks,
+            percentage: graded.percentage,
+            answers: graded.canonicalIntegerAnswers,
+            modeUsed,
+            submittedAt: submittedAtIso,
+            richAttempt,
+          },
+      grading: legacyCompatibleGrading,
+      graded: legacyCompatibleGrading,
+      richAttempt,
     });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to grade test attempt.' });

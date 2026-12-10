@@ -257,6 +257,7 @@ export async function firestoreCommitDocument(params: {
   isCreate: boolean;
   includeCreatedAtServerTime?: boolean;
   includeUpdatedAtServerTime?: boolean;
+  includeSubmittedAtServerTime?: boolean;
   bearerToken: string;
 }): Promise<void> {
   const baseUrl = getFirestoreBaseUrl();
@@ -266,6 +267,7 @@ export async function firestoreCommitDocument(params: {
   const cleanData = { ...params.data };
   if (params.includeCreatedAtServerTime) delete cleanData.createdAt;
   if (params.includeUpdatedAtServerTime) delete cleanData.updatedAt;
+  if (params.includeSubmittedAtServerTime) delete cleanData.submittedAt;
 
   const fields: Record<string, FirestoreRestValue> = {};
   for (const [k, v] of Object.entries(cleanData)) {
@@ -280,6 +282,9 @@ export async function firestoreCommitDocument(params: {
   }
   if (params.includeUpdatedAtServerTime) {
     updateTransforms.push({ fieldPath: 'updatedAt', setToServerValue: 'REQUEST_TIME' });
+  }
+  if (params.includeSubmittedAtServerTime) {
+    updateTransforms.push({ fieldPath: 'submittedAt', setToServerValue: 'REQUEST_TIME' });
   }
 
   const writePayload: Record<string, unknown> = {

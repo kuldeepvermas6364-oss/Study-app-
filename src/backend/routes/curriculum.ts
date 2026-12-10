@@ -8,6 +8,10 @@ import {
   CONFIGURED_BOARDS_SHELL,
   getStreamsForClassAndBoard,
 } from '../../shared/domain/curriculum.ts';
+import {
+  enrichTestRecord,
+  sanitizeQuestionForStudent,
+} from '../../shared/domain/testSystem.ts';
 import type {
   AcademicStream,
   AppSettingsRecord,
@@ -145,14 +149,16 @@ curriculumRouter.get('/content', async (req, res) => {
   }
 
   try {
-    const [allSubjects, allChapters, allTopics, allNotes, allAudio, allTests] = await Promise.all([
-      firestoreQueryPublished<Subject>('subjects'),
-      firestoreQueryPublished<Chapter>('chapters'),
-      firestoreQueryPublished<Topic>('topics'),
-      firestoreQueryPublished<StudyNote>('notes'),
-      firestoreQueryPublished<AudioContentItem>('audio_content'),
-      firestoreQueryPublished<PracticeTest>('tests'),
-    ]);
+    const [allSubjects, allChapters, allTopics, allNotes, allAudio, allTests, allTestQuestions] =
+      await Promise.all([
+        firestoreQueryPublished<Subject>('subjects'),
+        firestoreQueryPublished<Chapter>('chapters'),
+        firestoreQueryPublished<Topic>('topics'),
+        firestoreQueryPublished<StudyNote>('notes'),
+        firestoreQueryPublished<AudioContentItem>('audio_content'),
+        firestoreQueryPublished<PracticeTest>('tests'),
+        firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
+      ]);
 
     const subjects = allSubjects.filter(
       (s) =>
@@ -173,9 +179,19 @@ curriculumRouter.get('/content', async (req, res) => {
 
     const notes = allNotes.filter((n) => chapterIds.has(n.chapterId));
     const audioLessons = allAudio.filter((a) => a.chapterId && chapterIds.has(a.chapterId));
-    const mockTests = allTests.filter(
-      (t) => t.boardId === boardId && Number(t.classLevel) === classLevel && (!streamId || t.streamId === streamId)
-    );
+    const qCounts = new Map<string, number>();
+    for (const tq of allTestQuestions) {
+      qCounts.set(tq.testId, (qCounts.get(tq.testId) ?? 0) + 1);
+    }
+    const nowMs = Date.now();
+    const mockTests = allTests
+      .filter(
+        (t) =>
+          t.boardId === boardId &&
+          Number(t.classLevel) === classLevel &&
+          (!streamId || t.streamId === streamId)
+      )
+      .map((t) => enrichTestRecord(t, qCounts.get(t.id) ?? 0, nowMs));
 
     res.json({
       filter: { boardId, classLevel, streamId },
@@ -199,6 +215,50 @@ curriculumRouter.get('/content', async (req, res) => {
   }
 });
 
+curriculumRouter.get('/tests', async (req, res) => {
+  const boardId = sanitizeIdParam(req.query.boardId);
+  const classLevel = req.query.classLevel ? parseClassLevelParam(req.query.classLevel) : undefined;
+  const streamId = sanitizeIdParam(req.query.streamId);
+  const subjectId = sanitizeIdParam(req.query.subjectId);
+  const chapterId = sanitizeIdParam(req.query.chapterId);
+
+  const dbReady = Boolean(getFirebaseConfig());
+  if (!dbReady) {
+    res.json({ tests: [], databaseConnected: false });
+    return;
+  }
+
+  try {
+    const [allTests, allTestQuestions] = await Promise.all([
+      firestoreQueryPublished<PracticeTest>('tests'),
+      firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
+    ]);
+
+    const qCounts = new Map<string, number>();
+    for (const tq of allTestQuestions) {
+      qCounts.set(tq.testId, (qCounts.get(tq.testId) ?? 0) + 1);
+    }
+
+    const nowMs = Date.now();
+    const filtered = allTests
+      .filter((t) => {
+        if (boardId && t.boardId !== boardId) return false;
+        if (classLevel && Number(t.classLevel) !== classLevel) return false;
+        if (streamId && t.streamId !== streamId) return false;
+        if (subjectId && t.subjectId !== subjectId) return false;
+        if (chapterId && t.chapterId !== chapterId) return false;
+        return true;
+      })
+      .map((t) => enrichTestRecord(t, qCounts.get(t.id) ?? 0, nowMs));
+
+    res.json({ tests: filtered, databaseConnected: true });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to load published tests.',
+    });
+  }
+});
+
 curriculumRouter.get('/tests/:testId/questions', async (req, res) => {
   const testId = sanitizeIdParam(req.params.testId);
   if (!testId) {
@@ -217,17 +277,12 @@ curriculumRouter.get('/tests/:testId/questions', async (req, res) => {
     const questions = publishedQuestions
       .filter((q) => q.testId === testId)
       .sort((a, b) => a.orderIndex - b.orderIndex)
-      .map((q) => ({
-        id: q.id,
-        testId: q.testId,
-        orderIndex: q.orderIndex,
-        questionText: q.questionText,
-        options: q.options,
-        marks: q.marks,
-        status: q.status,
-      }));
+      .map((q) => sanitizeQuestionForStudent(q));
 
-    res.json({ test, questions });
+    res.json({
+      test: enrichTestRecord(test, questions.length),
+      questions,
+    });
   } catch (err: unknown) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to load test questions.',

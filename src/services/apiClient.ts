@@ -10,6 +10,7 @@ import type { StudyMaterialSearchHit } from '../shared/domain/studyMaterials.ts'
 import type {
   AcademicClass,
   AcademicStream,
+  ActiveTestSession,
   AdminActivityLog,
   AdminDashboardStats,
   AdminRole,
@@ -25,10 +26,12 @@ import type {
   PyqQuestion,
   QuestionPaper,
   RepeatedQuestionCluster,
+  RichTestAttemptRecord,
   StudentAccountRecord,
   StudentAccountStatus,
   StudentBookmark,
   StudentProgressRecord,
+  StudentQuestionResponse,
   StudyNote,
   StudyPlanItem,
   PdfDocument,
@@ -184,6 +187,21 @@ export async function fetchCurriculumContent(
     streamId,
   });
   return apiJson(`/api/curriculum/content?${params.toString()}`);
+}
+
+export async function fetchPublishedTests(params?: {
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+}): Promise<{ tests: PracticeTest[]; databaseConnected: boolean }> {
+  const qs = new URLSearchParams();
+  if (params?.boardId) qs.set('boardId', params.boardId);
+  if (params?.classLevel) qs.set('classLevel', String(params.classLevel));
+  if (params?.streamId) qs.set('streamId', params.streamId);
+  if (params?.subjectId) qs.set('subjectId', params.subjectId);
+  const queryStr = qs.toString();
+  return apiJson(`/api/curriculum/tests${queryStr ? `?${queryStr}` : ''}`);
 }
 
 export async function fetchPublishedTestQuestions(
@@ -343,11 +361,66 @@ export async function fetchStudentTestAttempts(
   return apiJson('/api/student/attempts', { headers: authHeaders(token) });
 }
 
+export async function fetchStudentTestSessions(
+  token: string
+): Promise<{
+  sessions: Array<ActiveTestSession & { remainingSeconds: number; isExpired: boolean }>;
+}> {
+  return apiJson('/api/student/test-sessions', { headers: authHeaders(token) });
+}
+
+export async function startStudentTestSession(
+  token: string,
+  testId: string,
+  payload: { modeUsed: LearningMode; languageSelected?: string }
+): Promise<{
+  session: ActiveTestSession;
+  test: PracticeTest;
+  questions: TestQuestion[];
+  remainingSeconds: number;
+  isExpired: boolean;
+}> {
+  return apiJson(`/api/student/tests/${encodeURIComponent(testId)}/start`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function saveStudentTestProgress(
+  token: string,
+  testId: string,
+  payload: {
+    sessionId: string;
+    responses: StudentQuestionResponse[];
+    currentQuestionIndex?: number;
+    languageSelected?: string;
+  }
+): Promise<{ session: ActiveTestSession; remainingSeconds: number; isExpired: boolean }> {
+  return apiJson(`/api/student/tests/${encodeURIComponent(testId)}/progress`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function submitStudentTestAttempt(
   token: string,
   testId: string,
-  payload: { answers: number[]; modeUsed: LearningMode }
-): Promise<{ attempt: TestAttempt; grading: GradedTestSummary }> {
+  payload: {
+    sessionId?: string;
+    answers?: number[];
+    responses?: StudentQuestionResponse[];
+    modeUsed: LearningMode;
+    languageSelected?: string;
+    timeTakenSeconds?: number;
+  }
+): Promise<{
+  attempt: TestAttempt;
+  grading: GradedTestSummary;
+  richAttempt?: RichTestAttemptRecord;
+  duplicatePrevented?: boolean;
+}> {
   return apiJson(`/api/student/tests/${encodeURIComponent(testId)}/attempt`, {
     method: 'POST',
     headers: authHeaders(token),
@@ -819,7 +892,7 @@ export async function deleteAdminTest(token: string, id: string): Promise<void> 
 export async function fetchAdminTestQuestions(
   token: string,
   testId: string
-): Promise<{ questions: TestQuestion[] }> {
+): Promise<{ questions: Array<TestQuestion & { displayExplanation?: string }> }> {
   return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/questions`, {
     headers: authHeaders(token),
   });
@@ -837,6 +910,34 @@ export async function createAdminTestQuestion(
   });
 }
 
+export async function updateAdminTestQuestion(
+  token: string,
+  testId: string,
+  questionId: string,
+  payload: Record<string, unknown>
+): Promise<{ question: TestQuestion }> {
+  return apiJson(
+    `/api/admin/tests/${encodeURIComponent(testId)}/questions/${encodeURIComponent(questionId)}`,
+    {
+      method: 'PUT',
+      headers: authHeaders(token),
+      body: JSON.stringify(payload),
+    }
+  );
+}
+
+export async function importAdminTestQuestions(
+  token: string,
+  testId: string,
+  rawText: string
+): Promise<{ importedCount: number; createdIds: string[]; errors: string[] }> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/questions/import`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ rawText }),
+  });
+}
+
 export async function deleteAdminTestQuestion(
   token: string,
   testId: string,
@@ -849,6 +950,42 @@ export async function deleteAdminTestQuestion(
       headers: authHeaders(token),
     }
   );
+}
+
+export async function fetchAdminTestAttempts(
+  token: string,
+  testId: string
+): Promise<{
+  attempts: Array<
+    TestAttempt & {
+      studentName?: string;
+      studentEmail?: string;
+      richAttempt?: RichTestAttemptRecord;
+    }
+  >;
+}> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/attempts`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function evaluateAdminTestAttempt(
+  token: string,
+  attemptId: string,
+  payload: {
+    evaluations: Array<{ questionId: string; marksAwarded: number; reviewerComment?: string }>;
+    reviewerSummaryNote?: string;
+  }
+): Promise<{
+  attempt: TestAttempt | null;
+  richAttempt: RichTestAttemptRecord | null;
+  firestoreSynced: boolean;
+}> {
+  return apiJson(`/api/admin/test-attempts/${encodeURIComponent(attemptId)}/evaluate`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
 }
 
 export async function transitionAdminPublishingStatus(

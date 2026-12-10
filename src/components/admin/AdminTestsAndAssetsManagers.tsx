@@ -10,7 +10,9 @@ import {
   ShieldCheck,
   Sliders,
   Trash2,
+  Upload,
   UserPlus,
+  Users,
 } from 'lucide-react';
 import { useState, type FormEvent } from 'react';
 import {
@@ -20,12 +22,16 @@ import {
   deleteAdminAsset,
   deleteAdminTest,
   deleteAdminTestQuestion,
+  evaluateAdminTestAttempt,
+  fetchAdminTestAttempts,
   fetchAdminTestQuestions,
+  importAdminTestQuestions,
   replaceAdminAsset,
   revokeAdminTeamMember,
   updateAdminSettings,
   updateAdminTeamMember,
   updateAdminTest,
+  updateAdminTestQuestion,
   uploadAdminAsset,
 } from '../../services/apiClient.ts';
 import { ALLOWED_PUBLISH_STATUSES } from '../../shared/domain/adminValidation.ts';
@@ -33,15 +39,27 @@ import {
   canDeleteRecords,
   canManageAdmins,
   canManageAppSettings,
+  canVerifyContent,
   canWriteCurriculumAndContent,
 } from '../../shared/domain/rbac.ts';
+import {
+  isObjectiveQuestionType,
+  parseExplanationAndAnswerKey,
+  parseQuestionTextAndPublicMeta,
+  parseTestDescriptionAndMeta,
+} from '../../shared/domain/testSystem.ts';
 import type {
   AdminRole,
   AdminUserProfile,
   AppSettingsRecord,
+  DifficultyLevel,
+  ExtendedQuestionType,
   PracticeTest,
   PublishStatus,
+  RichTestAttemptRecord,
+  TestAttempt,
   TestQuestion,
+  TestType,
   UploadAssetKind,
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
@@ -76,35 +94,129 @@ export function TestsManager({
 }) {
   const canWrite = canWriteCurriculumAndContent(adminRole);
   const canDelete = canDeleteRecords(adminRole);
+  const canEvaluate = canVerifyContent(adminRole);
 
+  // Test & Mock Exam Form State
   const [subjectId, setSubjectId] = useState(data.subjects[0]?.id ?? '');
   const [chapterId, setChapterId] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
-  const [description, setDescription] = useState('');
-  const [durationMinutes, setDurationMinutes] = useState(20);
+  const [instructionsText, setInstructionsText] = useState('');
+  const [durationMinutes, setDurationMinutes] = useState(30);
   const [status, setStatus] = useState<PublishStatus>('draft');
+  const [testType, setTestType] = useState<TestType>('practice');
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
+  const [negativeMarkingEnabled, setNegativeMarkingEnabled] = useState(false);
+  const [negativeMarksPerWrong, setNegativeMarksPerWrong] = useState(0.25);
+  const [randomizeQuestions, setRandomizeQuestions] = useState(false);
+  const [randomizeOptions, setRandomizeOptions] = useState(false);
+  const [questionPoolSize, setQuestionPoolSize] = useState(0);
+  const [allowMultipleAttempts, setAllowMultipleAttempts] = useState(true);
+  const [languagesInput, setLanguagesInput] = useState('English, Hindi');
+  const [availableFrom, setAvailableFrom] = useState('');
+  const [availableUntil, setAvailableUntil] = useState('');
+  const [attemptRules, setAttemptRules] = useState('');
+
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
   // Question builder state
   const [selectedTest, setSelectedTest] = useState<PracticeTest | null>(null);
-  const [questions, setQuestions] = useState<TestQuestion[]>([]);
+  const [questions, setQuestions] = useState<Array<TestQuestion & { displayExplanation?: string }>>([]);
   const [loadingQuestions, setLoadingQuestions] = useState(false);
+  const [editingQuestionId, setEditingQuestionId] = useState<string | null>(null);
+  const [qType, setQType] = useState<ExtendedQuestionType>('mcq');
   const [qText, setQText] = useState('');
   const [optA, setOptA] = useState('');
   const [optB, setOptB] = useState('');
   const [optC, setOptC] = useState('');
   const [optD, setOptD] = useState('');
   const [correctIndex, setCorrectIndex] = useState(0);
+  const [correctIndices, setCorrectIndices] = useState<number[]>([0]);
+  const [expectedNumerical, setExpectedNumerical] = useState('');
+  const [numericalTolerance, setNumericalTolerance] = useState(0.01);
+  const [modelAnswer, setModelAnswer] = useState('');
+  const [topicName, setTopicName] = useState('');
+  const [sectionName, setSectionName] = useState('');
+  const [qDifficulty, setQDifficulty] = useState<DifficultyLevel>('medium');
+  const [diagramAssetId, setDiagramAssetId] = useState('');
+  const [diagramCaption, setDiagramCaption] = useState('');
   const [marks, setMarks] = useState(1);
   const [explanation, setExplanation] = useState('');
+  const [deleteQuestionId, setDeleteQuestionId] = useState<string | null>(null);
+
+  // Bulk import state
+  const [showImportBox, setShowImportBox] = useState(false);
+  const [importText, setImportText] = useState('');
+
+  // Attempts & Manual Descriptive Evaluation state
+  const [attemptsTest, setAttemptsTest] = useState<PracticeTest | null>(null);
+  const [testAttempts, setTestAttempts] = useState<
+    Array<
+      TestAttempt & {
+        studentName?: string;
+        studentEmail?: string;
+        richAttempt?: RichTestAttemptRecord;
+      }
+    >
+  >([]);
+  const [loadingAttempts, setLoadingAttempts] = useState(false);
+  const [evaluatingAttempt, setEvaluatingAttempt] = useState<
+    (TestAttempt & { studentName?: string; richAttempt?: RichTestAttemptRecord }) | null
+  >(null);
+  const [manualMarksByQ, setManualMarksByQ] = useState<Record<string, number>>({});
+  const [manualCommentsByQ, setManualCommentsByQ] = useState<Record<string, string>>({});
+  const [reviewerSummaryNote, setReviewerSummaryNote] = useState('');
 
   const activeSubject = data.subjects.find((s) => s.id === subjectId) ?? data.subjects[0] ?? null;
   const subjectChapters = data.chapters.filter((c) => activeSubject && c.subjectId === activeSubject.id);
 
+  const resetTestForm = () => {
+    setEditingId(null);
+    setTitle('');
+    setInstructionsText('');
+    setDurationMinutes(30);
+    setStatus('draft');
+    setTestType('practice');
+    setDifficulty('medium');
+    setNegativeMarkingEnabled(false);
+    setNegativeMarksPerWrong(0.25);
+    setRandomizeQuestions(false);
+    setRandomizeOptions(false);
+    setQuestionPoolSize(0);
+    setAllowMultipleAttempts(true);
+    setLanguagesInput('English, Hindi');
+    setAvailableFrom('');
+    setAvailableUntil('');
+    setAttemptRules('');
+  };
+
+  const resetQuestionForm = () => {
+    setEditingQuestionId(null);
+    setQType('mcq');
+    setQText('');
+    setOptA('');
+    setOptB('');
+    setOptC('');
+    setOptD('');
+    setCorrectIndex(0);
+    setCorrectIndices([0]);
+    setExpectedNumerical('');
+    setNumericalTolerance(0.01);
+    setModelAnswer('');
+    setTopicName('');
+    setSectionName('');
+    setQDifficulty('medium');
+    setDiagramAssetId('');
+    setDiagramCaption('');
+    setMarks(1);
+    setExplanation('');
+  };
+
   const openQuestionBuilder = async (test: PracticeTest) => {
     setSelectedTest(test);
+    setAttemptsTest(null);
+    resetQuestionForm();
     setLoadingQuestions(true);
     try {
       const res = await fetchAdminTestQuestions(token, test.id);
@@ -116,14 +228,34 @@ export function TestsManager({
     }
   };
 
+  const openAttemptsViewer = async (test: PracticeTest) => {
+    setAttemptsTest(test);
+    setSelectedTest(null);
+    setEvaluatingAttempt(null);
+    setLoadingAttempts(true);
+    try {
+      const res = await fetchAdminTestAttempts(token, test.id);
+      setTestAttempts(res.attempts);
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to load test attempts.', true);
+    } finally {
+      setLoadingAttempts(false);
+    }
+  };
+
   const handleSubmitTest = async (e: FormEvent) => {
     e.preventDefault();
     if (!activeSubject) {
-      onFeedback('Create or select a subject before adding practice tests.', true);
+      onFeedback('Create or select a subject before adding tests.', true);
       return;
     }
     setBusy(true);
     try {
+      const availableLanguages = languagesInput
+        .split(',')
+        .map((s) => s.trim())
+        .filter(Boolean);
+
       const payload = {
         boardId: activeSubject.boardId,
         classLevel: activeSubject.classLevel,
@@ -131,67 +263,159 @@ export function TestsManager({
         subjectId: activeSubject.id,
         chapterId,
         title,
-        description,
+        instructionsText,
         durationMinutes,
         status,
+        testMeta: {
+          testType,
+          difficulty,
+          negativeMarkingEnabled,
+          negativeMarksPerWrong: negativeMarkingEnabled ? negativeMarksPerWrong : 0,
+          randomizeQuestions,
+          randomizeOptions,
+          questionPoolSize: questionPoolSize > 0 ? questionPoolSize : undefined,
+          allowMultipleAttempts,
+          availableLanguages: availableLanguages.length > 0 ? availableLanguages : ['English'],
+          availableFrom: availableFrom.trim() || undefined,
+          availableUntil: availableUntil.trim() || undefined,
+          attemptRules: attemptRules.trim() || undefined,
+        },
       };
       if (editingId) {
         await updateAdminTest(token, editingId, payload);
-        onFeedback(`Updated practice test "${title}".`);
+        onFeedback(`Updated test "${title}".`);
       } else {
         await createAdminTest(token, payload);
-        onFeedback(`Created practice test "${title}".`);
+        onFeedback(`Created test "${title}".`);
       }
-      setEditingId(null);
-      setTitle('');
-      setDescription('');
-      setDurationMinutes(20);
-      setStatus('draft');
+      resetTestForm();
       await onRefresh();
     } catch (err: unknown) {
-      onFeedback(err instanceof Error ? err.message : 'Failed to save practice test.', true);
+      onFeedback(err instanceof Error ? err.message : 'Failed to save test.', true);
     } finally {
       setBusy(false);
     }
   };
 
-  const handleAddQuestion = async (e: FormEvent) => {
+  const handleSaveQuestion = async (e: FormEvent) => {
     e.preventDefault();
     if (!selectedTest) return;
-    const opts = [optA, optB, optC, optD].map((s) => s.trim()).filter(Boolean);
-    if (opts.length < 2) {
-      onFeedback('Enter at least 2 answer options.', true);
+
+    let opts = [optA, optB, optC, optD].map((s) => s.trim()).filter(Boolean);
+    if (qType === 'true_false') {
+      opts = ['True', 'False'];
+    } else if (!isObjectiveQuestionType(qType) || qType === 'numerical') {
+      opts = ['Written / Numerical Response', 'Submitted for Review'];
+    } else if (opts.length < 2) {
+      onFeedback('Enter at least 2 answer options for MCQ / Multiple Select.', true);
       return;
     }
-    if (correctIndex >= opts.length) {
+
+    if ((qType === 'mcq' || qType === 'true_false') && correctIndex >= opts.length) {
       onFeedback('Select a valid correct answer matching the filled options.', true);
       return;
     }
+
+    const payload = {
+      orderIndex: editingQuestionId
+        ? questions.find((q) => q.id === editingQuestionId)?.orderIndex ?? questions.length + 1
+        : questions.length + 1,
+      questionType: qType,
+      questionText: qText,
+      options: opts,
+      correctOptionIndex: qType === 'multiple_select' ? correctIndices[0] ?? 0 : correctIndex,
+      explanation,
+      marks,
+      status: selectedTest.status,
+      publicMeta: {
+        questionType: qType,
+        topicName: topicName.trim() || undefined,
+        sectionName: sectionName.trim() || undefined,
+        difficulty: qDifficulty,
+        diagramAssetId: diagramAssetId.trim() || undefined,
+        diagramCaption: diagramCaption.trim() || undefined,
+      },
+      answerKey: {
+        correctOptionIndices: qType === 'multiple_select' ? correctIndices : undefined,
+        expectedNumerical:
+          qType === 'numerical' && expectedNumerical.trim() !== '' && Number.isFinite(Number(expectedNumerical))
+            ? Number(expectedNumerical)
+            : undefined,
+        numericalTolerance: qType === 'numerical' ? numericalTolerance : undefined,
+        modelAnswer: modelAnswer.trim() || undefined,
+      },
+    };
+
     setBusy(true);
     try {
-      await createAdminTestQuestion(token, selectedTest.id, {
-        orderIndex: questions.length + 1,
-        questionText: qText,
-        options: opts,
-        correctOptionIndex: correctIndex,
-        explanation,
-        marks,
-        status: selectedTest.status,
-      });
-      setQText('');
-      setOptA('');
-      setOptB('');
-      setOptC('');
-      setOptD('');
-      setCorrectIndex(0);
-      setMarks(1);
-      setExplanation('');
+      if (editingQuestionId) {
+        await updateAdminTestQuestion(token, selectedTest.id, editingQuestionId, payload);
+        onFeedback('Updated test question.');
+      } else {
+        await createAdminTestQuestion(token, selectedTest.id, payload);
+        onFeedback('Added question to test.');
+      }
+      resetQuestionForm();
       const refreshed = await fetchAdminTestQuestions(token, selectedTest.id);
       setQuestions(refreshed.questions);
       await onRefresh();
-      onFeedback('Added question to practice test.');
     } catch (err: unknown) {
-      onFeedback(err instanceof Error ? err.message : 'Failed to add question.', true);
+      onFeedback(err instanceof Error ? err.message : 'Failed to save question.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleBulkImport = async () => {
+    if (!selectedTest || !importText.trim()) return;
+    setBusy(true);
+    try {
+      const res = await importAdminTestQuestions(token, selectedTest.id, importText);
+      onFeedback(
+        `Imported ${res.importedCount} question(s).${res.errors.length > 0 ? ` (${res.errors.length} skipped)` : ''}`
+      );
+      setImportText('');
+      setShowImportBox(false);
+      const refreshed = await fetchAdminTestQuestions(token, selectedTest.id);
+      setQuestions(refreshed.questions);
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Failed to import questions.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSubmitEvaluation = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!evaluatingAttempt?.richAttempt || !attemptsTest) return;
+    setBusy(true);
+    try {
+      const evals = evaluatingAttempt.richAttempt.results
+        .filter((r) => r.requiresManualReview)
+        .map((r) => ({
+          questionId: r.questionId,
+          marksAwarded: manualMarksByQ[r.questionId] ?? r.marksAwarded ?? 0,
+          reviewerComment: manualCommentsByQ[r.questionId] ?? r.reviewerComment ?? '',
+        }));
+
+      const res = await evaluateAdminTestAttempt(token, evaluatingAttempt.id, {
+        evaluations: evals,
+        reviewerSummaryNote,
+      });
+
+      onFeedback(
+        `Saved evaluation (${res.richAttempt?.obtainedMarksExact ?? 0}/${evaluatingAttempt.totalMarks}).${
+          res.firestoreSynced
+            ? ' Synced to Cloud Firestore.'
+            : ' Recorded in reviewer store (Platform Admin role required to update Firestore test_attempts directly).'
+        }`
+      );
+      setEvaluatingAttempt(null);
+      const refreshed = await fetchAdminTestAttempts(token, attemptsTest.id);
+      setTestAttempts(refreshed.attempts);
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Failed to save evaluation.', true);
     } finally {
       setBusy(false);
     }
@@ -203,23 +427,16 @@ export function TestsManager({
         <SurfacePanel highContrast={highContrast} className="space-y-4">
           <div className="flex items-center justify-between gap-2">
             <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-              {editingId ? 'Edit Practice Test' : 'Create Practice / Mock Test'}
+              {editingId ? 'Edit Practice Test / Mock Exam' : 'Create Practice Test / Mock Examination'}
             </h2>
             {editingId && (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setEditingId(null);
-                  setTitle('');
-                  setDescription('');
-                }}
-              >
+              <Button variant="secondary" onClick={resetTestForm}>
                 Cancel Edit
               </Button>
             )}
           </div>
 
-          <form onSubmit={(e) => void handleSubmitTest(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <form onSubmit={(e) => void handleSubmitTest(e)} className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-4">
             <div className="space-y-1">
               <label htmlFor="tst-sub" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Subject *
@@ -251,7 +468,7 @@ export function TestsManager({
                 onChange={(e) => setChapterId(e.target.value)}
                 className={INPUT_CLASS}
               >
-                <option value="">Full Subject Test</option>
+                <option value="">Full Subject / Mock Exam</option>
                 {subjectChapters.map((c) => (
                   <option key={c.id} value={c.id}>
                     Ch {c.chapterNumber}: {c.title}
@@ -261,95 +478,348 @@ export function TestsManager({
             </div>
 
             <div className="space-y-1">
+              <label htmlFor="tst-type" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Test Category *
+              </label>
+              <select
+                id="tst-type"
+                value={testType}
+                onChange={(e) => setTestType(e.target.value as TestType)}
+                className={INPUT_CLASS}
+              >
+                <option value="practice">Practice Test</option>
+                <option value="chapter">Chapter-wise Test</option>
+                <option value="subject">Subject-wise Test</option>
+                <option value="pyq_test">PYQ-Based Test</option>
+                <option value="mock_exam">Full Mock Examination</option>
+              </select>
+            </div>
+
+            <div className="sm:col-span-2 space-y-1">
               <label htmlFor="tst-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Test Title *
+                Test / Mock Exam Title *
               </label>
               <input
                 id="tst-title"
                 required
                 value={title}
                 onChange={(e) => setTitle(e.target.value)}
-                placeholder="e.g. Electrostatics Chapter Mastery Quiz"
+                placeholder="e.g. CBSE Class 12 Physics Board Mock Exam 01"
                 className={INPUT_CLASS}
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-3">
+            <div className="space-y-1">
+              <label htmlFor="tst-diff" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Difficulty Level
+              </label>
+              <select
+                id="tst-diff"
+                value={difficulty}
+                onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
+                className={INPUT_CLASS}
+              >
+                <option value="easy">Easy</option>
+                <option value="medium">Medium</option>
+                <option value="hard">Hard</option>
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="tst-dur" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Duration (minutes)
+              </label>
+              <input
+                id="tst-dur"
+                type="number"
+                min={1}
+                max={300}
+                value={durationMinutes}
+                onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="tst-status" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Review Workflow Status
+              </label>
+              <select
+                id="tst-status"
+                value={status}
+                onChange={(e) => setStatus(e.target.value as PublishStatus)}
+                className={INPUT_CLASS}
+              >
+                {ALLOWED_PUBLISH_STATUSES.map((st) => (
+                  <option key={st} value={st}>
+                    {st}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="space-y-1">
+              <label htmlFor="tst-langs" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Available Languages (comma-separated)
+              </label>
+              <input
+                id="tst-langs"
+                value={languagesInput}
+                onChange={(e) => setLanguagesInput(e.target.value)}
+                placeholder="English, Hindi"
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            <div className="sm:col-span-2 lg:col-span-3 space-y-1">
+              <label htmlFor="tst-desc" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Instructions &amp; Syllabus Coverage
+              </label>
+              <input
+                id="tst-desc"
+                value={instructionsText}
+                onChange={(e) => setInstructionsText(e.target.value)}
+                placeholder="Syllabus coverage, section rules, and audio/keyboard guidance"
+                className={INPUT_CLASS}
+              />
+            </div>
+
+            {/* Mock Exam Randomization, Negative Marking & Scheduling */}
+            <div className="sm:col-span-2 lg:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 bg-slate-50 dark:bg-slate-950 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 text-xs">
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={negativeMarkingEnabled}
+                  onChange={(e) => setNegativeMarkingEnabled(e.target.checked)}
+                />
+                <span>Enable Negative Marking</span>
+              </label>
+
+              {negativeMarkingEnabled && (
+                <div className="space-y-1">
+                  <label htmlFor="tst-neg-val" className="block text-[11px] font-medium">
+                    Deduct Marks / Wrong
+                  </label>
+                  <input
+                    id="tst-neg-val"
+                    type="number"
+                    step="0.25"
+                    min={0}
+                    max={10}
+                    value={negativeMarksPerWrong}
+                    onChange={(e) => setNegativeMarksPerWrong(Number(e.target.value))}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={randomizeQuestions}
+                  onChange={(e) => setRandomizeQuestions(e.target.checked)}
+                />
+                <span>Randomize Question Order</span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={randomizeOptions}
+                  onChange={(e) => setRandomizeOptions(e.target.checked)}
+                />
+                <span>Randomize MCQ Options</span>
+              </label>
+
+              <label className="flex items-center gap-2 cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={allowMultipleAttempts}
+                  onChange={(e) => setAllowMultipleAttempts(e.target.checked)}
+                />
+                <span>Allow Multiple Attempts</span>
+              </label>
+
               <div className="space-y-1">
-                <label htmlFor="tst-dur" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Duration (min)
+                <label htmlFor="tst-pool" className="block text-[11px] font-medium">
+                  Question Pool Size (0 = All)
                 </label>
                 <input
-                  id="tst-dur"
+                  id="tst-pool"
                   type="number"
-                  min={1}
-                  max={300}
-                  value={durationMinutes}
-                  onChange={(e) => setDurationMinutes(Number(e.target.value))}
+                  min={0}
+                  max={200}
+                  value={questionPoolSize}
+                  onChange={(e) => setQuestionPoolSize(Number(e.target.value))}
                   className={INPUT_CLASS}
                 />
               </div>
 
               <div className="space-y-1">
-                <label htmlFor="tst-status" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Status
+                <label htmlFor="tst-from" className="block text-[11px] font-medium">
+                  Available From (Optional ISO/Date)
                 </label>
-                <select
-                  id="tst-status"
-                  value={status}
-                  onChange={(e) => setStatus(e.target.value as PublishStatus)}
+                <input
+                  id="tst-from"
+                  type="datetime-local"
+                  value={availableFrom}
+                  onChange={(e) => setAvailableFrom(e.target.value)}
                   className={INPUT_CLASS}
-                >
-                  {ALLOWED_PUBLISH_STATUSES.map((st) => (
-                    <option key={st} value={st}>
-                      {st}
-                    </option>
-                  ))}
-                </select>
+                />
+              </div>
+
+              <div className="space-y-1">
+                <label htmlFor="tst-until" className="block text-[11px] font-medium">
+                  Available Until (Optional Date)
+                </label>
+                <input
+                  id="tst-until"
+                  type="datetime-local"
+                  value={availableUntil}
+                  onChange={(e) => setAvailableUntil(e.target.value)}
+                  className={INPUT_CLASS}
+                />
               </div>
             </div>
 
-            <div className="sm:col-span-2 space-y-1">
-              <label htmlFor="tst-desc" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Instructions / Description
-              </label>
-              <input
-                id="tst-desc"
-                value={description}
-                onChange={(e) => setDescription(e.target.value)}
-                placeholder="Syllabus coverage and audio/keyboard instructions for students"
-                className={INPUT_CLASS}
-              />
-            </div>
-
-            <div className="sm:col-span-2">
+            <div className="sm:col-span-2 lg:col-span-3">
               <Button type="submit" variant="primary" disabled={busy || !activeSubject}>
                 <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>{busy ? 'Saving...' : editingId ? 'Update Practice Test' : 'Create Practice Test'}</span>
+                <span>{busy ? 'Saving...' : editingId ? 'Update Test / Mock Exam' : 'Create Test / Mock Exam'}</span>
               </Button>
             </div>
           </form>
         </SurfacePanel>
       )}
 
+      {/* QUESTION BUILDER + BULK IMPORTER */}
       {selectedTest && (
         <SurfacePanel highContrast={highContrast} className="space-y-4 border-blue-300 dark:border-blue-800">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-                Questions for: {selectedTest.title}
+                Question Bank Builder: {selectedTest.title}
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                Correct answer indices and explanations stay hidden from students until server grading completes.
+                Supports MCQ, Multiple-Select, True/False, Numerical, Short/Long Written, and Diagram questions. Answer keys stay hidden from students until grading.
               </p>
             </div>
-            <Button variant="secondary" onClick={() => setSelectedTest(null)}>
-              Close Builder
-            </Button>
+            <div className="flex flex-wrap gap-2">
+              {canWrite && (
+                <Button variant="secondary" onClick={() => setShowImportBox((v) => !v)}>
+                  <Upload className="w-4 h-4" aria-hidden="true" />
+                  <span>{showImportBox ? 'Hide Bulk Import' : 'Bulk Import Questions'}</span>
+                </Button>
+              )}
+              <Button variant="secondary" onClick={() => setSelectedTest(null)}>
+                Close Builder
+              </Button>
+            </div>
           </div>
 
+          {showImportBox && canWrite && (
+            <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs font-semibold text-slate-900 dark:text-slate-100">
+                  Import Supported Question File (.json / .txt) or Paste Pipe-Delimited Lines
+                </p>
+                <label className="inline-flex items-center gap-1.5 text-xs font-medium text-blue-700 dark:text-blue-400 cursor-pointer hover:underline">
+                  <FileUp className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Load File</span>
+                  <input
+                    type="file"
+                    accept=".json,.txt,.csv"
+                    className="sr-only"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (!f) return;
+                      void f.text().then((txt) => setImportText(txt));
+                    }}
+                  />
+                </label>
+              </div>
+              <textarea
+                rows={4}
+                value={importText}
+                onChange={(e) => setImportText(e.target.value)}
+                placeholder={'Question Prompt | Opt A | Opt B | Opt C | Opt D | CorrectIndex(0-3) | Marks | Explanation\nOR JSON array: [{"questionText":"...","questionType":"mcq","options":["A","B"],"correctOptionIndex":0,"marks":2}]'}
+                className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-mono"
+              />
+              <Button variant="primary" disabled={busy || !importText.trim()} onClick={() => void handleBulkImport()}>
+                Run Bulk Question Import
+              </Button>
+            </div>
+          )}
+
           {canWrite && (
-            <form onSubmit={(e) => void handleAddQuestion(e)} className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-800 p-4 bg-slate-50 dark:bg-slate-950">
+            <form onSubmit={(e) => void handleSaveQuestion(e)} className="space-y-3 rounded-lg border border-slate-200 dark:border-slate-800 p-4 bg-slate-50 dark:bg-slate-950">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-bold text-slate-800 dark:text-slate-200">
+                  {editingQuestionId ? 'Edit Existing Question' : `Add Question #${questions.length + 1}`}
+                </span>
+                {editingQuestionId && (
+                  <Button variant="secondary" onClick={resetQuestionForm}>
+                    Cancel Edit
+                  </Button>
+                )}
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+                <div className="space-y-1">
+                  <label htmlFor="tq-type" className="block text-xs font-medium">Question Type</label>
+                  <select
+                    id="tq-type"
+                    value={qType}
+                    onChange={(e) => setQType(e.target.value as ExtendedQuestionType)}
+                    className={INPUT_CLASS}
+                  >
+                    <option value="mcq">MCQ (Single Choice)</option>
+                    <option value="multiple_select">Multiple Select (MSQ)</option>
+                    <option value="true_false">True / False</option>
+                    <option value="numerical">Numerical Value</option>
+                    <option value="very_short">Very Short Answer</option>
+                    <option value="short">Short Answer</option>
+                    <option value="long">Long Answer</option>
+                    <option value="diagram">Diagram-Based Question</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="tq-topic" className="block text-xs font-medium">Topic Tag (for Analytics)</label>
+                  <input
+                    id="tq-topic"
+                    value={topicName}
+                    onChange={(e) => setTopicName(e.target.value)}
+                    placeholder="e.g. Coulomb's Law"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="tq-section" className="block text-xs font-medium">Section Name</label>
+                  <input
+                    id="tq-section"
+                    value={sectionName}
+                    onChange={(e) => setSectionName(e.target.value)}
+                    placeholder="e.g. Section A"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="tq-marks" className="block text-xs font-medium">Marks</label>
+                  <input
+                    id="tq-marks"
+                    type="number"
+                    min={1}
+                    max={100}
+                    value={marks}
+                    onChange={(e) => setMarks(Number(e.target.value))}
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              </div>
+
               <div className="space-y-1">
                 <label htmlFor="tq-text" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                   Question Prompt *
@@ -360,92 +830,182 @@ export function TestsManager({
                   rows={2}
                   value={qText}
                   onChange={(e) => setQText(e.target.value)}
-                  placeholder="Enter clear MCQ prompt..."
+                  placeholder="Enter clear question prompt..."
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm text-slate-900 dark:text-slate-100"
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  required
-                  aria-label="Option A"
-                  value={optA}
-                  onChange={(e) => setOptA(e.target.value)}
-                  placeholder="Option A (Required)"
-                  className={INPUT_CLASS}
-                />
-                <input
-                  required
-                  aria-label="Option B"
-                  value={optB}
-                  onChange={(e) => setOptB(e.target.value)}
-                  placeholder="Option B (Required)"
-                  className={INPUT_CLASS}
-                />
-                <input
-                  aria-label="Option C"
-                  value={optC}
-                  onChange={(e) => setOptC(e.target.value)}
-                  placeholder="Option C (Optional)"
-                  className={INPUT_CLASS}
-                />
-                <input
-                  aria-label="Option D"
-                  value={optD}
-                  onChange={(e) => setOptD(e.target.value)}
-                  placeholder="Option D (Optional)"
-                  className={INPUT_CLASS}
-                />
-              </div>
+              {(qType === 'mcq' || qType === 'multiple_select') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <input
+                    required
+                    aria-label="Option A"
+                    value={optA}
+                    onChange={(e) => setOptA(e.target.value)}
+                    placeholder="Option A (Required)"
+                    className={INPUT_CLASS}
+                  />
+                  <input
+                    required
+                    aria-label="Option B"
+                    value={optB}
+                    onChange={(e) => setOptB(e.target.value)}
+                    placeholder="Option B (Required)"
+                    className={INPUT_CLASS}
+                  />
+                  <input
+                    aria-label="Option C"
+                    value={optC}
+                    onChange={(e) => setOptC(e.target.value)}
+                    placeholder="Option C (Optional)"
+                    className={INPUT_CLASS}
+                  />
+                  <input
+                    aria-label="Option D"
+                    value={optD}
+                    onChange={(e) => setOptD(e.target.value)}
+                    placeholder="Option D (Optional)"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+              )}
 
-              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
-                <div className="space-y-1">
-                  <label htmlFor="tq-correct" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Correct Option
-                  </label>
-                  <select
-                    id="tq-correct"
-                    value={correctIndex}
-                    onChange={(e) => setCorrectIndex(Number(e.target.value))}
-                    className={INPUT_CLASS}
-                  >
-                    <option value={0}>Option A</option>
-                    <option value={1}>Option B</option>
-                    <option value={2}>Option C</option>
-                    <option value={3}>Option D</option>
-                  </select>
+              {(qType === 'mcq' || qType === 'true_false') && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="tq-correct" className="block text-xs font-medium">Correct Option</label>
+                    <select
+                      id="tq-correct"
+                      value={correctIndex}
+                      onChange={(e) => setCorrectIndex(Number(e.target.value))}
+                      className={INPUT_CLASS}
+                    >
+                      {qType === 'true_false' ? (
+                        <>
+                          <option value={0}>True</option>
+                          <option value={1}>False</option>
+                        </>
+                      ) : (
+                        <>
+                          <option value={0}>Option A</option>
+                          <option value={1}>Option B</option>
+                          <option value={2}>Option C</option>
+                          <option value={3}>Option D</option>
+                        </>
+                      )}
+                    </select>
+                  </div>
                 </div>
+              )}
+
+              {qType === 'multiple_select' && (
                 <div className="space-y-1">
-                  <label htmlFor="tq-marks" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Marks
-                  </label>
-                  <input
-                    id="tq-marks"
-                    type="number"
-                    min={1}
-                    max={20}
-                    value={marks}
-                    onChange={(e) => setMarks(Number(e.target.value))}
-                    className={INPUT_CLASS}
-                  />
+                  <span className="block text-xs font-medium">Select All Correct Options:</span>
+                  <div className="flex flex-wrap gap-3 text-xs">
+                    {[0, 1, 2, 3].map((idx) => (
+                      <label key={idx} className="inline-flex items-center gap-1.5 cursor-pointer">
+                        <input
+                          type="checkbox"
+                          checked={correctIndices.includes(idx)}
+                          onChange={(e) => {
+                            setCorrectIndices((prev) => {
+                              const set = new Set(prev);
+                              if (e.target.checked) set.add(idx);
+                              else set.delete(idx);
+                              return Array.from(set).sort((a, b) => a - b);
+                            });
+                          }}
+                        />
+                        <span>Option {String.fromCharCode(65 + idx)}</span>
+                      </label>
+                    ))}
+                  </div>
                 </div>
-                <div className="space-y-1">
-                  <label htmlFor="tq-exp" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                    Solution Explanation
-                  </label>
-                  <input
-                    id="tq-exp"
-                    value={explanation}
-                    onChange={(e) => setExplanation(e.target.value)}
-                    placeholder="Shown after submission"
-                    className={INPUT_CLASS}
-                  />
+              )}
+
+              {qType === 'numerical' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label htmlFor="tq-num-exp" className="block text-xs font-medium">Expected Numerical Value</label>
+                    <input
+                      id="tq-num-exp"
+                      type="number"
+                      step="any"
+                      value={expectedNumerical}
+                      onChange={(e) => setExpectedNumerical(e.target.value)}
+                      placeholder="e.g. 9.8"
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label htmlFor="tq-num-tol" className="block text-xs font-medium">Allowed Tolerance (+/-)</label>
+                    <input
+                      id="tq-num-tol"
+                      type="number"
+                      step="0.01"
+                      min={0}
+                      value={numericalTolerance}
+                      onChange={(e) => setNumericalTolerance(Number(e.target.value))}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
                 </div>
+              )}
+
+              {(!isObjectiveQuestionType(qType) || qType === 'diagram') && (
+                <div className="space-y-3">
+                  {qType === 'diagram' && (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                      <div className="space-y-1">
+                        <label htmlFor="tq-diag-id" className="block text-xs font-medium">Uploaded Image Asset ID</label>
+                        <input
+                          id="tq-diag-id"
+                          value={diagramAssetId}
+                          onChange={(e) => setDiagramAssetId(e.target.value)}
+                          placeholder="Paste image asset ID from Assets tab"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="tq-diag-cap" className="block text-xs font-medium">Accessible Alt / Diagram Caption</label>
+                        <input
+                          id="tq-diag-cap"
+                          value={diagramCaption}
+                          onChange={(e) => setDiagramCaption(e.target.value)}
+                          placeholder="Describe the diagram clearly for screen readers"
+                          className={INPUT_CLASS}
+                        />
+                      </div>
+                    </div>
+                  )}
+                  <div className="space-y-1">
+                    <label htmlFor="tq-model-ans" className="block text-xs font-medium">Model Answer Key (for Evaluators &amp; Review)</label>
+                    <textarea
+                      id="tq-model-ans"
+                      rows={2}
+                      value={modelAnswer}
+                      onChange={(e) => setModelAnswer(e.target.value)}
+                      placeholder="Reference marking points or expected derivation steps..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                    />
+                  </div>
+                </div>
+              )}
+
+              <div className="space-y-1">
+                <label htmlFor="tq-exp" className="block text-xs font-medium">Solution Explanation (Revealed After Submission)</label>
+                <input
+                  id="tq-exp"
+                  value={explanation}
+                  onChange={(e) => setExplanation(e.target.value)}
+                  placeholder="Step-by-step explanation shown to students after test grading"
+                  className={INPUT_CLASS}
+                />
               </div>
 
               <Button type="submit" variant="primary" disabled={busy}>
                 <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>Add Question #{questions.length + 1}</span>
+                <span>{editingQuestionId ? 'Save Question Changes' : `Add Question #${questions.length + 1}`}</span>
               </Button>
             </form>
           )}
@@ -456,39 +1016,255 @@ export function TestsManager({
             <p className="text-sm text-slate-600 dark:text-slate-300">No questions added to this test yet.</p>
           ) : (
             <div className="space-y-2">
-              {questions.map((q) => (
+              {questions.map((q) => {
+                const parsedMeta = q.publicMeta ?? parseQuestionTextAndPublicMeta(q.questionText).publicMeta;
+                const displayPrompt = q.displayQuestionText ?? parseQuestionTextAndPublicMeta(q.questionText).displayQuestionText;
+                const parsedKey = q.answerKey ?? parseExplanationAndAnswerKey(q.explanation).answerKey;
+                const displayExp = q.displayExplanation ?? parseExplanationAndAnswerKey(q.explanation).displayExplanation;
+
+                return (
+                  <div
+                    key={q.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-start justify-between gap-3">
+                      <div className="space-y-1 min-w-0 flex-1">
+                        <p className="text-xs font-mono text-blue-700 dark:text-blue-400 uppercase">
+                          Q{q.orderIndex} · {parsedMeta.questionType.replace('_', ' ')} · {q.marks}m
+                          {parsedMeta.topicName ? ` · ${parsedMeta.topicName}` : ''}
+                        </p>
+                        <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                          {displayPrompt}
+                        </p>
+                        <p className="text-xs text-slate-600 dark:text-slate-300">
+                          {parsedMeta.questionType === 'numerical'
+                            ? `Expected: ${parsedKey.expectedNumerical ?? 'Manual review'}`
+                            : isObjectiveQuestionType(parsedMeta.questionType)
+                            ? `Correct: ${q.options[q.correctOptionIndex ?? 0] ?? 'N/A'}`
+                            : `Descriptive (Manual Evaluation)`}
+                        </p>
+                      </div>
+                      <div className="flex items-center gap-2">
+                        {canWrite && (
+                          <Button
+                            variant="secondary"
+                            onClick={() => {
+                              setEditingQuestionId(q.id);
+                              setQType(parsedMeta.questionType);
+                              setQText(displayPrompt);
+                              setOptA(q.options[0] ?? '');
+                              setOptB(q.options[1] ?? '');
+                              setOptC(q.options[2] ?? '');
+                              setOptD(q.options[3] ?? '');
+                              setCorrectIndex(q.correctOptionIndex ?? 0);
+                              setCorrectIndices(parsedKey.correctOptionIndices ?? [q.correctOptionIndex ?? 0]);
+                              setExpectedNumerical(
+                                typeof parsedKey.expectedNumerical === 'number'
+                                  ? String(parsedKey.expectedNumerical)
+                                  : ''
+                              );
+                              setNumericalTolerance(parsedKey.numericalTolerance ?? 0.01);
+                              setModelAnswer(parsedKey.modelAnswer ?? '');
+                              setTopicName(parsedMeta.topicName ?? '');
+                              setSectionName(parsedMeta.sectionName ?? '');
+                              setQDifficulty(parsedMeta.difficulty ?? 'medium');
+                              setDiagramAssetId(parsedMeta.diagramAssetId ?? '');
+                              setDiagramCaption(parsedMeta.diagramCaption ?? '');
+                              setMarks(q.marks);
+                              setExplanation(displayExp);
+                            }}
+                          >
+                            <Edit2 className="w-4 h-4" aria-hidden="true" />
+                          </Button>
+                        )}
+                        {canDelete && (
+                          <Button variant="secondary" disabled={busy} onClick={() => setDeleteQuestionId(q.id)}>
+                            <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
+                          </Button>
+                        )}
+                      </div>
+                    </div>
+
+                    {deleteQuestionId === q.id && (
+                      <DeleteConfirmBar
+                        itemLabel={`Question #${q.orderIndex}`}
+                        busy={busy}
+                        onCancel={() => setDeleteQuestionId(null)}
+                        onConfirm={async () => {
+                          setBusy(true);
+                          try {
+                            await deleteAdminTestQuestion(token, selectedTest.id, q.id);
+                            setDeleteQuestionId(null);
+                            const refreshed = await fetchAdminTestQuestions(token, selectedTest.id);
+                            setQuestions(refreshed.questions);
+                            await onRefresh();
+                            onFeedback('Deleted test question.');
+                          } finally {
+                            setBusy(false);
+                          }
+                        }}
+                      />
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
+      {/* VIEW TEST ATTEMPTS & MANUAL DESCRIPTIVE EVALUATION */}
+      {attemptsTest && (
+        <SurfacePanel highContrast={highContrast} className="space-y-4 border-teal-300 dark:border-teal-800">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                Student Attempts &amp; Evaluation: {attemptsTest.title}
+              </h3>
+              <p className="text-xs text-slate-600 dark:text-slate-300">
+                Inspect student submissions and manually score written/descriptive responses.
+              </p>
+            </div>
+            <Button variant="secondary" onClick={() => setAttemptsTest(null)}>
+              Close Attempts
+            </Button>
+          </div>
+
+          {evaluatingAttempt && evaluatingAttempt.richAttempt && (
+            <form
+              onSubmit={(e) => void handleSubmitEvaluation(e)}
+              className="rounded-xl border border-blue-300 dark:border-blue-800 bg-blue-50/30 dark:bg-blue-950/20 p-4 space-y-4"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                  Evaluating Attempt by {evaluatingAttempt.studentName} ({evaluatingAttempt.score}/{evaluatingAttempt.totalMarks})
+                </p>
+                <Button variant="secondary" onClick={() => setEvaluatingAttempt(null)}>
+                  Cancel
+                </Button>
+              </div>
+
+              {evaluatingAttempt.richAttempt.results.filter((r) => r.requiresManualReview).length === 0 ? (
+                <p className="text-xs text-slate-600 dark:text-slate-300">
+                  This attempt contains objective questions only (auto-graded).
+                </p>
+              ) : (
+                <div className="space-y-3">
+                  {evaluatingAttempt.richAttempt.results
+                    .filter((r) => r.requiresManualReview)
+                    .map((r) => (
+                      <div key={r.questionId} className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 bg-white dark:bg-slate-950 space-y-2 text-xs">
+                        <p className="font-semibold text-slate-900 dark:text-slate-100">
+                          Q{r.orderIndex}. {r.questionText} (Max {r.maxMarks} marks)
+                        </p>
+                        <p className="text-slate-700 dark:text-slate-300 bg-slate-50 dark:bg-slate-900 p-2 rounded">
+                          <strong>Student Response:</strong> {r.textAnswer || r.numericalAnswer || 'No answer written'}
+                        </p>
+                        {r.modelAnswer && (
+                          <p className="text-emerald-800 dark:text-emerald-300">
+                            <strong>Model Key:</strong> {r.modelAnswer}
+                          </p>
+                        )}
+                        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                          <div>
+                            <label className="block text-[11px] font-medium mb-1">Award Marks (0–{r.maxMarks})</label>
+                            <input
+                              type="number"
+                              min={0}
+                              max={r.maxMarks}
+                              step="0.5"
+                              value={manualMarksByQ[r.questionId] ?? r.marksAwarded}
+                              onChange={(e) =>
+                                setManualMarksByQ((prev) => ({
+                                  ...prev,
+                                  [r.questionId]: Number(e.target.value),
+                                }))
+                              }
+                              className={INPUT_CLASS}
+                            />
+                          </div>
+                          <div className="sm:col-span-2">
+                            <label className="block text-[11px] font-medium mb-1">Evaluator Comment</label>
+                            <input
+                              value={manualCommentsByQ[r.questionId] ?? r.reviewerComment ?? ''}
+                              onChange={(e) =>
+                                setManualCommentsByQ((prev) => ({
+                                  ...prev,
+                                  [r.questionId]: e.target.value,
+                                }))
+                              }
+                              placeholder="Constructive feedback for student"
+                              className={INPUT_CLASS}
+                            />
+                          </div>
+                        </div>
+                      </div>
+                    ))}
+                </div>
+              )}
+
+              <div>
+                <label className="block text-xs font-medium mb-1">Overall Evaluator Note</label>
+                <input
+                  value={reviewerSummaryNote}
+                  onChange={(e) => setReviewerSummaryNote(e.target.value)}
+                  placeholder="Optional overall feedback on descriptive attempt"
+                  className={INPUT_CLASS}
+                />
+              </div>
+
+              <Button type="submit" variant="primary" disabled={busy}>
+                Save Manual Evaluation
+              </Button>
+            </form>
+          )}
+
+          {loadingAttempts ? (
+            <p className="text-sm text-slate-600 dark:text-slate-300">Loading attempts...</p>
+          ) : testAttempts.length === 0 ? (
+            <p className="text-sm text-slate-600 dark:text-slate-300">No student attempts recorded for this test yet.</p>
+          ) : (
+            <div className="space-y-2">
+              {testAttempts.map((att) => (
                 <div
-                  key={q.id}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-start justify-between gap-3"
+                  key={att.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
                 >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                      Q{q.orderIndex}. {q.questionText} ({q.marks}m)
+                  <div>
+                    <p className="font-semibold text-slate-900 dark:text-slate-100">
+                      {att.studentName} {att.studentEmail ? `(${att.studentEmail})` : ''}
                     </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Correct: {q.options[q.correctOptionIndex ?? 0] ?? 'N/A'}
+                    <p className="text-slate-500 dark:text-slate-400">
+                      {att.submittedAt ? new Date(att.submittedAt).toLocaleString() : '—'} · Mode: {att.modeUsed} ·{' '}
+                      Status: {att.richAttempt?.evaluationStatus ?? 'auto_graded'}
                     </p>
                   </div>
-                  {canDelete && (
-                    <Button
-                      variant="secondary"
-                      disabled={busy}
-                      onClick={async () => {
-                        setBusy(true);
-                        try {
-                          await deleteAdminTestQuestion(token, selectedTest.id, q.id);
-                          const refreshed = await fetchAdminTestQuestions(token, selectedTest.id);
-                          setQuestions(refreshed.questions);
-                          await onRefresh();
-                          onFeedback('Deleted test question.');
-                        } finally {
-                          setBusy(false);
-                        }
-                      }}
-                    >
-                      <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
-                    </Button>
-                  )}
+                  <div className="flex items-center gap-2">
+                    <span className="font-mono font-bold text-emerald-700 dark:text-emerald-400">
+                      {att.richAttempt?.obtainedMarksExact ?? att.score} / {att.totalMarks} ({att.percentage}%)
+                    </span>
+                    {canEvaluate && att.richAttempt && (
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setEvaluatingAttempt(att);
+                          setReviewerSummaryNote(att.richAttempt?.reviewerSummaryNote ?? '');
+                          const mInit: Record<string, number> = {};
+                          const cInit: Record<string, string> = {};
+                          att.richAttempt?.results.forEach((r) => {
+                            if (r.requiresManualReview) {
+                              mInit[r.questionId] = r.marksAwarded;
+                              cInit[r.questionId] = r.reviewerComment ?? '';
+                            }
+                          });
+                          setManualMarksByQ(mInit);
+                          setManualCommentsByQ(cInit);
+                        }}
+                      >
+                        Evaluate
+                      </Button>
+                    )}
+                  </div>
                 </div>
               ))}
             </div>
@@ -496,82 +1272,112 @@ export function TestsManager({
         </SurfacePanel>
       )}
 
+      {/* CONFIGURED TESTS LIST */}
       <SurfacePanel highContrast={highContrast} className="space-y-3">
         <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          Configured Practice Tests ({tests.length})
+          Configured Practice Tests &amp; Mock Exams ({tests.length})
         </h3>
         {tests.length === 0 ? (
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            No practice tests created yet.
+            No practice tests or mock exams created yet.
           </p>
         ) : (
           <div className="space-y-2.5">
-            {tests.map((t) => (
-              <div
-                key={t.id}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                        {t.title}
-                      </span>
-                      <StatusTag status={t.status} />
+            {tests.map((t) => {
+              const parsed = t.testMeta
+                ? { instructionsText: t.instructionsText ?? '', testMeta: t.testMeta }
+                : parseTestDescriptionAndMeta(t.description, t.chapterId);
+
+              return (
+                <div
+                  key={t.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-3">
+                    <div className="space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                          {t.title}
+                        </span>
+                        <StatusTag status={t.status} />
+                        <span className="text-[11px] font-mono uppercase px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300">
+                          {parsed.testMeta.testType.replace('_', ' ')}
+                        </span>
+                      </div>
+                      <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
+                        {t.questionCount ?? 0} questions · {t.totalMarks} marks · {t.durationMinutes} min
+                        {parsed.testMeta.negativeMarkingEnabled
+                          ? ` · -${parsed.testMeta.negativeMarksPerWrong} neg`
+                          : ''}
+                        {parsed.testMeta.randomizeQuestions ? ' · shuffled' : ''}
+                      </p>
                     </div>
-                    <p className="text-xs font-mono text-slate-500 dark:text-slate-400">
-                      {t.questionCount ?? 0} questions · {t.totalMarks} marks · {t.durationMinutes} min
-                    </p>
-                  </div>
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button variant="secondary" onClick={() => void openQuestionBuilder(t)}>
-                      <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
-                      <span>Questions ({t.questionCount ?? 0})</span>
-                    </Button>
-                    {canWrite && (
-                      <Button
-                        variant="secondary"
-                        onClick={() => {
-                          setEditingId(t.id);
-                          setSubjectId(t.subjectId);
-                          setChapterId(t.chapterId ?? '');
-                          setTitle(t.title);
-                          setDescription(t.description ?? '');
-                          setDurationMinutes(t.durationMinutes);
-                          setStatus(t.status);
-                        }}
-                      >
-                        <Edit2 className="w-4 h-4" aria-hidden="true" />
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button variant="secondary" onClick={() => void openQuestionBuilder(t)}>
+                        <ClipboardCheck className="w-4 h-4" aria-hidden="true" />
+                        <span>Questions ({t.questionCount ?? 0})</span>
                       </Button>
-                    )}
-                    {canDelete && (
-                      <Button variant="secondary" onClick={() => setDeleteId(t.id)}>
-                        <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
+                      <Button variant="secondary" onClick={() => void openAttemptsViewer(t)}>
+                        <Users className="w-4 h-4" aria-hidden="true" />
+                        <span>Attempts</span>
                       </Button>
-                    )}
+                      {canWrite && (
+                        <Button
+                          variant="secondary"
+                          onClick={() => {
+                            setEditingId(t.id);
+                            setSubjectId(t.subjectId);
+                            setChapterId(t.chapterId ?? '');
+                            setTitle(t.title);
+                            setInstructionsText(parsed.instructionsText);
+                            setDurationMinutes(t.durationMinutes);
+                            setStatus(t.status);
+                            setTestType(parsed.testMeta.testType);
+                            setDifficulty(parsed.testMeta.difficulty);
+                            setNegativeMarkingEnabled(Boolean(parsed.testMeta.negativeMarkingEnabled));
+                            setNegativeMarksPerWrong(parsed.testMeta.negativeMarksPerWrong ?? 0.25);
+                            setRandomizeQuestions(Boolean(parsed.testMeta.randomizeQuestions));
+                            setRandomizeOptions(Boolean(parsed.testMeta.randomizeOptions));
+                            setQuestionPoolSize(parsed.testMeta.questionPoolSize ?? 0);
+                            setAllowMultipleAttempts(parsed.testMeta.allowMultipleAttempts !== false);
+                            setLanguagesInput((parsed.testMeta.availableLanguages ?? ['English']).join(', '));
+                            setAvailableFrom(parsed.testMeta.availableFrom ?? '');
+                            setAvailableUntil(parsed.testMeta.availableUntil ?? '');
+                            setAttemptRules(parsed.testMeta.attemptRules ?? '');
+                          }}
+                        >
+                          <Edit2 className="w-4 h-4" aria-hidden="true" />
+                        </Button>
+                      )}
+                      {canDelete && (
+                        <Button variant="secondary" onClick={() => setDeleteId(t.id)}>
+                          <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
+                        </Button>
+                      )}
+                    </div>
                   </div>
+                  {deleteId === t.id && (
+                    <DeleteConfirmBar
+                      itemLabel={`${t.title} (Historical student test attempts will be preserved)`}
+                      busy={busy}
+                      onCancel={() => setDeleteId(null)}
+                      onConfirm={async () => {
+                        setBusy(true);
+                        try {
+                          await deleteAdminTest(token, t.id);
+                          setDeleteId(null);
+                          if (selectedTest?.id === t.id) setSelectedTest(null);
+                          onFeedback('Practice test deleted (historical attempts preserved).');
+                          await onRefresh();
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    />
+                  )}
                 </div>
-                {deleteId === t.id && (
-                  <DeleteConfirmBar
-                    itemLabel={t.title}
-                    busy={busy}
-                    onCancel={() => setDeleteId(null)}
-                    onConfirm={async () => {
-                      setBusy(true);
-                      try {
-                        await deleteAdminTest(token, t.id);
-                        setDeleteId(null);
-                        if (selectedTest?.id === t.id) setSelectedTest(null);
-                        onFeedback('Practice test deleted.');
-                        await onRefresh();
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </SurfacePanel>

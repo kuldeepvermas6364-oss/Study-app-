@@ -799,9 +799,19 @@ export function NormalLearningDashboard({
           highContrast={highContrast}
           mode="normal"
           ttsEnabled={prefs.ttsEnabled}
+          audioStatus={audioState.status}
           tests={contentState?.mockTests ?? []}
           subjects={publishedSubjects}
+          chapters={publishedChapters}
+          topics={publishedTopics}
+          boards={boards}
+          streams={streams}
+          selectedBoardId={selectedBoardId}
+          selectedClass={selectedClass}
+          selectedStreamId={selectedStreamId}
           onStartAudio={(id, title, text) => onStartAudio(id, title, text)}
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
         />

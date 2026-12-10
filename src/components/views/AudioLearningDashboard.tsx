@@ -308,9 +308,17 @@ export function AudioLearningDashboard({
           highContrast={highContrast}
           mode="audio"
           ttsEnabled={prefs.ttsEnabled}
+          audioStatus={audioState.status}
           tests={contentState?.mockTests ?? []}
           subjects={contentState?.subjects ?? []}
+          chapters={contentState?.chapters ?? []}
+          topics={contentState?.topics ?? []}
+          selectedBoardId={selectedBoardId}
+          selectedClass={selectedClass}
+          selectedStreamId={selectedStreamId}
           onStartAudio={(id, title, text) => onStartAudio(id, title, text)}
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
         />

@@ -11,7 +11,7 @@ export const STUDENT_SECTIONS: readonly StudentSectionItem[] = [
   { id: 'subjects', label: 'Subjects' },
   { id: 'notes', label: 'Notes' },
   { id: 'pyq', label: 'PYQ' },
-  { id: 'practice', label: 'Practice' },
+  { id: 'practice', label: 'Tests & Practice' },
   { id: 'profile', label: 'Profile' },
   { id: 'settings', label: 'Settings' },
 ] as const;

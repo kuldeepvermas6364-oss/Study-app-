@@ -277,6 +277,61 @@ export interface RepeatedQuestionCluster {
   updatedAt?: string;
 }
 
+export type TestType = 'chapter' | 'subject' | 'practice' | 'pyq_test' | 'mock_exam';
+
+export type ExtendedQuestionType =
+  | 'mcq'
+  | 'multiple_select'
+  | 'true_false'
+  | 'very_short'
+  | 'short'
+  | 'long'
+  | 'numerical'
+  | 'diagram';
+
+export interface TestSectionConfig {
+  name: string;
+  questionCount?: number;
+  marksPerQuestion?: number;
+}
+
+export interface TestConfigMeta {
+  testType: TestType;
+  difficulty: DifficultyLevel;
+  topicId?: string;
+  topicName?: string;
+  negativeMarkingEnabled?: boolean;
+  negativeMarksPerWrong?: number;
+  randomizeQuestions?: boolean;
+  randomizeOptions?: boolean;
+  questionPoolSize?: number;
+  allowMultipleAttempts?: boolean;
+  availableLanguages?: string[];
+  availableFrom?: string;
+  availableUntil?: string;
+  passingPercentage?: number;
+  sections?: TestSectionConfig[];
+  attemptRules?: string;
+}
+
+export interface TestQuestionPublicMeta {
+  questionType: ExtendedQuestionType;
+  difficulty?: DifficultyLevel;
+  topicId?: string;
+  topicName?: string;
+  sectionName?: string;
+  diagramAssetId?: string;
+  diagramCaption?: string;
+}
+
+export interface TestQuestionAnswerKey {
+  correctOptionIndices?: number[];
+  expectedNumerical?: number;
+  numericalTolerance?: number;
+  modelAnswer?: string;
+  negativeMarksOverride?: number;
+}
+
 export interface PracticeTest {
   id: string;
   boardId: string;
@@ -291,6 +346,12 @@ export interface PracticeTest {
   status: PublishStatus;
   createdAt: string;
   updatedAt: string;
+  // Computed / parsed fields (never altering raw Firestore schema)
+  questionCount?: number;
+  instructionsText?: string;
+  testMeta?: TestConfigMeta;
+  isCurrentlyAvailable?: boolean;
+  availabilityMessage?: string;
 }
 
 export interface TestQuestion {
@@ -305,6 +366,161 @@ export interface TestQuestion {
   status: PublishStatus;
   createdAt?: string;
   updatedAt?: string;
+  // Computed / parsed fields
+  displayQuestionText?: string;
+  publicMeta?: TestQuestionPublicMeta;
+  answerKey?: TestQuestionAnswerKey;
+  /** Present on randomized student attempt view to map shuffled option index back to canonical index */
+  optionOrderMap?: number[];
+}
+
+export interface StudentQuestionResponse {
+  questionId: string;
+  selectedOptionIndex?: number;
+  selectedOptionIndices?: number[];
+  textAnswer?: string;
+  numericalAnswer?: string;
+  markedForReview?: boolean;
+  savedAt?: string;
+}
+
+export type TestEvaluationStatus = 'auto_graded' | 'pending_evaluation' | 'evaluated';
+
+export interface GradedRichQuestionResult {
+  questionId: string;
+  orderIndex: number;
+  questionText: string;
+  questionType: ExtendedQuestionType;
+  topicName?: string;
+  sectionName?: string;
+  maxMarks: number;
+  marksAwarded: number;
+  negativeDeducted: number;
+  status: 'correct' | 'incorrect' | 'unanswered' | 'pending_evaluation' | 'evaluated';
+  isCorrect: boolean;
+  requiresManualReview: boolean;
+  selectedOptionIndex?: number;
+  selectedOptionIndices?: number[];
+  correctOptionIndex?: number;
+  correctOptionIndices?: number[];
+  textAnswer?: string;
+  numericalAnswer?: string;
+  expectedNumerical?: number;
+  modelAnswer?: string;
+  explanation?: string;
+  reviewerComment?: string;
+}
+
+export interface RichTestAttemptRecord {
+  attemptId: string;
+  testId: string;
+  testTitle: string;
+  studentId: string;
+  studentName?: string;
+  studentEmail?: string;
+  subjectId?: string;
+  chapterId?: string;
+  testType?: TestType;
+  modeUsed: LearningMode;
+  languageSelected?: string;
+  startedAt?: string;
+  submittedAt: string;
+  timeTakenSeconds: number;
+  score: number;
+  obtainedMarksExact: number;
+  totalMarks: number;
+  percentage: number;
+  accuracyPercentage: number;
+  correctCount: number;
+  incorrectCount: number;
+  unansweredCount: number;
+  pendingEvaluationCount: number;
+  negativeMarksDeducted: number;
+  evaluationStatus: TestEvaluationStatus;
+  evaluatedByUid?: string;
+  evaluatedByEmail?: string;
+  evaluatedAt?: string;
+  reviewerSummaryNote?: string;
+  responses: StudentQuestionResponse[];
+  results: GradedRichQuestionResult[];
+}
+
+export interface ActiveTestSession {
+  sessionId: string;
+  testId: string;
+  testTitle: string;
+  studentId: string;
+  modeUsed: LearningMode;
+  languageSelected: string;
+  startedAt: string;
+  durationMinutes: number;
+  expiresAt: string;
+  questionIdsOrder: string[];
+  optionOrdersByQuestionId: Record<string, number[]>;
+  responsesByQuestionId: Record<string, StudentQuestionResponse>;
+  currentQuestionIndex: number;
+  status: 'in_progress' | 'submitted' | 'expired';
+  updatedAt: string;
+  submittedAttemptId?: string;
+}
+
+export interface SubjectPerformanceSummary {
+  subjectId: string;
+  subjectName: string;
+  attemptsCount: number;
+  averagePercentage: number;
+  averageAccuracy: number;
+  bestPercentage: number;
+  latestPercentage: number;
+}
+
+export interface ChapterPerformanceSummary {
+  chapterId: string;
+  chapterTitle: string;
+  subjectId: string;
+  subjectName: string;
+  attemptsCount: number;
+  averagePercentage: number;
+  accuracyPercentage: number;
+}
+
+export interface TopicPerformanceSummary {
+  topicKey: string;
+  topicLabel: string;
+  subjectName: string;
+  totalQuestions: number;
+  correctQuestions: number;
+  accuracyPercentage: number;
+  status: 'strong' | 'moderate' | 'needs_revision';
+}
+
+export interface StudentPerformanceAnalytics {
+  totalAttempts: number;
+  completedTestsCount: number;
+  pendingEvaluationCount: number;
+  averageMarksObtained: number;
+  averageTotalMarks: number;
+  averagePercentage: number;
+  overallAccuracyPercentage: number;
+  subjectPerformance: SubjectPerformanceSummary[];
+  chapterPerformance: ChapterPerformanceSummary[];
+  topicPerformance: TopicPerformanceSummary[];
+  strongTopics: TopicPerformanceSummary[];
+  weakTopics: TopicPerformanceSummary[];
+  recentAttempts: Array<{
+    attemptId: string;
+    testId: string;
+    testTitle: string;
+    subjectName: string;
+    submittedAt: string;
+    score: number;
+    obtainedMarksExact: number;
+    totalMarks: number;
+    percentage: number;
+    accuracyPercentage: number;
+    evaluationStatus: TestEvaluationStatus;
+  }>;
+  revisionSuggestions: string[];
 }
 
 export interface TestAttempt {
@@ -318,6 +534,8 @@ export interface TestAttempt {
   answers: number[];
   modeUsed: LearningMode;
   submittedAt: string;
+  // Optional enriched fields merged from server attempt store
+  richAttempt?: RichTestAttemptRecord;
 }
 
 export interface StudentBookmark {
