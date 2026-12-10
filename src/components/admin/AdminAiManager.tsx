@@ -379,11 +379,13 @@ export function AdminAiManager({
                 onChange={(e) => setConfig({ ...config, selectedModel: e.target.value || undefined })}
                 className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
-                <option value="">Environment Default (GROQ_MODEL / llama-3.3-70b-versatile)</option>
-                <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (Recommended Quality)</option>
-                <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Ultra-Fast)</option>
+                <option value="">Environment Default Free Tier (GROQ_MODEL / llama-3.3-70b-versatile)</option>
+                <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (Free Tier · Recommended Quality)</option>
+                <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Free Tier · High Quota Ultra-Fast)</option>
+                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Free Tier · Fast Reasoning)</option>
+                <option value="qwen/qwen3-32b">qwen/qwen3-32b (Free Tier · Multilingual)</option>
                 <option value="meta-llama/llama-4-scout-17b-16e-instruct">
-                  meta-llama/llama-4-scout-17b-16e-instruct (Multimodal Text + Vision)
+                  meta-llama/llama-4-scout-17b-16e-instruct (Free Tier · Multimodal Text + Vision)
                 </option>
               </select>
             </div>

@@ -1346,9 +1346,11 @@ function sendUploadWithProgress<T>(params: {
         resolve(parsed as T);
       } else {
         const msg =
-          (typeof parsed.error === 'string' && parsed.error) ||
-          (typeof parsed.message === 'string' && parsed.message) ||
-          `Upload failed (${xhr.status})`;
+          xhr.status === 413
+            ? 'File exceeds the 4.5 MB server upload limit. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Vercel Environment Variables for larger PDFs, audio, and videos.'
+            : (typeof parsed.error === 'string' && parsed.error) ||
+              (typeof parsed.message === 'string' && parsed.message) ||
+              `Upload failed (${xhr.status})`;
         reject(new Error(msg));
       }
     };

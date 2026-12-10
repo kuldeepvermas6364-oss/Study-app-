@@ -20,7 +20,20 @@ export function getFirebaseConfig(): FirebaseAppletConfig | null {
   if (cachedConfig) return cachedConfig;
   try {
     const cfgPath = path.resolve(process.cwd(), 'firebase-applet-config.json');
-    if (!fs.existsSync(cfgPath)) return null;
+    if (!fs.existsSync(cfgPath)) {
+      const envProjectId = process.env.FIREBASE_PROJECT_ID?.trim();
+      const envDbId = process.env.FIREBASE_DATABASE_ID?.trim();
+      if (envProjectId && envDbId) {
+        cachedConfig = {
+          projectId: envProjectId,
+          firestoreDatabaseId: envDbId,
+          apiKey: process.env.FIREBASE_API_KEY?.trim() || process.env.VITE_FIREBASE_API_KEY?.trim(),
+          storageBucket: process.env.STORAGE_BUCKET_NAME,
+        };
+        return cachedConfig;
+      }
+      return null;
+    }
     const raw = JSON.parse(fs.readFileSync(cfgPath, 'utf8')) as Partial<FirebaseAppletConfig>;
     if (
       !raw.projectId ||

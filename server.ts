@@ -18,7 +18,35 @@ async function startServer() {
   if (!isProduction) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      plugins: [
+        {
+          name: 'vidyasetu-disable-hmr-ws',
+          transform(code, id) {
+            if (
+              id.includes('vite/dist/client/client.mjs') &&
+              code.includes('createWebSocketModuleRunnerTransport({')
+            ) {
+              return {
+                code: code
+                  .replace(
+                    'console.debug("[vite] connecting...");',
+                    'console.debug("[vite] HMR disabled.");'
+                  )
+                  .replace(
+                    /let wsTransport = createWebSocketModuleRunnerTransport\(\{[\s\S]*?\}\);/,
+                    'let wsTransport = { async connect() {}, async disconnect() {}, send() {} };'
+                  ),
+                map: null,
+              };
+            }
+          },
+        },
+      ],
+      server: {
+        middlewareMode: true,
+        hmr: false,
+        ws: false,
+      },
       appType: 'spa',
     });
     app.use(vite.middlewares);

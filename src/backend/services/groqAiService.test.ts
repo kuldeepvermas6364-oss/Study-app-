@@ -237,4 +237,81 @@ describe('groqAiService', () => {
     assert.equal(okRes.ok, true);
     assert.equal(okRes.availableModelsCount, 2);
   });
+
+  it('automatically falls back to free llama-3.1-8b-instant when primary text model hits 429 rate limit', async () => {
+    process.env.GROQ_API_KEY = 'gsk_fallback_test';
+    const attemptedModels: string[] = [];
+
+    const result = await callGroqChatCompletion({
+      messages: [{ role: 'user', content: 'Explain Newton second law' }],
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+        attemptedModels.push(body.model ?? '');
+        if (body.model === 'llama-3.3-70b-versatile') {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit reached' } }), {
+            status: 429,
+          });
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'llama-3.1-8b-instant',
+            choices: [{ message: { content: 'F = ma (fallback free model)' } }],
+            usage: { prompt_tokens: 15, completion_tokens: 12, total_tokens: 27 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    assert.deepEqual(attemptedModels, ['llama-3.3-70b-versatile', 'llama-3.1-8b-instant']);
+    assert.equal(result.model, 'llama-3.1-8b-instant');
+    assert.equal(result.rawText, 'F = ma (fallback free model)');
+  });
+
+  it('discovers active free model from /openai/v1/models when default models are unavailable', async () => {
+    process.env.GROQ_API_KEY = 'gsk_discovery_test';
+    const attemptedModels: string[] = [];
+
+    const result = await callGroqChatCompletion({
+      messages: [{ role: 'user', content: 'Hi' }],
+      fetchImpl: async (url, init) => {
+        const target = String(url);
+        if (target.endsWith('/models')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'whisper-large-v3' },
+                { id: 'openai/gpt-oss-20b' },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+        attemptedModels.push(body.model ?? '');
+        if (body.model === 'openai/gpt-oss-20b') {
+          return new Response(
+            JSON.stringify({
+              model: 'openai/gpt-oss-20b',
+              choices: [{ message: { content: 'Namaste! Kaise madad kar sakta hoon?' } }],
+              usage: { prompt_tokens: 10, completion_tokens: 10, total_tokens: 20 },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({ error: { message: 'The model does not exist', code: 'model_not_found' } }),
+          { status: 404 }
+        );
+      },
+    });
+
+    assert.deepEqual(attemptedModels, [
+      'llama-3.3-70b-versatile',
+      'llama-3.1-8b-instant',
+      'openai/gpt-oss-20b',
+    ]);
+    assert.equal(result.model, 'openai/gpt-oss-20b');
+    assert.equal(result.rawText, 'Namaste! Kaise madad kar sakta hoon?');
+  });
 });

@@ -1,4 +1,4 @@
-import { Compass, FileText, Headphones, Home, Layers, Plus, Sparkles, User, X } from 'lucide-react';
+import { Compass, FileText, Headphones, Home, Layers, Menu, Plus, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.tsx';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
@@ -162,6 +162,7 @@ export default function App() {
   const [initialProfileTab, setInitialProfileTab] = useState<ProfileWorkspaceTab | undefined>(undefined);
   const [initialPracticeTab, setInitialPracticeTab] = useState<TestsDashboardTab | undefined>(undefined);
   const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
+  const [bottomStudyMenuOpen, setBottomStudyMenuOpen] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -571,6 +572,8 @@ export default function App() {
   }, [prefs.voiceNavigationEnabled]);
 
   const handleNavigate = useCallback((view: AppViewRoute) => {
+    setMobileCreateSheetOpen(false);
+    setBottomStudyMenuOpen(false);
     setCurrentView(view);
     const nextPath = view === 'landing' ? '/' : `/${view}`;
     if (window.location.pathname !== nextPath) {
@@ -736,7 +739,7 @@ export default function App() {
 
       <OfflineIndicator />
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-24 md:pb-6">
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
           <p>
             VidyaSetu · Accessible Smart Education Platform for Class 10 &amp; Class 12
@@ -768,12 +771,12 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Mobile Bottom App Navigation Bar (compact <=56px height, <7% of 844px viewport) */}
+      {/* Unified Bottom App Navigation Bar (All previous tabs + Study Hamburger tab) */}
       {(currentView === 'landing' || currentView === 'normal' || currentView === 'audio') && (
         <>
           <nav
-            aria-label="Mobile quick navigation"
-            className="md:hidden fixed bottom-0 inset-x-0 z-30 h-14 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1 shadow-lg"
+            aria-label="Main bottom navigation"
+            className="fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-6 items-center px-1 shadow-2xl"
           >
             <button
               type="button"
@@ -781,7 +784,7 @@ export default function App() {
               aria-current={currentView === 'landing' ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                 currentView === 'landing'
-                  ? 'text-violet-700 dark:text-violet-400'
+                  ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -792,9 +795,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleOpenStudentWorkspace('normal', 'subjects')}
+              aria-current={currentView === 'normal' && activeStudentSection === 'subjects' ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'subjects'
-                  ? 'text-violet-700 dark:text-violet-400'
+                  ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -805,7 +809,10 @@ export default function App() {
             <div className="flex flex-col items-center justify-center relative">
               <button
                 type="button"
-                onClick={() => setMobileCreateSheetOpen(true)}
+                onClick={() => {
+                  setBottomStudyMenuOpen(false);
+                  setMobileCreateSheetOpen(true);
+                }}
                 aria-label="Quick study tools menu"
                 className="w-11 h-11 -mt-4 rounded-full bg-gradient-to-br from-violet-600 to-purple-700 text-white shadow-lg flex items-center justify-center border-2 border-white dark:border-slate-950 cursor-pointer"
               >
@@ -819,9 +826,10 @@ export default function App() {
             <button
               type="button"
               onClick={() => handleOpenStudentWorkspace('normal', 'pyq')}
+              aria-current={currentView === 'normal' && activeStudentSection === 'pyq' ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'pyq'
-                  ? 'text-violet-700 dark:text-violet-400'
+                  ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -831,12 +839,39 @@ export default function App() {
 
             <button
               type="button"
+              onClick={() => {
+                setMobileCreateSheetOpen(false);
+                setBottomStudyMenuOpen((prev) => !prev);
+              }}
+              aria-expanded={bottomStudyMenuOpen}
+              aria-controls="bottom-study-hamburger-drawer"
+              aria-label="Study Material, Audio Learning, and Study Planner menu"
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+                bottomStudyMenuOpen ||
+                currentView === 'audio' ||
+                (currentView === 'normal' &&
+                  (activeStudentSection === 'study_material' || activeStudentSection === 'planner'))
+                  ? 'text-blue-700 dark:text-blue-400 font-bold'
+                  : 'text-slate-600 dark:text-slate-300'
+              }`}
+            >
+              {bottomStudyMenuOpen ? (
+                <X className="w-5 h-5" aria-hidden="true" />
+              ) : (
+                <Menu className="w-5 h-5" aria-hidden="true" />
+              )}
+              <span>Study</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() =>
                 handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })
               }
+              aria-current={currentView === 'normal' && activeStudentSection === 'profile' ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'profile'
-                  ? 'text-violet-700 dark:text-violet-400'
+                  ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
@@ -845,14 +880,124 @@ export default function App() {
             </button>
           </nav>
 
+          {/* Study Hamburger Drawer (Study Material, Audio Learning, Study Planner in 1 menu tab) */}
+          {bottomStudyMenuOpen && (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Study Material, Audio Learning and Study Planner menu"
+              id="bottom-study-hamburger-drawer"
+              onClick={() => setBottomStudyMenuOpen(false)}
+              className="fixed inset-0 z-50 bg-black/45 backdrop-blur-xs flex items-end justify-center sm:justify-end sm:p-4 pb-16 sm:pb-20"
+            >
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full sm:w-88 rounded-t-3xl sm:rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-700 p-4 space-y-2.5 shadow-2xl"
+              >
+                <div className="flex items-center justify-between pb-1 border-b border-slate-200 dark:border-slate-800">
+                  <span className="font-display text-sm font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                    <Menu className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                    <span>Study Hub Menu</span>
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => setBottomStudyMenuOpen(false)}
+                    aria-label="Close Study Hub menu"
+                    className="min-h-10 min-w-10 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 cursor-pointer"
+                  >
+                    <X className="w-4 h-4" aria-hidden="true" />
+                  </button>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomStudyMenuOpen(false);
+                    handleOpenStudentWorkspace('normal', 'study_material');
+                  }}
+                  aria-current={
+                    currentView === 'normal' && activeStudentSection === 'study_material'
+                      ? 'page'
+                      : undefined
+                  }
+                  className={`w-full min-h-12 px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer ${
+                    currentView === 'normal' && activeStudentSection === 'study_material'
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 font-bold'
+                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <Layers className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-bold leading-tight">Study Material</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Notes, PDFs, Audio &amp; Video library
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomStudyMenuOpen(false);
+                    handleNavigate('audio');
+                  }}
+                  aria-current={currentView === 'audio' ? 'page' : undefined}
+                  className={`w-full min-h-12 px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer ${
+                    currentView === 'audio'
+                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 font-bold'
+                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <Headphones className="w-5 h-5 text-purple-700 dark:text-purple-400 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-bold leading-tight">Audio Learning</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Hands-free audio lessons &amp; voice mode
+                    </p>
+                  </div>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    setBottomStudyMenuOpen(false);
+                    handleOpenStudentWorkspace('normal', 'planner');
+                  }}
+                  aria-current={
+                    currentView === 'normal' && activeStudentSection === 'planner'
+                      ? 'page'
+                      : undefined
+                  }
+                  className={`w-full min-h-12 px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer ${
+                    currentView === 'normal' && activeStudentSection === 'planner'
+                      ? 'border-emerald-600 bg-emerald-50 dark:bg-emerald-950/50 text-emerald-800 dark:text-emerald-200 font-bold'
+                      : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-100'
+                  }`}
+                >
+                  <FileText className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  <div>
+                    <p className="text-sm font-bold leading-tight">Study Planner</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      Daily study targets &amp; revision schedule
+                    </p>
+                  </div>
+                </button>
+              </div>
+            </div>
+          )}
+
           {mobileCreateSheetOpen && (
             <div
               role="dialog"
               aria-modal="true"
               aria-label="Quick Study Actions"
-              className="md:hidden fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end"
+              onClick={() => setMobileCreateSheetOpen(false)}
+              className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-end"
             >
-              <div className="w-full rounded-t-3xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 p-5 space-y-4">
+              <div
+                onClick={(e) => e.stopPropagation()}
+                className="w-full rounded-t-3xl bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-700 p-5 space-y-4"
+              >
                 <div className="flex items-center justify-between">
                   <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
                     त्वरित टूल्स (Quick Actions)
@@ -914,82 +1059,6 @@ export default function App() {
           )}
         </>
       )}
-
-      {/* EXACT 5 BOTTOM NAVIGATION TABS */}
-      <nav
-        aria-label="Main bottom navigation"
-        className="fixed bottom-0 inset-x-0 z-40 h-14 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-5 items-center px-1 shadow-2xl"
-      >
-        <button
-          type="button"
-          onClick={() => handleNavigate('landing')}
-          aria-current={currentView === 'landing' ? 'page' : undefined}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-            currentView === 'landing'
-              ? 'text-blue-700 dark:text-blue-400 font-bold'
-              : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <Home className="w-5 h-5" aria-hidden="true" />
-          <span>Home</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleOpenStudentWorkspace('normal', 'study_material')}
-          aria-current={currentView === 'normal' && activeStudentSection === 'study_material' ? 'page' : undefined}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-            currentView === 'normal' && activeStudentSection === 'study_material'
-              ? 'text-blue-700 dark:text-blue-400 font-bold'
-              : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <Layers className="w-5 h-5" aria-hidden="true" />
-          <span>Study Material</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleNavigate('audio')}
-          aria-current={currentView === 'audio' ? 'page' : undefined}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-            currentView === 'audio'
-              ? 'text-blue-700 dark:text-blue-400 font-bold'
-              : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <Headphones className="w-5 h-5" aria-hidden="true" />
-          <span>Audio Learning</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleOpenStudentWorkspace('normal', 'planner')}
-          aria-current={currentView === 'normal' && activeStudentSection === 'planner' ? 'page' : undefined}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-            currentView === 'normal' && activeStudentSection === 'planner'
-              ? 'text-blue-700 dark:text-blue-400 font-bold'
-              : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <FileText className="w-5 h-5" aria-hidden="true" />
-          <span>Study Planner</span>
-        </button>
-
-        <button
-          type="button"
-          onClick={() => handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })}
-          aria-current={currentView === 'normal' && activeStudentSection === 'profile' ? 'page' : undefined}
-          className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
-            currentView === 'normal' && activeStudentSection === 'profile'
-              ? 'text-blue-700 dark:text-blue-400 font-bold'
-              : 'text-slate-600 dark:text-slate-300'
-          }`}
-        >
-          <User className="w-5 h-5" aria-hidden="true" />
-          <span>Profile</span>
-        </button>
-      </nav>
 
       {/* FLOATING CARTOON AI ASSISTANT (VIDYABOT) */}
       <FloatingAiAssistant

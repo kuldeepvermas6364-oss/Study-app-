@@ -8,25 +8,48 @@
 import crypto from 'node:crypto';
 
 export const DEFAULT_GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
+export const FREE_FALLBACK_TEXT_MODEL = 'llama-3.1-8b-instant';
 export const DEFAULT_GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
 
 export const SUPPORTED_GROQ_MODELS = [
   {
     id: 'llama-3.3-70b-versatile',
-    label: 'Llama 3.3 70B Versatile (Recommended · Hindi & English)',
+    label: 'Llama 3.3 70B Versatile (Free Tier · Recommended Hindi & English)',
     vision: false,
   },
   {
     id: 'llama-3.1-8b-instant',
-    label: 'Llama 3.1 8B Instant (Fast Free Tier)',
+    label: 'Llama 3.1 8B Instant (Free Tier · High Quota Fast)',
+    vision: false,
+  },
+  {
+    id: 'openai/gpt-oss-20b',
+    label: 'GPT OSS 20B (Free Tier · Fast Reasoning)',
+    vision: false,
+  },
+  {
+    id: 'qwen/qwen3-32b',
+    label: 'Qwen 3 32B (Free Tier · Multilingual)',
     vision: false,
   },
   {
     id: 'meta-llama/llama-4-scout-17b-16e-instruct',
-    label: 'Llama 4 Scout 17B Vision (OCR & Image Doubts)',
+    label: 'Llama 4 Scout 17B Vision (Free Tier · OCR & Image Doubts)',
     vision: true,
   },
 ] as const;
+
+const FREE_TEXT_MODEL_PRIORITY = [
+  'llama-3.3-70b-versatile',
+  'openai/gpt-oss-20b',
+  'llama-3.1-8b-instant',
+  'qwen/qwen3-32b',
+  'openai/gpt-oss-120b',
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'gemma2-9b-it',
+];
+
+const cachedModelsByKeyHash = new Map<string, { fetchedAt: number; models: string[] }>();
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
@@ -185,7 +208,9 @@ function mapGroqHttpError(status: number, body: Record<string, unknown>, model: 
     lower.includes('does not exist')
   ) {
     return new AiProviderRequestError(
-      `Selected Groq model "${model}" is currently unavailable. Please choose another supported free model in Admin AI Settings.`,
+      errMsg
+        ? `Selected Groq model "${model}" is currently unavailable (${errMsg}). Please choose another supported free model in Admin AI Settings.`
+        : `Selected Groq model "${model}" is currently unavailable. Please choose another supported free model in Admin AI Settings.`,
       400,
       'AI_MODEL_UNAVAILABLE'
     );
@@ -206,6 +231,62 @@ function mapGroqHttpError(status: number, body: Record<string, unknown>, model: 
   );
 }
 
+function isSupportedChatModelId(id: string): boolean {
+  const lower = id.toLowerCase();
+  return (
+    !lower.includes('whisper') &&
+    !lower.includes('tts') &&
+    !lower.includes('orpheus') &&
+    !lower.includes('guard') &&
+    !lower.includes('safeguard')
+  );
+}
+
+async function fetchAvailableGroqChatModels(
+  apiKey: string,
+  fetchFn: typeof fetch,
+  useCache: boolean
+): Promise<string[]> {
+  const keyHash = crypto.createHash('sha1').update(apiKey).digest('hex').slice(0, 12);
+  if (useCache) {
+    const cached = cachedModelsByKeyHash.get(keyHash);
+    if (cached && Date.now() - cached.fetchedAt < 5 * 60_000) {
+      return cached.models;
+    }
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 8_000);
+  try {
+    const res = await fetchFn(GROQ_MODELS_URL, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${apiKey}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) return [];
+    const body = (await res.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
+    const rawIds = Array.isArray(body.data)
+      ? body.data
+          .map((m) => (typeof m.id === 'string' ? m.id.trim() : ''))
+          .filter((id) => id.length > 0 && isSupportedChatModelId(id))
+      : [];
+
+    const ranked = [
+      ...FREE_TEXT_MODEL_PRIORITY.filter((id) => rawIds.includes(id)),
+      ...rawIds.filter((id) => !FREE_TEXT_MODEL_PRIORITY.includes(id)),
+    ];
+
+    if (useCache && ranked.length > 0) {
+      cachedModelsByKeyHash.set(keyHash, { fetchedAt: Date.now(), models: ranked });
+    }
+    return ranked;
+  } catch {
+    return [];
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function callGroqChatCompletion(params: {
   messages: GroqChatMessage[];
   model?: string;
@@ -221,13 +302,13 @@ export async function callGroqChatCompletion(params: {
     throw new AiConfigurationMissingError();
   }
 
-  const model = getActiveGroqModel(params.model, Boolean(params.hasVisionAttachment));
+  const primaryModel = getActiveGroqModel(params.model, Boolean(params.hasVisionAttachment));
   const fetchFn = params.fetchImpl ?? fetch;
 
   const dedupKey = params.dedupKeySeed
     ? crypto
         .createHash('sha1')
-        .update(`${model}:${params.dedupKeySeed}`)
+        .update(`${primaryModel}:${params.dedupKeySeed}`)
         .digest('hex')
     : null;
 
@@ -235,15 +316,18 @@ export async function callGroqChatCompletion(params: {
     return inFlightDedupMap.get(dedupKey)!;
   }
 
-  const execute = async (): Promise<GroqCompletionResult> => {
+  const runForModel = async (
+    targetModel: string,
+    allowJsonResponseFormat = Boolean(params.expectJsonObject && !params.hasVisionAttachment)
+  ): Promise<GroqCompletionResult> => {
     const requestPayload: Record<string, unknown> = {
-      model,
+      model: targetModel,
       messages: params.messages,
       temperature: params.temperature ?? 0.25,
       max_tokens: params.maxTokens ?? 2048,
     };
 
-    if (params.expectJsonObject && !params.hasVisionAttachment) {
+    if (allowJsonResponseFormat) {
       requestPayload.response_format = { type: 'json_object' };
     }
 
@@ -264,7 +348,15 @@ export async function callGroqChatCompletion(params: {
 
         const parsedBody = (await response.json().catch(() => ({}))) as Record<string, unknown>;
         if (!response.ok) {
-          const mapped = mapGroqHttpError(response.status, parsedBody, model);
+          const mapped = mapGroqHttpError(response.status, parsedBody, targetModel);
+          if (
+            allowJsonResponseFormat &&
+            mapped.code === 'AI_BAD_REQUEST' &&
+            (mapped.message.toLowerCase().includes('json') ||
+              mapped.message.toLowerCase().includes('response_format'))
+          ) {
+            return runForModel(targetModel, false);
+          }
           if (mapped.statusCode === 401 || mapped.statusCode === 429 || mapped.statusCode === 400) {
             throw mapped;
           }
@@ -288,7 +380,7 @@ export async function callGroqChatCompletion(params: {
 
         return {
           rawText,
-          model: typeof parsedBody.model === 'string' ? parsedBody.model : model,
+          model: typeof parsedBody.model === 'string' ? parsedBody.model : targetModel,
           tokenUsage: {
             promptTokens,
             completionTokens,
@@ -320,6 +412,57 @@ export async function callGroqChatCompletion(params: {
     }
 
     throw lastErr ?? new AiProviderRequestError('Groq AI request failed.', 502);
+  };
+
+  const execute = async (): Promise<GroqCompletionResult> => {
+    const triedModels = new Set<string>([primaryModel]);
+    try {
+      return await runForModel(primaryModel);
+    } catch (primaryErr: unknown) {
+      const canFallback =
+        !params.hasVisionAttachment &&
+        primaryErr instanceof AiProviderRequestError &&
+        (primaryErr.code === 'AI_RATE_LIMIT' || primaryErr.code === 'AI_MODEL_UNAVAILABLE');
+      if (!canFallback) {
+        throw primaryErr;
+      }
+
+      let lastErr: unknown = primaryErr;
+      if (!triedModels.has(FREE_FALLBACK_TEXT_MODEL)) {
+        triedModels.add(FREE_FALLBACK_TEXT_MODEL);
+        try {
+          return await runForModel(FREE_FALLBACK_TEXT_MODEL);
+        } catch (fallbackErr: unknown) {
+          lastErr = fallbackErr;
+          if (
+            !(fallbackErr instanceof AiProviderRequestError) ||
+            (fallbackErr.code !== 'AI_RATE_LIMIT' && fallbackErr.code !== 'AI_MODEL_UNAVAILABLE')
+          ) {
+            throw fallbackErr;
+          }
+        }
+      }
+
+      const liveModels = await fetchAvailableGroqChatModels(apiKey, fetchFn, !params.fetchImpl);
+      const candidates = liveModels.filter((m) => !triedModels.has(m)).slice(0, 3);
+      for (const candidate of candidates) {
+        triedModels.add(candidate);
+        try {
+          return await runForModel(candidate);
+        } catch (candidateErr: unknown) {
+          lastErr = candidateErr;
+          if (
+            candidateErr instanceof AiProviderRequestError &&
+            candidateErr.code !== 'AI_RATE_LIMIT' &&
+            candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
+          ) {
+            throw candidateErr;
+          }
+        }
+      }
+
+      throw lastErr;
+    }
   };
 
   const promise = execute();

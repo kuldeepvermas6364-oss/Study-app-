@@ -100,6 +100,17 @@ filesRouter.get('/:assetId', async (req, res) => {
         return;
       }
 
+      // Public published Cloudinary assets stream straight from Cloudinary CDN
+      // with full byte-range support and zero Vercel 4.5 MB payload overhead.
+      if (
+        asset.accessLevel !== 'authenticated' &&
+        asset.status === 'published' &&
+        deliveryUrl.startsWith('https://res.cloudinary.com/')
+      ) {
+        res.redirect(302, deliveryUrl);
+        return;
+      }
+
       const upstreamHeaders: Record<string, string> = {};
       if (typeof req.headers.range === 'string') {
         upstreamHeaders.Range = req.headers.range;
@@ -110,6 +121,14 @@ filesRouter.get('/:assetId', async (req, res) => {
         res.status(cloudRes.status === 404 ? 404 : 502).json({
           error: `Unable to stream asset from media storage (${cloudRes.status}).`,
         });
+        return;
+      }
+
+      const contentLengthHeader = cloudRes.headers.get('content-length');
+      const declaredBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
+      if (Number.isFinite(declaredBytes) && declaredBytes > 3_800_000) {
+        await cloudRes.body?.cancel().catch(() => {});
+        res.redirect(302, deliveryUrl);
         return;
       }
 
@@ -126,10 +145,9 @@ filesRouter.get('/:assetId', async (req, res) => {
       );
       const acceptRanges = cloudRes.headers.get('accept-ranges');
       const contentRange = cloudRes.headers.get('content-range');
-      const contentLength = cloudRes.headers.get('content-length');
       if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
       if (contentRange) res.setHeader('Content-Range', contentRange);
-      if (contentLength) res.setHeader('Content-Length', contentLength);
+      if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
       if (asset.accessLevel === 'authenticated' || asset.status !== 'published') {
         res.setHeader('Cache-Control', 'private, no-store');
       }
