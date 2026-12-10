@@ -29,6 +29,11 @@ import {
   startStudentTestSession,
   submitStudentTestAttempt,
 } from '../../services/apiClient.ts';
+import {
+  isSpeechRecognitionSupported,
+  startExplicitVoiceRecognition,
+  stopExplicitVoiceRecognition,
+} from '../../services/voiceRecognitionBridge.ts';
 import { computeRemainingSeconds, parseTestDescriptionAndMeta } from '../../shared/domain/testSystem.ts';
 import type {
   ActiveTestSession,
@@ -89,12 +94,14 @@ interface OnlineTestRunnerProps {
   highContrast: boolean;
   mode: LearningMode;
   ttsEnabled: boolean;
+  speechRecognitionEnabled?: boolean;
   audioStatus: 'idle' | 'playing' | 'paused' | 'stopped';
   test: PracticeTest;
   subject?: Subject;
   initialReviewAttempt?: TestAttempt | null;
   onStartAudio: (id: string, title: string, text: string) => void;
   onPauseAudio: () => void;
+  onResumeAudio?: () => void;
   onStopAudio: () => void;
   onOpenProfile: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
@@ -106,12 +113,14 @@ export function OnlineTestRunner({
   highContrast,
   mode,
   ttsEnabled,
+  speechRecognitionEnabled = true,
   audioStatus,
   test,
   subject,
   initialReviewAttempt,
   onStartAudio,
   onPauseAudio,
+  onResumeAudio,
   onStopAudio,
   onOpenProfile,
   onAnnounce,
@@ -543,62 +552,53 @@ export function OnlineTestRunner({
     setVoiceFeedback(`Unrecognized voice answer command: "${rawCmd}". Try "Option A", "Next", "Previous", "Repeat", or "Clear".`);
   };
 
+  useEffect(() => {
+    return () => {
+      stopExplicitVoiceRecognition();
+    };
+  }, []);
+
   // Explicit opt-in SpeechRecognition for voice answer selection (NEVER auto-started)
   const handleExplicitVoiceAnswerCapture = (activeQ: TestQuestion) => {
     if (voiceListening) {
+      stopExplicitVoiceRecognition();
       setVoiceListening(false);
+      setVoiceFeedback('Microphone stopped.');
       return;
     }
-    onStopAudio(); // Coordinate playback: pause/stop TTS before mic
-
-    type SpeechRecCtor = new () => {
-      lang: string;
-      interimResults: boolean;
-      maxAlternatives: number;
-      onresult: ((ev: { results: ArrayLike<ArrayLike<{ transcript: string }>> }) => void) | null;
-      onerror: (() => void) | null;
-      onend: (() => void) | null;
-      start: () => void;
-    };
-    const w = window as unknown as {
-      SpeechRecognition?: SpeechRecCtor;
-      webkitSpeechRecognition?: SpeechRecCtor;
-    };
-    const Ctor = w.SpeechRecognition || w.webkitSpeechRecognition;
-
-    if (!Ctor) {
+    if (!speechRecognitionEnabled) {
+      setVoiceFeedback('Speech Recognition microphone input is disabled in Settings.');
+      onAnnounce('Speech Recognition microphone input is disabled in Settings.', 'navigation');
+      return;
+    }
+    if (!isSpeechRecognitionSupported()) {
       setVoiceFeedback(
         'Browser speech recognition is unavailable here. Use the accessible Voice Command text field or quick Option buttons.'
       );
       return;
     }
-
-    try {
-      const rec = new Ctor();
-      rec.lang = selectedLanguage.toLowerCase().includes('hindi') ? 'hi-IN' : 'en-IN';
-      rec.interimResults = false;
-      rec.maxAlternatives = 1;
-      setVoiceListening(true);
-      setVoiceFeedback('Listening for voice answer (say "Option A", "Next", or "Repeat")...');
-      rec.onresult = (ev) => {
-        const transcript = ev.results?.[0]?.[0]?.transcript ?? '';
+    onStopAudio(); // Coordinate playback: stop TTS before mic
+    setVoiceListening(true);
+    setVoiceFeedback('Listening for voice answer (say "Option A", "Next", or "Repeat")...');
+    void startExplicitVoiceRecognition({
+      language: selectedLanguage.toLowerCase().includes('hindi') ? 'hi-IN' : 'en-IN',
+      onStatusChange: (statusMsg) => {
+        setVoiceFeedback(statusMsg);
+      },
+      onResult: (transcript) => {
         setVoiceListening(false);
         if (transcript) {
           applySpokenOrTypedAnswer(transcript, activeQ);
         }
-      };
-      rec.onerror = () => {
+      },
+      onError: (msg) => {
         setVoiceListening(false);
-        setVoiceFeedback('Microphone input error or permission denied. Use keyboard or option buttons.');
-      };
-      rec.onend = () => {
+        setVoiceFeedback(msg);
+      },
+      onEnd: () => {
         setVoiceListening(false);
-      };
-      rec.start();
-    } catch {
-      setVoiceListening(false);
-      setVoiceFeedback('Unable to start microphone capture.');
-    }
+      },
+    });
   };
 
   // Stats for summary & confirm modal
@@ -903,20 +903,49 @@ export function OnlineTestRunner({
                       </span>
                     </span>
                     {ttsEnabled && r.explanation && (
-                      <button
-                        type="button"
-                        onClick={() =>
-                          onStartAudio(
-                            `exp-${r.questionId}`,
-                            `Explanation Q${idx + 1}`,
-                            `Question ${idx + 1}. ${r.questionText}. Solution explanation: ${r.explanation}`
-                          )
-                        }
-                        className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                      >
-                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Listen Explanation</span>
-                      </button>
+                      <div className="inline-flex items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            onStartAudio(
+                              `exp-${r.questionId}`,
+                              `Explanation Q${idx + 1}`,
+                              `Question ${idx + 1}. ${r.questionText}. Solution explanation: ${r.explanation}`
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                        >
+                          <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>Listen Explanation</span>
+                        </button>
+                        {audioStatus === 'playing' && (
+                          <button
+                            type="button"
+                            onClick={onPauseAudio}
+                            className="text-xs text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                          >
+                            Pause
+                          </button>
+                        )}
+                        {audioStatus === 'paused' && onResumeAudio && (
+                          <button
+                            type="button"
+                            onClick={onResumeAudio}
+                            className="text-xs text-teal-700 dark:text-teal-300 hover:underline cursor-pointer"
+                          >
+                            Resume
+                          </button>
+                        )}
+                        {(audioStatus === 'playing' || audioStatus === 'paused') && (
+                          <button
+                            type="button"
+                            onClick={onStopAudio}
+                            className="text-xs text-slate-600 dark:text-slate-300 hover:underline cursor-pointer"
+                          >
+                            Stop
+                          </button>
+                        )}
+                      </div>
                     )}
                   </div>
                 </div>
@@ -1153,11 +1182,19 @@ export function OnlineTestRunner({
                         {audioStatus === 'playing' && (
                           <Button variant="secondary" onClick={onPauseAudio} aria-label="Pause reading">
                             <Pause className="w-4 h-4" aria-hidden="true" />
+                            <span>Pause</span>
+                          </Button>
+                        )}
+                        {audioStatus === 'paused' && onResumeAudio && (
+                          <Button variant="audio" onClick={onResumeAudio} aria-label="Resume reading">
+                            <Play className="w-4 h-4" aria-hidden="true" />
+                            <span>Resume</span>
                           </Button>
                         )}
                         {(audioStatus === 'playing' || audioStatus === 'paused') && (
                           <Button variant="secondary" onClick={onStopAudio} aria-label="Stop reading">
                             <Square className="w-4 h-4" aria-hidden="true" />
+                            <span>Stop</span>
                           </Button>
                         )}
                       </>

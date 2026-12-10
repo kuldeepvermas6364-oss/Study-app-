@@ -1,5 +1,5 @@
 import { AlertTriangle, Eye, Loader2, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { fetchProtectedAssetObjectUrl } from '../../services/apiClient.ts';
 import type { PublishStatus, VerificationStatus } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
@@ -126,6 +126,22 @@ export function AssetPreviewModal({
 }) {
   const [objectUrl, setObjectUrl] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [playbackRate, setPlaybackRate] = useState<number>(1);
+  const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement | null>(null);
+
+  useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => window.removeEventListener('keydown', handleKeyDown);
+  }, [onClose]);
+
+  useEffect(() => {
+    if (mediaRef.current) {
+      mediaRef.current.playbackRate = playbackRate;
+    }
+  }, [playbackRate, objectUrl]);
 
   useEffect(() => {
     let active = true;
@@ -167,14 +183,35 @@ export function AssetPreviewModal({
               {title}
             </h3>
           </div>
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label="Close file preview"
-            className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-          >
-            <X className="w-5 h-5" aria-hidden="true" />
-          </button>
+          <div className="flex items-center gap-2 shrink-0">
+            {(kind === 'audio' || kind === 'video') && (
+              <div className="flex items-center gap-1" role="group" aria-label="Media playback speed">
+                {[0.75, 1, 1.25, 1.5].map((rate) => (
+                  <button
+                    key={rate}
+                    type="button"
+                    onClick={() => setPlaybackRate(rate)}
+                    aria-pressed={playbackRate === rate}
+                    className={`min-h-8 px-2 py-1 rounded text-[11px] font-mono cursor-pointer ${
+                      playbackRate === rate
+                        ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 font-semibold'
+                        : 'border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    {rate}x
+                  </button>
+                ))}
+              </div>
+            )}
+            <button
+              type="button"
+              onClick={onClose}
+              aria-label="Close file preview"
+              className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+            >
+              <X className="w-5 h-5" aria-hidden="true" />
+            </button>
+          </div>
         </div>
 
         <div className="flex-1 overflow-auto p-4 bg-slate-50 dark:bg-slate-950 flex items-center justify-center min-h-[300px]">
@@ -193,16 +230,16 @@ export function AssetPreviewModal({
             />
           ) : kind === 'audio' ? (
             <div className="w-full max-w-md space-y-3 text-center">
-              <audio src={objectUrl} controls className="w-full" />
+              <audio ref={(el) => { mediaRef.current = el; }} src={objectUrl} controls className="w-full" />
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Play back uploaded lesson audio before publishing to Audio Learning Mode.
+                Play back uploaded lesson audio ({playbackRate}x speed) before publishing to Audio Learning Mode.
               </p>
             </div>
           ) : kind === 'video' ? (
             <div className="w-full max-w-3xl space-y-2 text-center">
-              <video src={objectUrl} controls className="w-full max-h-[68vh] rounded-lg bg-black" />
+              <video ref={(el) => { mediaRef.current = el; }} src={objectUrl} controls className="w-full max-h-[68vh] rounded-lg bg-black" />
               <p className="text-xs text-slate-500 dark:text-slate-400">
-                Play back uploaded educational video before publishing to Study Material Hub.
+                Play back uploaded educational video ({playbackRate}x speed) before publishing to Study Material Hub.
               </p>
             </div>
           ) : (

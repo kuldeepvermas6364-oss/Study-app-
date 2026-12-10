@@ -16,9 +16,15 @@ import { useAuth } from './context/AuthContext.tsx';
 import {
   cacheOfflineStudyText,
   coordinatedSpeechBridge,
+  getAudioResumePosition,
+  saveAudioResumePosition,
+  subscribeVoicesChanged,
 } from './services/audioPlaybackController.ts';
+import { stopExplicitVoiceRecognition } from './services/voiceRecognitionBridge.ts';
 import {
+  clampAudioVolume,
   createDefaultAccessibilityPreferences,
+  setAudioVolume,
   setTextScale,
   setThemeMode,
 } from './shared/domain/accessibility.ts';
@@ -28,6 +34,7 @@ import {
   pauseAudio,
   repeatCurrentAudio,
   resumeAudio,
+  seekAudioTrack,
   shouldAllowLiveAnnouncement,
   startAudioTrack,
   stepNextAudio,
@@ -134,6 +141,26 @@ function loadStoredUiPrefs(): AccessibilityPreferences {
         typeof parsed.suppressNonCriticalAnnouncementsDuringAudio === 'boolean'
           ? parsed.suppressNonCriticalAnnouncementsDuringAudio
           : true,
+      aiVoiceRepliesEnabled:
+        typeof parsed.aiVoiceRepliesEnabled === 'boolean'
+          ? parsed.aiVoiceRepliesEnabled
+          : defaults.aiVoiceRepliesEnabled,
+      autoSpeakAiReplies:
+        typeof parsed.autoSpeakAiReplies === 'boolean'
+          ? parsed.autoSpeakAiReplies
+          : defaults.autoSpeakAiReplies,
+      speechRecognitionEnabled:
+        typeof parsed.speechRecognitionEnabled === 'boolean'
+          ? parsed.speechRecognitionEnabled
+          : defaults.speechRecognitionEnabled,
+      audioVolume:
+        typeof parsed.audioVolume === 'number'
+          ? clampAudioVolume(parsed.audioVolume)
+          : defaults.audioVolume,
+      fontPreference:
+        parsed.fontPreference === 'high_readability_relaxed'
+          ? 'high_readability_relaxed'
+          : 'inter_noto_balanced',
       osScreenReaderCompatibilityActive: true,
     };
   } catch {
@@ -190,13 +217,16 @@ export default function App() {
       interruptionPolicy: initialPrefs.audioInterruptionPolicy,
       suppressNonCriticalAnnouncements:
         initialPrefs.quietLearningMode || initialPrefs.suppressNonCriticalAnnouncementsDuringAudio,
+      volume: initialPrefs.audioVolume,
     });
   });
 
   useEffect(() => {
+    coordinatedSpeechBridge.setVolume(prefs.audioVolume);
     setAudioState((prev) => ({
       ...prev,
       playbackRate: prefs.readingSpeed,
+      volume: prefs.audioVolume,
       autoNextLesson: prefs.autoNextLesson,
       interruptionPolicy: prefs.audioInterruptionPolicy,
       suppressNonCriticalAnnouncements:
@@ -209,12 +239,31 @@ export default function App() {
     }));
   }, [
     prefs.readingSpeed,
+    prefs.audioVolume,
     prefs.autoNextLesson,
     prefs.audioInterruptionPolicy,
     prefs.quietLearningMode,
     prefs.suppressNonCriticalAnnouncementsDuringAudio,
     prefs.voiceNavigationEnabled,
   ]);
+
+  // Warm up browser TTS voices (Chrome & Android WebView populate getVoices() asynchronously)
+  useEffect(() => {
+    coordinatedSpeechBridge.getAllVoices();
+    const unsub = subscribeVoicesChanged(() => {
+      coordinatedSpeechBridge.getAllVoices();
+    });
+    const cleanupOnLeave = () => {
+      stopExplicitVoiceRecognition();
+      coordinatedSpeechBridge.stopAll();
+    };
+    window.addEventListener('pagehide', cleanupOnLeave);
+    return () => {
+      unsub();
+      window.removeEventListener('pagehide', cleanupOnLeave);
+      cleanupOnLeave();
+    };
+  }, []);
 
   useEffect(() => {
     const root = document.documentElement;
@@ -225,6 +274,7 @@ export default function App() {
     }
     root.setAttribute('data-text-scale', prefs.textScale);
     root.setAttribute('data-reduced-motion', prefs.reducedMotion);
+    root.setAttribute('data-font-preference', prefs.fontPreference);
 
     try {
       window.localStorage.setItem(UI_PREFS_STORAGE_KEY, JSON.stringify(prefs));
@@ -282,7 +332,8 @@ export default function App() {
       spokenText: string,
       audioUrl?: string,
       segments?: SpeechSegment[],
-      startSegmentIndex = 0
+      startSegmentIndex = 0,
+      trackIdForResume?: string
     ) => {
       const voiceName =
         prefs.preferredVoiceLabel !== 'System Default (Academic)'
@@ -290,11 +341,25 @@ export default function App() {
           : undefined;
 
       const onSegmentChange = (segment: SpeechSegment, index: number, total: number) => {
+        if (trackIdForResume) {
+          saveAudioResumePosition(trackIdForResume, 0, index);
+        }
         setAudioState((curr) => ({
           ...curr,
           currentSegmentIndex: index,
           totalSegments: total,
           currentSegmentLabel: segment.label || `Segment ${index + 1}`,
+        }));
+      };
+
+      const onTimeUpdate = (posSec: number, durSec: number) => {
+        if (trackIdForResume && posSec > 0) {
+          saveAudioResumePosition(trackIdForResume, posSec);
+        }
+        setAudioState((curr) => ({
+          ...curr,
+          positionSeconds: posSec,
+          durationSeconds: durSec > 0 ? durSec : curr.durationSeconds,
         }));
       };
 
@@ -320,7 +385,7 @@ export default function App() {
             const nextTrack = next.queue[next.activeIndex];
             if (nextTrack && (prefs.ttsEnabled || nextTrack.audioUrl)) {
               queueMicrotask(() => {
-                speakTrackContent(nextTrack.textContent, nextTrack.audioUrl);
+                speakTrackContent(nextTrack.textContent, nextTrack.audioUrl, undefined, 0, nextTrack.id);
               });
             }
           }
@@ -334,6 +399,7 @@ export default function App() {
           startIndex: startSegmentIndex,
           requestedLang: prefs.speechLanguage,
           rate: prefs.readingSpeed,
+          volume: prefs.audioVolume,
           voiceName,
           readingPreference: prefs.readingPreference,
           onSegmentChange,
@@ -345,14 +411,18 @@ export default function App() {
       }
 
       if (spokenText || audioUrl) {
+        const savedResume = trackIdForResume ? getAudioResumePosition(trackIdForResume) : null;
         coordinatedSpeechBridge.speak({
           text: spokenText,
           lang: prefs.speechLanguage,
           rate: prefs.readingSpeed,
+          volume: prefs.audioVolume,
           audioUrl,
+          startPositionSeconds: audioUrl && savedResume ? savedResume.positionSeconds : 0,
           voiceName,
           readingPreference: prefs.readingPreference,
           onSegmentChange,
+          onTimeUpdate,
           onVoiceResolved,
           onEnd,
           onError,
@@ -363,6 +433,7 @@ export default function App() {
       prefs.preferredVoiceLabel,
       prefs.speechLanguage,
       prefs.readingSpeed,
+      prefs.audioVolume,
       prefs.readingPreference,
       prefs.ttsEnabled,
     ]
@@ -444,7 +515,7 @@ export default function App() {
         const spokenText = customText ?? track?.textContent ?? '';
         const audioUrl = customAudioUrl ?? track?.audioUrl;
 
-        speakTrackContent(spokenText, audioUrl, segments, startSegmentIndex);
+        speakTrackContent(spokenText, audioUrl, segments, startSegmentIndex, trackId);
 
         return {
           ...next,
@@ -469,7 +540,12 @@ export default function App() {
 
   const handlePauseAudio = useCallback(() => {
     coordinatedSpeechBridge.pause();
-    setAudioState((prev) => pauseAudio(prev));
+    setAudioState((prev) => {
+      if (prev.activeTrackId && prev.positionSeconds > 0) {
+        saveAudioResumePosition(prev.activeTrackId, prev.positionSeconds, prev.currentSegmentIndex);
+      }
+      return pauseAudio(prev);
+    });
     if (prefs.audioFeedbackEnabled) {
       announce('Audio playback paused.', 'playback');
     }
@@ -482,6 +558,19 @@ export default function App() {
       announce('Resumed audio playback.', 'playback');
     }
   }, [announce, prefs.audioFeedbackEnabled]);
+
+  const handleSeekAudio = useCallback((seconds: number) => {
+    const sought = coordinatedSpeechBridge.seekTo(seconds);
+    if (sought) {
+      setAudioState((prev) => seekAudioTrack(prev, seconds));
+    }
+  }, []);
+
+  const handleVolumeChange = useCallback((nextVolume: number) => {
+    const clamped = clampAudioVolume(nextVolume);
+    coordinatedSpeechBridge.setVolume(clamped);
+    setPrefs((prev) => setAudioVolume(prev, clamped));
+  }, []);
 
   const handleStopAudio = useCallback(() => {
     coordinatedSpeechBridge.stopAll();
@@ -574,6 +663,9 @@ export default function App() {
   const handleNavigate = useCallback((view: AppViewRoute) => {
     setMobileCreateSheetOpen(false);
     setBottomStudyMenuOpen(false);
+    stopExplicitVoiceRecognition();
+    coordinatedSpeechBridge.stopAll();
+    setAudioState((prev) => stopAudio(prev));
     setCurrentView(view);
     const nextPath = view === 'landing' ? '/' : `/${view}`;
     if (window.location.pathname !== nextPath) {
@@ -677,12 +769,16 @@ export default function App() {
             onSelectSection={(sec) => {
               setInitialProfileTab(undefined);
               setInitialPracticeTab(undefined);
+              stopExplicitVoiceRecognition();
               setActiveStudentSection(sec);
             }}
             onUpdatePrefs={setPrefs}
             onStartAudio={handleStartTrack}
             onPauseAudio={handlePauseAudio}
+            onResumeAudio={handleResumeAudio}
             onStopAudio={handleStopAudio}
+            onSeekAudio={handleSeekAudio}
+            onVolumeChange={handleVolumeChange}
             onRepeatParagraph={handleRepeatParagraph}
             onPreviousParagraph={handlePreviousParagraph}
             onNextParagraph={handleNextParagraph}
@@ -702,13 +798,18 @@ export default function App() {
             onSelectClass={setSelectedClass}
             onSelectBoard={setSelectedBoardId}
             onSelectStream={setSelectedStreamId}
-            onSelectSection={setActiveStudentSection}
+            onSelectSection={(sec) => {
+              stopExplicitVoiceRecognition();
+              setActiveStudentSection(sec);
+            }}
             onUpdatePrefs={setPrefs}
             onReplaceQueue={handleReplaceQueue}
             onStartAudio={handleStartTrack}
             onPauseAudio={handlePauseAudio}
             onResumeAudio={handleResumeAudio}
             onStopAudio={handleStopAudio}
+            onSeekAudio={handleSeekAudio}
+            onVolumeChange={handleVolumeChange}
             onRepeatAudio={handleRepeatAudio}
             onNextAudio={handleNextAudio}
             onPreviousAudio={handlePreviousAudio}
@@ -782,7 +883,7 @@ export default function App() {
               type="button"
               onClick={() => handleNavigate('landing')}
               aria-current={currentView === 'landing' ? 'page' : undefined}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 currentView === 'landing'
                   ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
@@ -796,7 +897,7 @@ export default function App() {
               type="button"
               onClick={() => handleOpenStudentWorkspace('normal', 'subjects')}
               aria-current={currentView === 'normal' && activeStudentSection === 'subjects' ? 'page' : undefined}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'subjects'
                   ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
@@ -818,7 +919,7 @@ export default function App() {
               >
                 <Plus className="w-6 h-6" aria-hidden="true" />
               </button>
-              <span className="text-[10px] font-semibold text-slate-700 dark:text-slate-300 leading-none mt-0.5">
+              <span className="text-[11px] leading-none font-semibold text-slate-700 dark:text-slate-300 mt-0.5">
                 बनाएँ
               </span>
             </div>
@@ -827,7 +928,7 @@ export default function App() {
               type="button"
               onClick={() => handleOpenStudentWorkspace('normal', 'pyq')}
               aria-current={currentView === 'normal' && activeStudentSection === 'pyq' ? 'page' : undefined}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'pyq'
                   ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
@@ -846,7 +947,7 @@ export default function App() {
               aria-expanded={bottomStudyMenuOpen}
               aria-controls="bottom-study-hamburger-drawer"
               aria-label="Study Material, Audio Learning, and Study Planner menu"
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 bottomStudyMenuOpen ||
                 currentView === 'audio' ||
                 (currentView === 'normal' &&
@@ -869,7 +970,7 @@ export default function App() {
                 handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })
               }
               aria-current={currentView === 'normal' && activeStudentSection === 'profile' ? 'page' : undefined}
-              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold cursor-pointer ${
+              className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 currentView === 'normal' && activeStudentSection === 'profile'
                   ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
@@ -1063,12 +1164,19 @@ export default function App() {
       {/* FLOATING CARTOON AI ASSISTANT (VIDYABOT) */}
       <FloatingAiAssistant
         highContrast={prefs.highContrastBorders}
+        prefs={prefs}
+        audioState={audioState}
         boardId={selectedBoardId}
         classLevel={selectedClass}
         streamId={selectedStreamId}
         language={prefs.speechLanguage === 'hi-IN' ? 'hi' : 'en'}
         onAnnounce={announce}
-        onStartAudio={(id, title, text) => handleStartTrack(id, title, text)}
+        onStartAudio={(id, title, text, _audioUrl, sourceType) =>
+          handleStartTrack(id, title, text, undefined, sourceType ?? 'explanation')
+        }
+        onPauseAudio={handlePauseAudio}
+        onResumeAudio={handleResumeAudio}
+        onStopAudio={handleStopAudio}
       />
     </div>
   );

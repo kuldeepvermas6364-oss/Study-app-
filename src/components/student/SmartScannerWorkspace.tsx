@@ -608,6 +608,13 @@ export function SmartScannerWorkspace({
         `AI visual explanation ready for ${res.solution.inferredSubject}.`,
         'navigation'
       );
+      if (prefs.ttsEnabled && prefs.aiVoiceRepliesEnabled && prefs.autoSpeakAiReplies) {
+        const spokenSolution = res.solution.accessibleSpokenSummary || res.solution.answerMarkdown;
+        const solTrackId = activePage
+          ? `scan-solution-${activePage.id}`
+          : `scan-solution-${Date.now()}`;
+        handleSpeakText(solTrackId, `Solution: ${res.solution.inferredSubject}`, spokenSolution);
+      }
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'Unable to generate visual explanation.';
       setOcrError(msg);
@@ -801,7 +808,15 @@ export function SmartScannerWorkspace({
 
   const handleSpeakText = (trackId: string, title: string, script: string) => {
     if (!script.trim()) return;
-    const segs = prepareSpeechSegments(script);
+    if (!prefs.ttsEnabled) {
+      onAnnounce('Text-to-Speech is turned OFF in Settings.', 'playback');
+      return;
+    }
+    const segs = prepareSpeechSegments(script, {
+      title,
+      preferredLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+      mode: prefs.readingPreference,
+    });
     onStartAudio(trackId, title, script, undefined, 'ocr', segs);
   };
 
@@ -1532,20 +1547,46 @@ export function SmartScannerWorkspace({
                         )}
                         <span>{copiedCombined ? 'Copied' : 'Copy Combined Text'}</span>
                       </Button>
-                      <Button
-                        variant="secondary"
-                        disabled={!combinedText.combinedCorrectedText}
-                        onClick={() =>
-                          handleSpeakText(
-                            'scan-combined-all',
-                            scanTitle || 'Combined Scanned Document',
-                            combinedText.combinedCorrectedText
-                          )
-                        }
-                      >
-                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Read All Pages Aloud</span>
-                      </Button>
+                      {prefs.ttsEnabled && (
+                        audioState.activeTrackId === 'scan-combined-all' && isSpeakingScanner ? (
+                          <>
+                            <Button variant="secondary" onClick={onPauseAudio}>
+                              <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Pause</span>
+                            </Button>
+                            <Button variant="secondary" onClick={onStopAudio}>
+                              <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Stop</span>
+                            </Button>
+                          </>
+                        ) : audioState.activeTrackId === 'scan-combined-all' && isPausedScanner && onResumeAudio ? (
+                          <>
+                            <Button variant="audio" onClick={onResumeAudio}>
+                              <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Resume</span>
+                            </Button>
+                            <Button variant="secondary" onClick={onStopAudio}>
+                              <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                              <span>Stop</span>
+                            </Button>
+                          </>
+                        ) : (
+                          <Button
+                            variant="secondary"
+                            disabled={!combinedText.combinedCorrectedText}
+                            onClick={() =>
+                              handleSpeakText(
+                                'scan-combined-all',
+                                scanTitle || 'Combined Scanned Document',
+                                combinedText.combinedCorrectedText
+                              )
+                            }
+                          >
+                            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Read All Pages Aloud</span>
+                          </Button>
+                        )
+                      )}
                     </div>
                   </div>
 
@@ -1643,19 +1684,68 @@ export function SmartScannerWorkspace({
                             {visualSolution.inferredSubject} · {visualSolution.inferredChapter}
                           </p>
                         </div>
-                        <Button
-                          variant="secondary"
-                          onClick={() =>
-                            handleSpeakText(
-                              `scan-solution-${activePage.id}`,
-                              `Solution: ${visualSolution.inferredSubject}`,
-                              visualSolution.accessibleSpokenSummary || visualSolution.answerMarkdown
-                            )
-                          }
-                        >
-                          <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>Listen to Solution</span>
-                        </Button>
+                        {prefs.ttsEnabled && (
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            {audioState.activeTrackId === `scan-solution-${activePage.id}` && isSpeakingScanner ? (
+                              <>
+                                <Button variant="secondary" onClick={onPauseAudio}>
+                                  <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Pause</span>
+                                </Button>
+                                <Button
+                                  variant="secondary"
+                                  onClick={() =>
+                                    handleSpeakText(
+                                      `scan-solution-${activePage.id}`,
+                                      `Solution: ${visualSolution.inferredSubject}`,
+                                      visualSolution.accessibleSpokenSummary || visualSolution.answerMarkdown
+                                    )
+                                  }
+                                >
+                                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Replay</span>
+                                </Button>
+                                <Button variant="secondary" onClick={onStopAudio}>
+                                  <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Stop</span>
+                                </Button>
+                                <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
+                                  Playing
+                                </span>
+                              </>
+                            ) : audioState.activeTrackId === `scan-solution-${activePage.id}` &&
+                              isPausedScanner &&
+                              onResumeAudio ? (
+                              <>
+                                <Button variant="audio" onClick={onResumeAudio}>
+                                  <Play className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Resume</span>
+                                </Button>
+                                <Button variant="secondary" onClick={onStopAudio}>
+                                  <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                                  <span>Stop</span>
+                                </Button>
+                                <span className="text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                                  Paused
+                                </span>
+                              </>
+                            ) : (
+                              <Button
+                                variant="secondary"
+                                onClick={() =>
+                                  handleSpeakText(
+                                    `scan-solution-${activePage.id}`,
+                                    `Solution: ${visualSolution.inferredSubject}`,
+                                    visualSolution.accessibleSpokenSummary || visualSolution.answerMarkdown
+                                  )
+                                }
+                              >
+                                <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                <span>Listen to Solution</span>
+                              </Button>
+                            )}
+                          </div>
+                        )}
                       </div>
 
                       {visualSolution.ambiguousSymbols.length > 0 && (

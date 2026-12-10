@@ -7,6 +7,7 @@
 import type {
   AccessibilityPreferences,
   AudioInterruptionPolicy,
+  FontPreference,
   PlaybackSpeed,
   ReadingPreference,
   ReducedMotionPreference,
@@ -36,6 +37,11 @@ export function createDefaultAccessibilityPreferences(): AccessibilityPreference
     quietLearningMode: true,
     audioFeedbackEnabled: true,
     readingPreference: 'structured_sections',
+    aiVoiceRepliesEnabled: true,
+    autoSpeakAiReplies: true,
+    speechRecognitionEnabled: true,
+    audioVolume: 90,
+    fontPreference: 'inter_noto_balanced',
   };
 }
 
@@ -147,6 +153,66 @@ export function setReadingPreference(
   return {
     ...prefs,
     readingPreference,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setAiVoiceRepliesEnabled(
+  prefs: AccessibilityPreferences,
+  aiVoiceRepliesEnabled: boolean
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    aiVoiceRepliesEnabled,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setAutoSpeakAiReplies(
+  prefs: AccessibilityPreferences,
+  autoSpeakAiReplies: boolean
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    autoSpeakAiReplies,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setSpeechRecognitionEnabled(
+  prefs: AccessibilityPreferences,
+  speechRecognitionEnabled: boolean
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    speechRecognitionEnabled,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function clampAudioVolume(volume: number): number {
+  if (!Number.isFinite(volume)) return 90;
+  return Math.max(0, Math.min(100, Math.round(volume)));
+}
+
+export function setAudioVolume(
+  prefs: AccessibilityPreferences,
+  volume: number
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    audioVolume: clampAudioVolume(volume),
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setFontPreference(
+  prefs: AccessibilityPreferences,
+  fontPreference: FontPreference
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    fontPreference,
     osScreenReaderCompatibilityActive: true,
   };
 }

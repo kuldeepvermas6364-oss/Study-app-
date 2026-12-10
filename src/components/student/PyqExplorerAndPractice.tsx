@@ -10,7 +10,9 @@ import {
   History,
   Layers,
   Pause,
+  Play,
   Repeat,
+  RotateCcw,
   Search,
   Square,
   Volume2,
@@ -657,7 +659,7 @@ export function PyqExplorerAndPractice({
 
           {ttsEnabled && (
             <>
-              {isAudioActive ? (
+              {activeAudioId === trackId && audioStatus === 'playing' ? (
                 <>
                   {onPauseAudio && (
                     <Button variant="audio" onClick={onPauseAudio}>
@@ -665,12 +667,45 @@ export function PyqExplorerAndPractice({
                       <span>Pause Audio</span>
                     </Button>
                   )}
+                  <Button
+                    variant="secondary"
+                    onClick={() =>
+                      onStartAudio(trackId, `PYQ ${q.examYear} (${q.marks}m)`, buildPyqSpokenScript(q))
+                    }
+                  >
+                    <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                    <span>Replay</span>
+                  </Button>
                   {onStopAudio && (
                     <Button variant="secondary" onClick={onStopAudio}>
                       <Square className="w-4 h-4" aria-hidden="true" />
                       <span>Stop</span>
                     </Button>
                   )}
+                  <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
+                    Playing
+                  </span>
+                </>
+              ) : activeAudioId === trackId && audioStatus === 'paused' ? (
+                <>
+                  <Button
+                    variant="audio"
+                    onClick={() =>
+                      onStartAudio(trackId, `PYQ ${q.examYear} (${q.marks}m)`, buildPyqSpokenScript(q))
+                    }
+                  >
+                    <Play className="w-4 h-4" aria-hidden="true" />
+                    <span>Resume / Replay</span>
+                  </Button>
+                  {onStopAudio && (
+                    <Button variant="secondary" onClick={onStopAudio}>
+                      <Square className="w-4 h-4" aria-hidden="true" />
+                      <span>Stop</span>
+                    </Button>
+                  )}
+                  <span className="text-[11px] font-mono text-amber-700 dark:text-amber-300">
+                    Paused
+                  </span>
                 </>
               ) : (
                 <Button

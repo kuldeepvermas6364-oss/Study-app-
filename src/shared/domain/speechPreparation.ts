@@ -223,10 +223,13 @@ function splitIntoChunks(text: string, maxChars: number): string[] {
       // Break long sentence cleanly by comma or word boundary
       let rest = sentence.trim();
       while (rest.length > maxChars) {
-        let cut = rest.lastIndexOf(' ', maxChars);
+        let cut = rest.lastIndexOf(',', maxChars);
+        if (cut < Math.floor(maxChars * 0.45)) {
+          cut = rest.lastIndexOf(' ', maxChars);
+        }
         if (cut < Math.floor(maxChars * 0.4)) cut = maxChars;
-        chunks.push(rest.slice(0, cut).trim());
-        rest = rest.slice(cut).trim();
+        chunks.push(rest.slice(0, cut + (rest[cut] === ',' ? 1 : 0)).trim());
+        rest = rest.slice(cut + (rest[cut] === ',' ? 1 : 0)).trim();
       }
       if (rest) current = rest;
       continue;
@@ -258,7 +261,7 @@ export function prepareSpeechSegments(
     pageNumber?: number;
   }
 ): SpeechSegment[] {
-  const maxChars = Math.max(120, Math.min(800, options?.maxCharsPerSegment ?? 420));
+  const maxChars = Math.max(120, Math.min(800, options?.maxCharsPerSegment ?? 240));
   const preferredLang = options?.preferredLang ?? 'en-IN';
   const mode = options?.mode ?? 'structured_sections';
   const normalized = rawText.normalize('NFC').replace(/\r\n/g, '\n').trim();

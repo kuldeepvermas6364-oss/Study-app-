@@ -11,7 +11,7 @@ import {
   Square,
   Volume2,
 } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   prepareSpeechSegments,
   type SpeechSegment,
@@ -32,6 +32,7 @@ interface NotesReaderProps {
   chapters?: Chapter[];
   subjects?: Subject[];
   bookmarkedNoteIds?: string[];
+  initialNoteId?: string;
   onToggleNoteBookmark?: (note: StudyNote) => void;
   onPreviewPdf?: (note: StudyNote) => void;
   onAskAi?: (note: StudyNote) => void;
@@ -43,6 +44,7 @@ interface NotesReaderProps {
     startSegmentIndex?: number
   ) => void;
   onPauseAudio: () => void;
+  onResumeAudio?: () => void;
   onStopAudio: () => void;
   onRepeatParagraph?: () => void;
   onPreviousParagraph?: () => void;
@@ -105,22 +107,30 @@ export function NotesReader({
   chapters = [],
   subjects = [],
   bookmarkedNoteIds = [],
+  initialNoteId,
   onToggleNoteBookmark,
   onPreviewPdf,
   onAskAi,
   onStartAudio,
   onPauseAudio,
+  onResumeAudio,
   onStopAudio,
   onRepeatParagraph,
   onPreviousParagraph,
   onNextParagraph,
   onAnnounce,
 }: NotesReaderProps) {
-  const [selectedNoteId, setSelectedNoteId] = useState<string>('');
+  const [selectedNoteId, setSelectedNoteId] = useState<string>(initialNoteId ?? '');
   const [pageIndex, setPageIndex] = useState(0);
   const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [resumePageNumber, setResumePageNumber] = useState<number>(1);
   const [showFormatPreview, setShowFormatPreview] = useState(publishedNotes.length === 0);
+
+  useEffect(() => {
+    if (initialNoteId) {
+      setSelectedNoteId(initialNoteId);
+    }
+  }, [initialNoteId]);
 
   const activePublishedNote =
     publishedNotes.find((n) => n.id === selectedNoteId) ?? publishedNotes[0] ?? null;
@@ -140,6 +150,7 @@ export function NotesReader({
     ? `note-${activePublishedNote.id}`
     : `reading-guide-page-${currentPage.pageNumber}`;
   const isThisPlaying = activeAudioId === trackId && audioStatus === 'playing';
+  const isThisPaused = activeAudioId === trackId && audioStatus === 'paused';
   const isBookmarked = bookmarkedPages.includes(currentPage.pageNumber);
 
   const handlePageChange = (nextIndex: number) => {
@@ -207,7 +218,7 @@ export function NotesReader({
                   >
                     <span>{note.title}</span>
                     {(sub || ch) && (
-                      <span className="block text-[10px] opacity-80">
+                      <span className="block text-[11px] opacity-80">
                         {sub?.name ?? ''} {ch ? `· Ch ${ch.chapterNumber}` : ''}
                       </span>
                     )}
@@ -329,6 +340,11 @@ export function NotesReader({
                     <Button variant="secondary" onClick={onPauseAudio}>
                       <Pause className="w-4 h-4" aria-hidden="true" />
                       <span>Pause Listening</span>
+                    </Button>
+                  ) : isThisPaused && onResumeAudio ? (
+                    <Button variant="audio" onClick={onResumeAudio}>
+                      <Play className="w-4 h-4" aria-hidden="true" />
+                      <span>Resume Listening</span>
                     </Button>
                   ) : (
                     <Button
@@ -486,6 +502,11 @@ export function NotesReader({
                       <Pause className="w-4 h-4" aria-hidden="true" />
                       <span>Pause Listening</span>
                     </Button>
+                  ) : activeAudioId === `reading-guide-page-${currentPage.pageNumber}` && audioStatus === 'paused' && onResumeAudio ? (
+                    <Button variant="audio" onClick={onResumeAudio}>
+                      <Play className="w-4 h-4" aria-hidden="true" />
+                      <span>Resume Listening</span>
+                    </Button>
                   ) : (
                     <Button
                       variant="audio"
@@ -503,11 +524,16 @@ export function NotesReader({
                       <span>Listen to This Page</span>
                     </Button>
                   )}
-                  {(audioStatus === 'playing' || audioStatus === 'paused') && (
-                    <Button variant="secondary" onClick={onStopAudio}>
-                      <Square className="w-4 h-4" aria-hidden="true" />
-                      <span>Stop Audio</span>
-                    </Button>
+                  {activeAudioId === `reading-guide-page-${currentPage.pageNumber}` && (audioStatus === 'playing' || audioStatus === 'paused') && (
+                    <>
+                      <Button variant="secondary" onClick={onStopAudio}>
+                        <Square className="w-4 h-4" aria-hidden="true" />
+                        <span>Stop Audio</span>
+                      </Button>
+                      <span className="text-[11px] font-mono text-teal-700 dark:text-teal-300">
+                        {audioStatus === 'playing' ? 'Playing' : 'Paused'}
+                      </span>
+                    </>
                   )}
                 </>
               ) : (

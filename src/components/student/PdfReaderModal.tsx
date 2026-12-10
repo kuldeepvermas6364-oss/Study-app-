@@ -55,6 +55,7 @@ export interface PdfReaderModalProps {
     segments?: SpeechSegment[]
   ) => void;
   onPauseAudio?: () => void;
+  onResumeAudio?: () => void;
   onStopAudio?: () => void;
   onRepeatParagraph?: () => void;
   onPreviousParagraph?: () => void;

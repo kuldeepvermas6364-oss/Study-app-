@@ -3,16 +3,19 @@
 
 @layer base {
   :root {
-    --font-display: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
-    --font-sans: 'DM Sans', 'Noto Sans Devanagari', system-ui, -apple-system, sans-serif;
-    --font-mono: 'IBM Plex Mono', ui-monospace, SFMono-Regular, monospace;
+    --font-display: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-mono: 'IBM Plex Mono', 'Noto Sans Devanagari', ui-monospace, SFMono-Regular, monospace;
     --text-scale: 1;
+    --reading-line-height: 1.72;
   }
 
   html {
     font-family: var(--font-sans);
     font-size: calc(16px * var(--text-scale));
     scroll-behavior: smooth;
+    font-feature-settings: 'cv02', 'cv03', 'cv04', 'cv11';
+    text-rendering: optimizeLegibility;
   }
 
   html[data-text-scale="large"] {
@@ -21,6 +24,10 @@
 
   html[data-text-scale="xlarge"] {
     --text-scale: 1.25;
+  }
+
+  html[data-font-preference="high_readability_relaxed"] {
+    --reading-line-height: 1.9;
   }
 
   h1, h2, h3, h4, .font-display {
@@ -41,9 +48,18 @@
     outline-color: #60a5fa;
   }
 
-  /* Dark mode optical weight compensation for crisp legibility */
-  .dark body {
-    letter-spacing: 0.01em;
+  /* Keep normal letter-spacing neutral so Hindi Devanagari conjuncts and matras never break */
+  body {
+    line-height: 1.6;
+    font-kerning: normal;
+  }
+
+  :lang(hi),
+  [lang="hi"],
+  .devanagari-safe {
+    letter-spacing: 0 !important;
+    word-spacing: 0.04em;
+    line-height: 1.78;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -72,3 +88,9 @@
 .text-balance {
   text-wrap: balance;
 }
+
+.reading-prose {
+  max-width: 70ch;
+  line-height: var(--reading-line-height);
+}
+

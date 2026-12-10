@@ -89,7 +89,10 @@ interface NormalLearningDashboardProps {
     startSegmentIndex?: number
   ) => void;
   onPauseAudio: () => void;
+  onResumeAudio?: () => void;
   onStopAudio: () => void;
+  onSeekAudio?: (seconds: number) => void;
+  onVolumeChange?: (volume: number) => void;
   onRepeatParagraph?: () => void;
   onPreviousParagraph?: () => void;
   onNextParagraph?: () => void;
@@ -114,12 +117,15 @@ export function NormalLearningDashboard({
   onUpdatePrefs,
   onStartAudio,
   onPauseAudio,
+  onResumeAudio,
   onStopAudio,
+  onSeekAudio: _onSeekAudio,
+  onVolumeChange: _onVolumeChange,
   onRepeatParagraph,
   onPreviousParagraph,
   onNextParagraph,
   onAnnounce,
-  onNavigate,
+  onNavigate: _onNavigate,
 }: NormalLearningDashboardProps) {
   const { user, getFreshToken } = useAuth();
   const [boards, setBoards] = useState<EducationBoard[]>([]);
@@ -149,6 +155,7 @@ export function NormalLearningDashboard({
     toolMode?: 'chat' | 'concept_explainer' | 'notes_generator' | 'question_explainer' | 'doubt_solver' | 'practice_generator';
   } | null>(null);
   const [aiQuestionContext, setAiQuestionContext] = useState<PyqQuestion | null>(null);
+  const [selectedNoteId, setSelectedNoteId] = useState<string>('');
 
   useEffect(() => {
     let active = true;
@@ -506,6 +513,7 @@ export function NormalLearningDashboard({
             onStartAudio(id, title, text, audioUrl, 'pdf', segs)
           }
           onPauseAudio={onPauseAudio}
+          onResumeAudio={onResumeAudio}
           onStopAudio={onStopAudio}
           onRepeatParagraph={onRepeatParagraph}
           onPreviousParagraph={onPreviousParagraph}
@@ -805,7 +813,9 @@ export function NormalLearningDashboard({
             });
           }}
           onOpenNote={(note) => {
-            onAnnounce(`Opened note: ${note.title}`);
+            setSelectedNoteId(note.id);
+            onSelectSection('notes');
+            onAnnounce(`Opened note: ${note.title}`, 'navigation');
           }}
           onOpenPyq={() => onSelectSection('pyq')}
           onOpenPractice={() => onSelectSection('practice')}
@@ -1068,6 +1078,7 @@ export function NormalLearningDashboard({
             publishedNotes={publishedNotes}
             chapters={publishedChapters}
             subjects={publishedSubjects}
+            initialNoteId={selectedNoteId}
             bookmarkedNoteIds={bookmarks.filter((b) => b.resourceType === 'note').map((b) => b.resourceId)}
             onToggleNoteBookmark={(note) =>
               void handleToggleBookmark('note', note.id, note.title, note.subjectId, note.chapterId)
@@ -1099,6 +1110,7 @@ export function NormalLearningDashboard({
               );
             }}
             onPauseAudio={onPauseAudio}
+            onResumeAudio={onResumeAudio}
             onStopAudio={onStopAudio}
             onRepeatParagraph={onRepeatParagraph}
             onPreviousParagraph={onPreviousParagraph}
@@ -1280,8 +1292,10 @@ export function NormalLearningDashboard({
           selectedClass={selectedClass}
           selectedStreamId={selectedStreamId}
           initialTab={initialPracticeTab}
+          speechRecognitionEnabled={prefs.speechRecognitionEnabled}
           onStartAudio={(id, title, text) => onStartAudio(id, title, text)}
           onPauseAudio={onPauseAudio}
+          onResumeAudio={onResumeAudio}
           onStopAudio={onStopAudio}
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
@@ -1306,6 +1320,7 @@ export function NormalLearningDashboard({
             onStartAudio(id, title, text, audioUrl, sourceType ?? 'ocr', segments)
           }
           onPauseAudio={onPauseAudio}
+          onResumeAudio={onResumeAudio}
           onStopAudio={onStopAudio}
           onPreviousParagraph={onPreviousParagraph}
           onNextParagraph={onNextParagraph}
@@ -1356,6 +1371,7 @@ export function NormalLearningDashboard({
             onStartAudio(id, title, text, audioUrl, sourceType ?? 'explanation', segments)
           }
           onPauseAudio={onPauseAudio}
+          onResumeAudio={onResumeAudio}
           onStopAudio={onStopAudio}
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
@@ -1430,6 +1446,7 @@ export function NormalLearningDashboard({
                 onStartAudio(id, title, text, audioUrl, sourceType ?? 'explanation', segments)
               }
               onPauseAudio={onPauseAudio}
+              onResumeAudio={onResumeAudio}
               onStopAudio={onStopAudio}
               onOpenProfile={() => {
                 setQuickAiOpen(false);

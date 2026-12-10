@@ -61,8 +61,10 @@ export function PracticeTestsSection({
   selectedBoardId = '',
   selectedClass = 12,
   selectedStreamId = '',
+  speechRecognitionEnabled = true,
   onStartAudio,
   onPauseAudio,
+  onResumeAudio,
   onStopAudio,
   onOpenProfile,
   initialTab,
@@ -81,8 +83,10 @@ export function PracticeTestsSection({
   selectedBoardId?: string;
   selectedClass?: ClassLevel;
   selectedStreamId?: string;
+  speechRecognitionEnabled?: boolean;
   onStartAudio: (id: string, title: string, text: string) => void;
   onPauseAudio?: () => void;
+  onResumeAudio?: () => void;
   onStopAudio?: () => void;
   onOpenProfile: () => void;
   initialTab?: TestsDashboardTab;
@@ -228,12 +232,14 @@ export function PracticeTestsSection({
         highContrast={highContrast}
         mode={mode}
         ttsEnabled={ttsEnabled}
+        speechRecognitionEnabled={speechRecognitionEnabled}
         audioStatus={audioStatus}
         test={runnerTest}
         subject={sub}
         initialReviewAttempt={reviewAttempt}
         onStartAudio={onStartAudio}
         onPauseAudio={onPauseAudio ?? (() => {})}
+        onResumeAudio={onResumeAudio}
         onStopAudio={onStopAudio ?? (() => {})}
         onOpenProfile={onOpenProfile}
         onAnnounce={onAnnounce}

@@ -448,6 +448,15 @@ export function AiStudyAssistant({
       setImagePreview(null);
 
       onAnnounce('AI Teacher response ready.', 'navigation');
+
+      if (prefs.ttsEnabled && prefs.aiVoiceRepliesEnabled && prefs.autoSpeakAiReplies) {
+        const latestTeacherMsg = [...res.conversation.messages]
+          .reverse()
+          .find((m) => m.role === 'assistant');
+        if (latestTeacherMsg) {
+          handleSpeakMessage(latestTeacherMsg);
+        }
+      }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
         setRequestError('AI request canceled.');
@@ -592,6 +601,11 @@ export function AiStudyAssistant({
       stopExplicitVoiceRecognition();
       setVoiceListening(false);
       setVoiceFeedback('Microphone stopped.');
+      return;
+    }
+    if (!prefs.speechRecognitionEnabled) {
+      setVoiceFeedback('Speech Recognition microphone input is turned OFF in Settings.');
+      onAnnounce('Speech Recognition is turned OFF in Settings.', 'navigation');
       return;
     }
     if (!isSpeechRecognitionSupported()) {
@@ -846,7 +860,7 @@ export function AiStudyAssistant({
                 }`}
               >
                 <span className="block font-semibold">{t.label}</span>
-                <span className="block text-[10px] opacity-80">{t.description}</span>
+                <span className="block text-[11px] opacity-80">{t.description}</span>
               </button>
             );
           })}
@@ -931,7 +945,7 @@ export function AiStudyAssistant({
                           <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
                             {conv.title}
                           </p>
-                          <p className="text-[10px] text-slate-500 dark:text-slate-400 mt-0.5">
+                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
                             Class {conv.context.classLevel} · {conv.messages.length} messages
                           </p>
                         </button>
@@ -1287,7 +1301,7 @@ export function AiStudyAssistant({
                           </span>
                           {meta && (
                             <span
-                              className={`px-2 py-0.5 rounded border text-[10px] font-mono ${
+                              className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
                                 meta.sourceClassification === 'verified_vidyasetu'
                                   ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
                                   : meta.isOutOfSyllabus
@@ -1296,6 +1310,18 @@ export function AiStudyAssistant({
                               }`}
                             >
                               {meta.contentLabel}
+                            </span>
+                          )}
+                          {isTrackActive && (audioState.status === 'playing' || audioState.status === 'paused') && (
+                            <span
+                              role="status"
+                              className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                                audioState.status === 'playing'
+                                  ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
+                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                              }`}
+                            >
+                              {audioState.status === 'playing' ? 'Playing Audio' : 'Paused'}
                             </span>
                           )}
                         </div>
@@ -1436,7 +1462,7 @@ export function AiStudyAssistant({
                                 <span className="font-semibold text-slate-900 dark:text-slate-100">
                                   Practice Q{qIdx + 1}: {gq.questionText}
                                 </span>
-                                <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[10px]">
+                                <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[11px]">
                                   {gq.difficulty} · {gq.questionType}
                                 </span>
                               </div>

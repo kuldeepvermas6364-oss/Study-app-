@@ -36,6 +36,8 @@ export interface CoordinatedAudioState {
   queue: AudioTrackDescriptor[];
   activeIndex: number;
   positionSeconds: number;
+  durationSeconds: number;
+  volume: number;
   currentSegmentIndex: number;
   totalSegments: number;
   currentSegmentLabel: string;
@@ -54,6 +56,7 @@ export function createInitialAudioState(params?: {
   autoNextLesson?: boolean;
   interruptionPolicy?: AudioInterruptionPolicy;
   suppressNonCriticalAnnouncements?: boolean;
+  volume?: number;
 }): CoordinatedAudioState {
   const queue = params?.queue ?? [];
   return {
@@ -63,6 +66,8 @@ export function createInitialAudioState(params?: {
     queue,
     activeIndex: queue.length > 0 ? 0 : -1,
     positionSeconds: 0,
+    durationSeconds: queue[0]?.estimatedDurationSeconds ?? 0,
+    volume: typeof params?.volume === 'number' ? Math.max(0, Math.min(100, Math.round(params.volume))) : 90,
     currentSegmentIndex: 0,
     totalSegments: 0,
     currentSegmentLabel: '',
@@ -107,6 +112,7 @@ export function startAudioTrack(
     activeSourceType: nextTrack.sourceType ?? 'audio_lesson',
     activeIndex: idx,
     positionSeconds: state.activeTrackId === trackId ? state.positionSeconds : 0,
+    durationSeconds: nextTrack.estimatedDurationSeconds || 0,
     currentSegmentIndex: state.activeTrackId === trackId ? state.currentSegmentIndex : 0,
     // Ensure microphone voice listening stands down whenever educational playback starts.
     voiceListeningState:
@@ -128,6 +134,18 @@ export function resumeAudio(state: CoordinatedAudioState): CoordinatedAudioState
     voiceListeningState:
       state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
     lastError: null,
+  };
+}
+
+export function seekAudioTrack(
+  state: CoordinatedAudioState,
+  seconds: number
+): CoordinatedAudioState {
+  const maxDur = state.durationSeconds > 0 ? state.durationSeconds : Number.MAX_SAFE_INTEGER;
+  const clamped = Math.max(0, Math.min(maxDur, Math.floor(seconds)));
+  return {
+    ...state,
+    positionSeconds: clamped,
   };
 }
 

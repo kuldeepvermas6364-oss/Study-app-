@@ -2,9 +2,12 @@
  * Explicit Opt-In Voice Recognition Bridge (Web Speech API)
  * Strictly enforces:
  * - NEVER auto-starts on mount or in background.
- * - Releases microphone cleanly when stopped or disabled.
- * - Handles permission denial, missing hardware, and unsupported browsers gracefully.
+ * - Releases microphone cleanly when stopped or unmounted.
+ * - Handles permission denial, Android WebView native prompt delegation, missing hardware,
+ *   and unsupported browsers gracefully while logging failures to Voice Diagnostics.
  */
+
+import { recordVoiceDiagnostic } from './audioPlaybackController.ts';
 
 export interface VoiceRecognitionCallbacks {
   language: 'en-IN' | 'hi-IN';
@@ -44,6 +47,10 @@ export function isSpeechRecognitionSupported(): boolean {
   return Boolean(getSpeechRecognitionConstructor());
 }
 
+export function isSpeechRecognitionActive(): boolean {
+  return Boolean(activeRecognition);
+}
+
 export function stopExplicitVoiceRecognition(): void {
   if (activeRecognition) {
     try {
@@ -65,24 +72,36 @@ export async function startExplicitVoiceRecognition(
 
   const Ctor = getSpeechRecognitionConstructor();
   if (!Ctor) {
-    callbacks.onError(
-      'Browser speech recognition (SpeechRecognition API) is not available in this browser. Use the accessible keyboard voice command box or quick buttons below.',
-      false
-    );
+    const msg =
+      'Browser speech recognition (SpeechRecognition API) is not available in this browser. Use the accessible keyboard voice command box or quick buttons below.';
+    recordVoiceDiagnostic('speech_recognition', 'warning', msg);
+    callbacks.onError(msg, false);
     return false;
   }
 
-  // Optional microphone permission preflight when getUserMedia is exposed (and release immediately)
+  // Optional microphone permission preflight when getUserMedia is exposed; on Android WebViews where
+  // getUserMedia throws NotSupportedError/NotReadableError, delegate directly to SpeechRecognition.start().
   if (typeof navigator !== 'undefined' && navigator.mediaDevices?.getUserMedia) {
     try {
       const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
       stream.getTracks().forEach((t) => t.stop());
-    } catch {
-      callbacks.onError(
-        'Microphone permission was denied or no microphone is connected. Enable microphone permission in browser settings or use the keyboard command console.',
-        true
-      );
-      return false;
+    } catch (err: unknown) {
+      const errName = err instanceof Error ? err.name : '';
+      if (errName === 'NotAllowedError' || errName === 'PermissionDeniedError') {
+        const msg =
+          'Microphone permission was denied. Enable microphone permission in browser or app settings or use the keyboard command console.';
+        recordVoiceDiagnostic('speech_recognition', 'error', msg, errName);
+        callbacks.onError(msg, true);
+        return false;
+      }
+      if (errName === 'NotFoundError' || errName === 'DevicesNotFoundError') {
+        const msg =
+          'No microphone device was detected on this device. Connect a microphone or use the keyboard command console.';
+        recordVoiceDiagnostic('speech_recognition', 'error', msg, errName);
+        callbacks.onError(msg, false);
+        return false;
+      }
+      // Continue cleanly for NotSupportedError / SecurityError in embedded WebViews where native SpeechRecognizer handles audio
     }
   }
 
@@ -99,7 +118,9 @@ export async function startExplicitVoiceRecognition(
       if (transcript) {
         callbacks.onResult(transcript);
       } else {
-        callbacks.onError('No clear speech was detected. Please try speaking your command again.', false);
+        const msg = 'No clear speech was detected. Please try speaking clearly again.';
+        recordVoiceDiagnostic('speech_recognition', 'info', msg, callbacks.language);
+        callbacks.onError(msg, false);
       }
     };
 
@@ -117,12 +138,14 @@ export async function startExplicitVoiceRecognition(
         'no-speech':
           'No speech detected before timeout. Press Start Listening again when ready.',
         network:
-          'Speech recognition requires network connectivity in this browser. You can still enter commands via keyboard.',
+          'Speech recognition requires network connectivity in this browser. You can still type your question or command.',
       };
-      callbacks.onError(
-        msgMap[code] ?? `Voice recognition stopped (${code}). Try again or enter a command below.`,
-        denied
-      );
+      const resolvedMsg =
+        msgMap[code] ?? `Voice recognition stopped (${code}). Try again or type your command below.`;
+      if (code !== 'aborted') {
+        recordVoiceDiagnostic('speech_recognition', denied ? 'error' : 'warning', resolvedMsg, `${callbacks.language}:${code}`);
+      }
+      callbacks.onError(resolvedMsg, denied);
     };
 
     rec.onend = () => {
@@ -133,15 +156,23 @@ export async function startExplicitVoiceRecognition(
     };
 
     activeRecognition = rec;
-    callbacks.onStatusChange(`Listening in ${callbacks.language}... Speak a command cleanly.`);
+    callbacks.onStatusChange(
+      callbacks.language === 'hi-IN'
+        ? 'सुन रहे हैं (हिन्दी)... कृपया स्पष्ट बोलें।'
+        : `Listening in ${callbacks.language}... Speak clearly.`
+    );
     rec.start();
     return true;
-  } catch {
+  } catch (err: unknown) {
     activeRecognition = null;
-    callbacks.onError(
-      'Unable to start browser speech recognition. Use the accessible keyboard command console below.',
-      false
+    const msg = 'Unable to start browser speech recognition. Use the text input or keyboard command console.';
+    recordVoiceDiagnostic(
+      'speech_recognition',
+      'error',
+      err instanceof Error ? `${msg} (${err.message})` : msg,
+      callbacks.language
     );
+    callbacks.onError(msg, false);
     return false;
   }
 }

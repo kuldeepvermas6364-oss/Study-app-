@@ -16,6 +16,8 @@ export type AudioInterruptionPolicy =
 
 export type ReadingPreference = 'structured_sections' | 'continuous_document';
 
+export type FontPreference = 'inter_noto_balanced' | 'high_readability_relaxed';
+
 export type AudioSourceType =
   | 'audio_lesson'
   | 'note'
@@ -101,6 +103,26 @@ export interface AccessibilityPreferences {
    * Controls structured heading/section pausing vs continuous paragraph flow.
    */
   readingPreference: ReadingPreference;
+  /**
+   * Unified control for AI Voice Replies across Floating AI Assistant & AI Study Assistant.
+   */
+  aiVoiceRepliesEnabled: boolean;
+  /**
+   * Automatically speak new AI answers when TTS and AI Voice Replies are enabled.
+   */
+  autoSpeakAiReplies: boolean;
+  /**
+   * Explicit opt-in microphone speech recognition permission setting.
+   */
+  speechRecognitionEnabled: boolean;
+  /**
+   * Output audio/TTS volume percentage (0 to 100).
+   */
+  audioVolume: number;
+  /**
+   * Preferred typography layout spacing across student study views.
+   */
+  fontPreference: FontPreference;
 }
 
 export type VoiceIntentType =
