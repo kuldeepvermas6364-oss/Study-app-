@@ -38,6 +38,7 @@ import type {
   AudioContentItem,
   DifficultyLevel,
   NoteContentType,
+  PdfDocument,
   PublishStatus,
   PyqQuestion,
   PyqRepetitionCategory,
@@ -59,6 +60,7 @@ import {
 
 export interface ContentDataBundle extends CurriculumDataBundle {
   notes: StudyNote[];
+  pdfDocuments: PdfDocument[];
   pyqs: PyqQuestion[];
   papers: QuestionPaper[];
   clusters: RepeatedQuestionCluster[];

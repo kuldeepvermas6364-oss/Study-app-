@@ -148,6 +148,27 @@ export interface StudyNote {
   updatedAt: string;
 }
 
+export type OcrProcessingStatus = 'none' | 'pending' | 'completed' | 'partial' | 'failed' | 'skipped';
+
+export interface OcrPageExtraction {
+  pageNumber: number;
+  text: string;
+  language: string;
+  readable: boolean;
+  note?: string;
+}
+
+export interface RecentMaterialEntry {
+  id: string;
+  title: string;
+  type: 'note' | 'pdf' | 'pyq' | 'audio';
+  subjectId: string;
+  chapterId: string;
+  lastReadPage?: number;
+  lastPositionSeconds?: number;
+  timestamp: string;
+}
+
 export interface PdfDocument {
   id: string;
   boardId: string;
@@ -155,13 +176,26 @@ export interface PdfDocument {
   streamId: string;
   subjectId: string;
   chapterId: string | null;
+  topicId?: string;
   title: string;
-  storageKey: string;
-  pageCount: number | null;
-  ocrExtractedTextAvailable: boolean;
-  audioRenditionId: string | null;
+  language: string;
+  pdfAssetId: string;
+  fileName: string;
+  pageCount: number;
+  extractedText: string;
+  ocrPages?: OcrPageExtraction[];
+  ocrStatus: OcrProcessingStatus;
+  allowDownload: boolean;
+  verificationStatus: VerificationStatus;
   status: PublishStatus;
+  reviewComments?: string;
+  storageKey?: string;
+  ocrExtractedTextAvailable?: boolean;
+  audioRenditionId?: string | null;
+  createdAt?: string;
+  updatedAt?: string;
 }
+
 
 export interface QuestionPaper {
   id: string;

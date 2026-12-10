@@ -14,6 +14,7 @@ import type {
   AudioContentItem,
   Chapter,
   EducationBoard,
+  PdfDocument,
   PracticeTest,
   StudyNote,
   Subject,
@@ -262,3 +263,104 @@ curriculumRouter.get('/settings', async (_req, res) => {
     });
   }
 });
+
+curriculumRouter.get('/search', async (req, res) => {
+  const q = (typeof req.query.q === 'string' ? req.query.q : '').trim().toLowerCase();
+  const boardId = sanitizeIdParam(req.query.boardId);
+  const classLevel = req.query.classLevel ? parseClassLevelParam(req.query.classLevel) : undefined;
+
+  if (!q || q.length < 2) {
+    res.json({ results: [] });
+    return;
+  }
+
+  const dbReady = Boolean(getFirebaseConfig());
+  if (!dbReady) {
+    res.json({ results: [] });
+    return;
+  }
+
+  try {
+    const [subjects, chapters, notes, pdfs] = await Promise.all([
+      firestoreQueryPublished<Subject>('subjects'),
+      firestoreQueryPublished<Chapter>('chapters'),
+      firestoreQueryPublished<StudyNote>('notes'),
+      firestoreQueryPublished<PdfDocument>('pdf_documents'),
+    ]);
+
+    const results: Array<{
+      id: string;
+      type: string;
+      title: string;
+      subtitle: string;
+      snippet: string;
+      linkUrl: string;
+    }> = [];
+
+    for (const sub of subjects) {
+      if (boardId && sub.boardId !== boardId) continue;
+      if (classLevel && Number(sub.classLevel) !== classLevel) continue;
+      if (
+        sub.name.toLowerCase().includes(q) ||
+        sub.code.toLowerCase().includes(q) ||
+        sub.description?.toLowerCase().includes(q)
+      ) {
+        results.push({
+          id: sub.id,
+          type: 'subject',
+          title: `${sub.code} — ${sub.name}`,
+          subtitle: `Class ${sub.classLevel} Subject`,
+          snippet: sub.description || 'Subject curriculum',
+          linkUrl: `/normal?subject=${sub.id}`,
+        });
+      }
+    }
+
+    for (const ch of chapters) {
+      if (ch.title.toLowerCase().includes(q) || ch.description?.toLowerCase().includes(q)) {
+        results.push({
+          id: ch.id,
+          type: 'chapter',
+          title: `Ch ${ch.chapterNumber}: ${ch.title}`,
+          subtitle: 'Chapter Curriculum',
+          snippet: ch.description || '',
+          linkUrl: `/normal?chapter=${ch.id}`,
+        });
+      }
+    }
+
+    for (const note of notes) {
+      if (note.title.toLowerCase().includes(q) || note.contentMarkdown?.toLowerCase().includes(q)) {
+        results.push({
+          id: note.id,
+          type: 'note',
+          title: note.title,
+          subtitle: `Study Note (${note.language})`,
+          snippet: (note.contentMarkdown || '').slice(0, 160),
+          linkUrl: `/normal?note=${note.id}`,
+        });
+      }
+    }
+
+    for (const pdf of pdfs) {
+      if (
+        pdf.status === 'published' &&
+        (pdf.title.toLowerCase().includes(q) || pdf.extractedText?.toLowerCase().includes(q))
+      ) {
+        results.push({
+          id: pdf.id,
+          type: 'pdf',
+          title: pdf.title,
+          subtitle: `PDF Study Document (${pdf.language})`,
+          snippet: (pdf.extractedText || '').slice(0, 160),
+          linkUrl: `/normal?pdf=${pdf.id}`,
+        });
+      }
+    }
+
+    res.json({ results: results.slice(0, 30) });
+  } catch {
+    res.json({ results: [] });
+  }
+});
+

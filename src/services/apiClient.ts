@@ -6,6 +6,7 @@
 import type { ServiceStatusDescriptor } from '../backend/services/interfaces.ts';
 import type { DatabaseTableSpec } from '../shared/database/schema.ts';
 import type { GradedTestSummary } from '../shared/domain/rbac.ts';
+import type { StudyMaterialSearchHit } from '../shared/domain/studyMaterials.ts';
 import type {
   AcademicClass,
   AcademicStream,
@@ -30,6 +31,7 @@ import type {
   StudentProgressRecord,
   StudyNote,
   StudyPlanItem,
+  PdfDocument,
   Subject,
   TestAttempt,
   TestQuestion,
@@ -1074,3 +1076,93 @@ export async function fetchProtectedAssetObjectUrl(
   const blob = await res.blob();
   return URL.createObjectURL(blob);
 }
+
+export async function fetchAdminPdfDocuments(
+  token: string
+): Promise<{ pdfDocuments: PdfDocument[] }> {
+  return apiJson('/api/admin/pdf-documents', { headers: authHeaders(token) });
+}
+
+export async function createAdminPdfDocument(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ pdfDocument: PdfDocument }> {
+  return apiJson('/api/admin/pdf-documents', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminPdfDocument(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ pdfDocument: PdfDocument }> {
+  return apiJson(`/api/admin/pdf-documents/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminPdfDocument(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/pdf-documents/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function runAdminOcr(
+  token: string,
+  payload: {
+    imageBase64: string;
+    mimeType: string;
+    pageNumber?: number;
+    languageHint?: string;
+  }
+): Promise<{
+  readable: boolean;
+  detectedLanguage: string;
+  extractedMarkdown: string;
+  unreadableReason?: string;
+  model: string;
+}> {
+  return apiJson('/api/admin/ocr', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function searchCurriculumContent(
+  payload:
+    | string
+    | {
+        q: string;
+        boardId?: string;
+        classLevel?: ClassLevel;
+        streamId?: string;
+        language?: 'English' | 'Hindi';
+        type?: 'all' | string;
+      },
+  boardIdParam?: string,
+  classLevelParam?: ClassLevel
+): Promise<{ results: StudyMaterialSearchHit[] }> {
+  const q = typeof payload === 'string' ? payload : payload.q;
+  const boardId = typeof payload === 'string' ? boardIdParam : payload.boardId;
+  const classLevel = typeof payload === 'string' ? classLevelParam : payload.classLevel;
+  const streamId = typeof payload === 'object' ? payload.streamId : undefined;
+  const language = typeof payload === 'object' ? payload.language : undefined;
+  const type = typeof payload === 'object' ? payload.type : undefined;
+
+  const params = new URLSearchParams({ q });
+  if (boardId) params.set('boardId', boardId);
+  if (classLevel) params.set('classLevel', String(classLevel));
+  if (streamId) params.set('streamId', streamId);
+  if (language) params.set('language', language);
+  if (type) params.set('type', type);
+  return apiJson(`/api/curriculum/search?${params.toString()}`);
+}
+
+

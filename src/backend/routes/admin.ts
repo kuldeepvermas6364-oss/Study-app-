@@ -17,12 +17,17 @@ import {
   validateBoardInput,
   validateChapterInput,
   validateNoteInput,
+  validatePdfDocumentInput,
   validatePyqInput,
   validateQuestionPaperInput,
   validateStreamInput,
   validateSubjectInput,
   validateTopicInput,
 } from '../../shared/domain/adminValidation.ts';
+import {
+  extractTextWithGeminiOcr,
+  formatOcrError,
+} from '../services/ocrService.ts';
 import {
   canDeleteRecords,
   canManageAdmins,
@@ -59,6 +64,7 @@ import type {
   StudentAccountRecord,
   StudentProgressRecord,
   StudyNote,
+  PdfDocument,
   Subject,
   TestQuestion,
   Topic,
@@ -1436,6 +1442,164 @@ adminRouter.delete(
     res.json({ deleted: true, id });
   })
 );
+
+// ---------------------------------------------------------------------------
+// 8.1 PDF Study Documents & Gemini OCR Routes
+// ---------------------------------------------------------------------------
+
+adminRouter.post(
+  '/ocr',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const { imageBase64, mimeType, pageNumber, languageHint } = req.body ?? {};
+    if (!imageBase64 || !mimeType) {
+      res.status(400).json({ error: 'imageBase64 and mimeType are required for OCR.' });
+      return;
+    }
+    try {
+      const result = await extractTextWithGeminiOcr({
+        base64Data: imageBase64,
+        mimeType,
+        pageNumber: Number(pageNumber) || 1,
+        languageHint: String(languageHint || ''),
+      });
+      res.json({
+        readable: result.readable,
+        detectedLanguage: result.detectedLanguage,
+        extractedMarkdown: result.text,
+        unreadableReason: result.note,
+        model: result.model,
+      });
+    } catch (err: unknown) {
+      const formatted = formatOcrError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  })
+);
+
+adminRouter.get(
+  '/pdf-documents',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const pdfs = await firestoreListCollection<PdfDocument>('pdf_documents', token);
+    res.json({ pdfDocuments: pdfs });
+  })
+);
+
+adminRouter.post(
+  '/pdf-documents',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const result = validatePdfDocumentInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('pdfdoc', result.value.title);
+    await firestoreCommitDocument({
+      collectionName: 'pdf_documents',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        ...result.value,
+        pageCount: Number(req.body.pageCount) || 1,
+        extractedText: typeof req.body.extractedText === 'string' ? req.body.extractedText : '',
+        ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : [],
+      },
+    });
+    if (result.value.status === 'published' && result.value.pdfAssetId) {
+      await syncLinkedAssetStatus(result.value.pdfAssetId, 'published', token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'CREATE_PDF_DOCUMENT',
+      resourceType: 'pdf_documents',
+      resourceId: id,
+      summary: `Created PDF study document "${result.value.title}" (${result.value.status}).`,
+    });
+    res.status(201).json({ pdfDocument: await firestoreGetDocument('pdf_documents', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/pdf-documents/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid PDF document ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<PdfDocument>('pdf_documents', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'PDF study document not found.' });
+      return;
+    }
+    const result = validatePdfDocumentInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'pdf_documents',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        ...result.value,
+        pageCount: Number(req.body.pageCount) || current.pageCount || 1,
+        extractedText:
+          typeof req.body.extractedText === 'string'
+            ? req.body.extractedText
+            : current.extractedText || '',
+        ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : current.ocrPages || [],
+        createdAt: current.createdAt,
+      },
+    });
+    if (result.value.pdfAssetId) {
+      await syncLinkedAssetStatus(result.value.pdfAssetId, result.value.status, token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_PDF_DOCUMENT',
+      resourceType: 'pdf_documents',
+      resourceId: id,
+      summary: `Updated PDF study document "${result.value.title}" (${result.value.status}).`,
+    });
+    res.json({ pdfDocument: await firestoreGetDocument('pdf_documents', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/pdf-documents/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid PDF document ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('pdf_documents', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_PDF_DOCUMENT',
+      resourceType: 'pdf_documents',
+      resourceId: id,
+      summary: `Deleted PDF study document ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
 
 // ---------------------------------------------------------------------------
 // 9. PYQ Management & Verification-Gated Import

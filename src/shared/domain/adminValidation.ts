@@ -714,3 +714,83 @@ export function checkSafeDeletion(params: {
     reason: `Cannot delete ${params.resourceLabel} because it still has ${details}. Remove or archive dependent items first.`,
   };
 }
+
+export function validatePdfDocumentInput(raw: Record<string, unknown>): ValidationResult<{
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  chapterId: string;
+  topicId: string;
+  title: string;
+  language: string;
+  pdfAssetId: string;
+  fileName: string;
+  allowDownload: boolean;
+  ocrStatus: 'none' | 'pending' | 'completed' | 'partial' | 'failed' | 'skipped';
+  verificationStatus: VerificationStatus;
+  status: PublishStatus;
+}> {
+  const errors: string[] = [];
+  const boardId = typeof raw.boardId === 'string' ? raw.boardId.trim() : '';
+  const classNum = Number(raw.classLevel);
+  const streamId = typeof raw.streamId === 'string' ? raw.streamId.trim() : '';
+  const subjectId = typeof raw.subjectId === 'string' ? raw.subjectId.trim() : '';
+  const chapterId = typeof raw.chapterId === 'string' ? raw.chapterId.trim() : '';
+  const topicId = typeof raw.topicId === 'string' ? raw.topicId.trim() : '';
+  const title = typeof raw.title === 'string' ? raw.title.trim() : '';
+  const language = typeof raw.language === 'string' ? raw.language.trim() : 'English';
+  const pdfAssetId = typeof raw.pdfAssetId === 'string' ? raw.pdfAssetId.trim() : '';
+  const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
+  const allowDownload = typeof raw.allowDownload === 'boolean' ? raw.allowDownload : true;
+  const ocrStatus = ['none', 'pending', 'completed', 'partial', 'failed', 'skipped'].includes(
+    String(raw.ocrStatus)
+  )
+    ? (raw.ocrStatus as any)
+    : 'none';
+  const verificationStatus: VerificationStatus = isVerificationStatus(raw.verificationStatus)
+    ? raw.verificationStatus
+    : 'pending_review';
+  const status: PublishStatus = isPublishStatus(raw.status) ? raw.status : 'draft';
+
+  if (
+    !isValidEntityId(boardId) ||
+    !isValidEntityId(streamId) ||
+    !isValidEntityId(subjectId) ||
+    !isValidEntityId(chapterId)
+  ) {
+    errors.push('Board, stream, subject, and chapter are required.');
+  }
+  if (!isAllowedClassLevel(classNum)) errors.push('Only Class 10 and Class 12 are supported.');
+  if (title.length < 2 || title.length > 240) errors.push('PDF document title must be 2 to 240 characters.');
+  if (!isValidEntityId(pdfAssetId)) errors.push('A validated PDF file upload is required.');
+
+  const pubCheck = canPublishVerificationGatedItem({
+    targetStatus: status,
+    verificationStatus,
+  });
+  if (!pubCheck.allowed && pubCheck.reason) errors.push(pubCheck.reason);
+
+  if (errors.length > 0 || !isAllowedClassLevel(classNum)) return { ok: false, errors };
+  return {
+    ok: true,
+    errors: [],
+    value: {
+      boardId,
+      classLevel: classNum,
+      streamId,
+      subjectId,
+      chapterId,
+      topicId: topicId.slice(0, 128),
+      title,
+      language: language.slice(0, 32) || 'English',
+      pdfAssetId,
+      fileName: fileName.slice(0, 240) || 'document.pdf',
+      allowDownload,
+      ocrStatus,
+      verificationStatus,
+      status,
+    },
+  };
+}
+

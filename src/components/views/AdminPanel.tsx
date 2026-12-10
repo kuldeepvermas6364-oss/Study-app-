@@ -15,6 +15,7 @@ import {
   LogOut,
   Menu,
   Repeat,
+  ScanText,
   ScrollText,
   ShieldCheck,
   Sliders,
@@ -32,6 +33,7 @@ import {
   fetchAdminClasses,
   fetchAdminNotes,
   fetchAdminOverview,
+  fetchAdminPdfDocuments,
   fetchAdminPyqs,
   fetchAdminQuestionPapers,
   fetchAdminRepeatedClusters,
@@ -79,6 +81,7 @@ import {
   StudentManager,
 } from '../admin/AdminOperationsManagers.tsx';
 import { AdminOverviewSection } from '../admin/AdminOverviewSection.tsx';
+import { PdfDocumentsManager } from '../admin/AdminPdfLibraryManager.tsx';
 import {
   AdminTeamManager,
   AppSettingsManager,
@@ -96,6 +99,7 @@ type AdminModuleId =
   | 'chapters'
   | 'topics'
   | 'notes'
+  | 'pdf_docs'
   | 'pyqs'
   | 'papers'
   | 'repeated'
@@ -125,13 +129,14 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   { id: 'chapters', label: 'Chapters', group: 'curriculum', icon: ListChecks },
   { id: 'topics', label: 'Topics', group: 'curriculum', icon: FileText },
   { id: 'notes', label: 'Notes & PDF/DOCX', group: 'content', icon: ScrollText },
+  { id: 'pdf_docs', label: 'PDF Library & OCR', group: 'content', icon: ScanText },
   { id: 'pyqs', label: 'PYQ Bank', group: 'content', icon: HelpCircle },
   { id: 'papers', label: 'Question Papers', group: 'content', icon: FileText },
   { id: 'repeated', label: 'Repeated Qs', group: 'content', icon: Repeat },
   { id: 'audio', label: 'Audio Lessons', group: 'content', icon: Headphones },
   { id: 'tests', label: 'Practice Tests', group: 'content', icon: ClipboardCheck },
   { id: 'assets', label: 'File Storage', group: 'operations', icon: HardDriveUpload },
-  { id: 'publishing', label: 'Publishing', group: 'operations', icon: CheckSquare },
+  { id: 'publishing', label: 'Publishing & QC', group: 'operations', icon: CheckSquare },
   {
     id: 'students',
     label: 'Students',
@@ -176,6 +181,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
     chapters: [],
     topics: [],
     notes: [],
+    pdfDocuments: [],
     pyqs: [],
     papers: [],
     clusters: [],
@@ -216,6 +222,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         chaptersRes,
         topicsRes,
         notesRes,
+        pdfDocsRes,
         pyqsRes,
         papersRes,
         clustersRes,
@@ -235,6 +242,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         fetchAdminChapters(token),
         fetchAdminTopics(token),
         fetchAdminNotes(token),
+        fetchAdminPdfDocuments(token),
         fetchAdminPyqs(token),
         fetchAdminQuestionPapers(token),
         fetchAdminRepeatedClusters(token),
@@ -260,6 +268,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         chapters: chaptersRes.chapters,
         topics: topicsRes.topics,
         notes: notesRes.notes,
+        pdfDocuments: pdfDocsRes.pdfDocuments,
         pyqs: pyqsRes.pyqs,
         papers: papersRes.papers,
         clusters: clustersRes.clusters,
@@ -475,6 +484,15 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
           )}
           {activeModule === 'notes' && (
             <NotesManager
+              highContrast={highContrast}
+              token={activeToken}
+              data={bundle}
+              onRefresh={refreshAllData}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'pdf_docs' && (
+            <PdfDocumentsManager
               highContrast={highContrast}
               token={activeToken}
               data={bundle}
