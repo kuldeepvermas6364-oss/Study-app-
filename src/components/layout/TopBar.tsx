@@ -1,33 +1,39 @@
-import { Menu, X } from 'lucide-react';
+import { Lock, Menu, X } from 'lucide-react';
 import { useState } from 'react';
 import { Button } from '../design-system/Button.tsx';
 
-export type AppViewRoute = 'landing' | 'normal' | 'audio' | 'admin';
+export type AppViewRoute = 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
 
 interface TopBarProps {
   currentView: AppViewRoute;
+  isVerifiedAdmin?: boolean;
   onNavigate: (view: AppViewRoute) => void;
 }
 
-const NAV_ITEMS: Array<{ id: AppViewRoute; label: string }> = [
-  { id: 'landing', label: 'Overview' },
-  { id: 'normal', label: 'Normal Mode' },
-  { id: 'audio', label: 'Audio Mode' },
-  { id: 'admin', label: 'Admin Portal' },
-];
+export function TopBar({ currentView, isVerifiedAdmin, onNavigate }: TopBarProps) {
+  const [menuOpen, setMenuOpen] = useState(false);
 
-export function TopBar({ currentView, onNavigate }: TopBarProps) {
-  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const adminTarget: AppViewRoute = isVerifiedAdmin ? 'admin' : 'admin-login';
+  const navItems: Array<{ id: AppViewRoute; label: string; isActiveCheck: (v: AppViewRoute) => boolean }> = [
+    { id: 'landing', label: 'Overview', isActiveCheck: (v) => v === 'landing' },
+    { id: 'normal', label: 'Normal Mode', isActiveCheck: (v) => v === 'normal' },
+    { id: 'audio', label: 'Audio Mode', isActiveCheck: (v) => v === 'audio' },
+    {
+      id: adminTarget,
+      label: isVerifiedAdmin ? 'Admin Panel' : 'Admin Login',
+      isActiveCheck: (v) => v === 'admin' || v === 'admin-login',
+    },
+  ];
 
   const handleSelect = (view: AppViewRoute) => {
-    setMobileMenuOpen(false);
+    setMenuOpen(false);
     onNavigate(view);
   };
 
   return (
-    <header className="bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800">
-      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-8">
-        {/* Zone 1: Single text element brand wordmark */}
+    <header className="bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 relative z-30">
+      <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
+        {/* Zone 1: Brand wordmark */}
         <a
           href="#overview"
           onClick={(e) => {
@@ -39,13 +45,13 @@ export function TopBar({ currentView, onNavigate }: TopBarProps) {
           VidyaSetu
         </a>
 
-        {/* Zone 2: 4 concise single-line navigation links */}
+        {/* Zone 2: Concise single-line navigation links */}
         <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7">
-          {NAV_ITEMS.map((item) => {
-            const isActive = currentView === item.id;
+          {navItems.map((item) => {
+            const isActive = item.isActiveCheck(currentView);
             return (
               <button
-                key={item.id}
+                key={item.label}
                 type="button"
                 onClick={() => handleSelect(item.id)}
                 aria-current={isActive ? 'page' : undefined}
@@ -61,8 +67,8 @@ export function TopBar({ currentView, onNavigate }: TopBarProps) {
           })}
         </nav>
 
-        {/* Zone 3: 1 primary CTA button (+ accessible mobile menu button on small viewports) */}
-        <div className="flex items-center gap-3 shrink-0">
+        {/* Zone 3: Mode switch CTA + Main Hamburger Navigation Menu (desktop & mobile) */}
+        <div className="flex items-center gap-2.5 shrink-0">
           <div className="hidden sm:block">
             <Button
               variant={currentView === 'normal' ? 'audio' : 'primary'}
@@ -77,42 +83,46 @@ export function TopBar({ currentView, onNavigate }: TopBarProps) {
           </div>
           <button
             type="button"
-            onClick={() => setMobileMenuOpen((prev) => !prev)}
-            aria-expanded={mobileMenuOpen}
-            aria-controls="mobile-primary-menu"
-            aria-label={mobileMenuOpen ? 'Close navigation menu' : 'Open navigation menu'}
-            className="md:hidden inline-flex items-center justify-center w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+            onClick={() => setMenuOpen((prev) => !prev)}
+            aria-expanded={menuOpen}
+            aria-controls="primary-hamburger-menu"
+            aria-label={menuOpen ? 'Close main navigation menu' : 'Open main navigation menu'}
+            className="inline-flex items-center justify-center w-11 h-11 rounded-lg border border-slate-300 dark:border-slate-700 text-slate-900 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >
-            {mobileMenuOpen ? <X className="w-5 h-5" aria-hidden="true" /> : <Menu className="w-5 h-5" aria-hidden="true" />}
+            {menuOpen ? <X className="w-5 h-5" aria-hidden="true" /> : <Menu className="w-5 h-5" aria-hidden="true" />}
           </button>
         </div>
       </div>
 
-      {/* Mobile navigation panel */}
-      {mobileMenuOpen && (
+      {/* Main Hamburger Navigation Menu (accessible on all viewports) */}
+      {menuOpen && (
         <nav
-          id="mobile-primary-menu"
-          aria-label="Mobile navigation"
-          className="md:hidden border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 py-3 space-y-1.5"
+          id="primary-hamburger-menu"
+          aria-label="Main hamburger menu"
+          className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 sm:px-6 lg:px-8 py-3 shadow-lg"
         >
-          {NAV_ITEMS.map((item) => {
-            const isActive = currentView === item.id;
-            return (
-              <button
-                key={item.id}
-                type="button"
-                onClick={() => handleSelect(item.id)}
-                aria-current={isActive ? 'page' : undefined}
-                className={`w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer ${
-                  isActive
-                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 font-semibold'
-                    : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {item.label}
-              </button>
-            );
-          })}
+          <div className="max-w-7xl mx-auto grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+            {navItems.map((item) => {
+              const isActive = item.isActiveCheck(currentView);
+              const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
+              return (
+                <button
+                  key={item.label}
+                  type="button"
+                  onClick={() => handleSelect(item.id)}
+                  aria-current={isActive ? 'page' : undefined}
+                  className={`w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+                    isActive
+                      ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 font-semibold'
+                      : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
+                  }`}
+                >
+                  {isAdminEntry && <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />}
+                  <span>{item.label}</span>
+                </button>
+              );
+            })}
+          </div>
         </nav>
       )}
     </header>

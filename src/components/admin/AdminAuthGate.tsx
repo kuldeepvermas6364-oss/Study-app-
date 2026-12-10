@@ -7,11 +7,13 @@ import { SurfacePanel } from '../design-system/Card.tsx';
 export function AdminAuthGate({
   highContrast,
   onReturnStudent,
+  onAuthorizedAdmin,
 }: {
   highContrast: boolean;
   onReturnStudent?: () => void;
+  onAuthorizedAdmin?: () => void;
 }) {
-  const { user, authReady, authBusy, adminError, signInWithGoogle, loginWithEmail, logout } =
+  const { user, adminProfile, authReady, authBusy, adminError, signInWithGoogle, loginWithEmail, logout } =
     useAuth();
   const [authError, setAuthError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
@@ -52,19 +54,34 @@ export function AdminAuthGate({
               Restricted Administrator Access
             </p>
             <h1 className="font-display text-2xl font-bold text-slate-900 dark:text-slate-50">
-              VidyaSetu Admin Portal Sign-In
+              VidyaSetu Admin Login
             </h1>
             <p className="text-sm text-slate-600 dark:text-slate-300">
-              Only verified administrator accounts authorized by a Super Admin in the platform
-              database can access management tools. Public admin registration is disabled.
+              Only verified administrator accounts authorized by a Super Admin on the backend can
+              access the Admin Panel. Public admin registration is disabled.
             </p>
           </div>
         </div>
 
         {!authReady ? (
           <p className="text-sm text-slate-600 dark:text-slate-300">
-            Verifying authentication session...
+            Verifying administrator permissions...
           </p>
+        ) : user && adminProfile ? (
+          <div className="space-y-4">
+            <div className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-4 flex items-start gap-3 text-xs sm:text-sm text-emerald-900 dark:text-emerald-200">
+              <ShieldCheck className="w-5 h-5 text-emerald-700 dark:text-emerald-400 shrink-0 mt-0.5" aria-hidden="true" />
+              <div className="space-y-1">
+                <p className="font-semibold">Administrator Verified</p>
+                <p>Signed in as {adminProfile.email} ({adminProfile.role}).</p>
+              </div>
+            </div>
+            {onAuthorizedAdmin && (
+              <Button variant="primary" fullWidth onClick={onAuthorizedAdmin}>
+                Enter Admin Panel
+              </Button>
+            )}
+          </div>
         ) : user ? (
           <div className="space-y-4">
             <div
@@ -76,10 +93,10 @@ export function AdminAuthGate({
                 aria-hidden="true"
               />
               <div className="space-y-1 text-xs sm:text-sm text-red-900 dark:text-red-200">
-                <p className="font-semibold">Administrator Authorization Denied</p>
+                <p className="font-semibold">Access Denied — Unauthorized Account</p>
                 <p>
                   Signed in as <strong>{user.email}</strong>, which does not have an active
-                  administrator role. Student accounts cannot access Admin routes.
+                  administrator role. Ordinary student accounts cannot access the Admin Panel.
                 </p>
                 {adminError && <p className="font-mono text-xs opacity-90">{adminError}</p>}
               </div>

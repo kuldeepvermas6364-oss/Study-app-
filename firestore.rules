@@ -85,6 +85,10 @@ service cloud.firestore {
       return val in [10, 12];
     }
 
+    function isQuestionFormat(val) {
+      return val in ['mcq', 'very_short_answer', 'short_answer', 'long_answer', 'diagram_based', 'case_study', 'numerical', 'descriptive', 'other'];
+    }
+
     // 3. Entity Validation Blueprints
     function isValidAdminUser(data) {
       return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt'])
@@ -213,9 +217,35 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPdfDocument(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'language', 'pdfAssetId', 'fileName', 'allowDownload', 'ocrStatus', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'language', 'pdfAssetId', 'fileName', 'pageCount', 'extractedText', 'ocrPages', 'allowDownload', 'ocrStatus', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && isValidId(data.chapterId)
+        && data.topicId is string && data.topicId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 32
+        && isValidId(data.pdfAssetId)
+        && data.fileName is string && data.fileName.size() <= 240
+        && (!data.keys().hasAny(['pageCount']) || (data.pageCount is int && data.pageCount >= 1 && data.pageCount <= 2000))
+        && (!data.keys().hasAny(['extractedText']) || (data.extractedText is string && data.extractedText.size() <= 120000))
+        && (!data.keys().hasAny(['ocrPages']) || (data.ocrPages is list && data.ocrPages.size() <= 500))
+        && data.allowDownload is bool
+        && data.ocrStatus in ['none', 'pending', 'completed', 'partial', 'failed', 'skipped']
+        && isVerificationStatus(data.verificationStatus)
+        && isPublishStatus(data.status)
+        && (data.status != 'published' || data.verificationStatus == 'verified')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidPyq(data) {
       return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'examYear', 'paperSetCode', 'questionText', 'questionFormat', 'marks', 'answerText', 'explanationText', 'difficulty', 'sourceType', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'examYear', 'paperSetCode', 'questionText', 'questionFormat', 'marks', 'answerText', 'explanationText', 'difficulty', 'sourceType', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'examYear', 'examName', 'paperSetCode', 'language', 'questionText', 'questionImageAssetId', 'questionFormat', 'options', 'correctOptionIndex', 'marks', 'answerText', 'explanationText', 'difficulty', 'sourcePaperId', 'sourceType', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.boardId)
         && isClassLevel(data.classLevel)
@@ -224,13 +254,19 @@ service cloud.firestore {
         && isValidId(data.chapterId)
         && data.topicId is string && data.topicId.size() <= 128
         && data.examYear is int && data.examYear >= 1990 && data.examYear <= 2100
+        && (!data.keys().hasAny(['examName']) || (data.examName is string && data.examName.size() <= 120))
         && data.paperSetCode is string && data.paperSetCode.size() <= 64
+        && (!data.keys().hasAny(['language']) || (data.language is string && data.language.size() <= 32))
         && data.questionText is string && data.questionText.size() >= 5 && data.questionText.size() <= 8000
-        && data.questionFormat in ['mcq', 'short_answer', 'long_answer', 'numerical', 'descriptive', 'other']
+        && (!data.keys().hasAny(['questionImageAssetId']) || (data.questionImageAssetId is string && data.questionImageAssetId.size() <= 128))
+        && isQuestionFormat(data.questionFormat)
+        && (!data.keys().hasAny(['options']) || (data.options is list && data.options.size() <= 6 && (data.options.size() == 0 || data.options[0] is string)))
+        && (!data.keys().hasAny(['correctOptionIndex']) || (data.correctOptionIndex is int && data.correctOptionIndex >= -1 && data.correctOptionIndex < 6))
         && data.marks is int && data.marks >= 1 && data.marks <= 100
         && data.answerText is string && data.answerText.size() <= 12000
         && data.explanationText is string && data.explanationText.size() <= 12000
         && data.difficulty in ['easy', 'medium', 'hard']
+        && (!data.keys().hasAny(['sourcePaperId']) || (data.sourcePaperId is string && data.sourcePaperId.size() <= 128))
         && data.sourceType in ['manual', 'document_import', 'ocr_extracted']
         && isVerificationStatus(data.verificationStatus)
         && isPublishStatus(data.status)
@@ -241,17 +277,20 @@ service cloud.firestore {
 
     function isValidQuestionPaper(data) {
       return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'examYear', 'title', 'language', 'pdfAssetId', 'fileName', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'examYear', 'title', 'language', 'pdfAssetId', 'fileName', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'examYear', 'examName', 'title', 'language', 'totalMarks', 'pdfAssetId', 'fileName', 'extractedDraftCount', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.boardId)
         && isClassLevel(data.classLevel)
         && isValidId(data.streamId)
         && isValidId(data.subjectId)
         && data.examYear is int && data.examYear >= 1990 && data.examYear <= 2100
+        && (!data.keys().hasAny(['examName']) || (data.examName is string && data.examName.size() <= 120))
         && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
         && data.language is string && data.language.size() >= 2 && data.language.size() <= 32
+        && (!data.keys().hasAny(['totalMarks']) || (data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 500))
         && data.pdfAssetId is string && data.pdfAssetId.size() <= 128
         && data.fileName is string && data.fileName.size() <= 240
+        && (!data.keys().hasAny(['extractedDraftCount']) || (data.extractedDraftCount is int && data.extractedDraftCount >= 0 && data.extractedDraftCount <= 500))
         && isVerificationStatus(data.verificationStatus)
         && isPublishStatus(data.status)
         && (data.status != 'published' || data.verificationStatus == 'verified')
@@ -261,7 +300,7 @@ service cloud.firestore {
 
     function isValidRepeatedCluster(data) {
       return data.keys().hasAll(['id', 'subjectId', 'chapterId', 'category', 'canonicalConceptTitle', 'appearanceCount', 'examYears', 'linkedPyqIds', 'verificationStatus', 'reviewerNotes', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'subjectId', 'chapterId', 'category', 'canonicalConceptTitle', 'appearanceCount', 'examYears', 'linkedPyqIds', 'verificationStatus', 'reviewerNotes', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'subjectId', 'chapterId', 'category', 'canonicalConceptTitle', 'appearanceCount', 'examYears', 'linkedPyqIds', 'aiSuggested', 'verificationStatus', 'reviewerNotes', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
         && isValidId(data.subjectId)
         && data.chapterId is string && data.chapterId.size() <= 128
@@ -272,6 +311,7 @@ service cloud.firestore {
         && data.examYears[0] is int
         && data.linkedPyqIds is list && data.linkedPyqIds.size() >= 1 && data.linkedPyqIds.size() <= 100
         && data.linkedPyqIds[0] is string
+        && (!data.keys().hasAny(['aiSuggested']) || data.aiSuggested is bool)
         && isVerificationStatus(data.verificationStatus)
         && data.reviewerNotes is string && data.reviewerNotes.size() <= 1000
         && isPublishStatus(data.status)
@@ -352,16 +392,38 @@ service cloud.firestore {
         && data.submittedAt is timestamp;
     }
 
-    function isValidBookmark(data) {
-      return data.keys().hasAll(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
-        && data.keys().hasOnly(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
+    function isValidPyqAttempt(data) {
+      return data.keys().hasAll(['id', 'studentId', 'pyqId', 'boardId', 'classLevel', 'subjectId', 'chapterId', 'examYear', 'questionFormat', 'selectedOptionIndex', 'descriptiveResponse', 'isCorrect', 'markedForRevision', 'completed', 'modeUsed', 'submittedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'pyqId', 'boardId', 'classLevel', 'subjectId', 'chapterId', 'examYear', 'questionFormat', 'selectedOptionIndex', 'descriptiveResponse', 'isCorrect', 'markedForRevision', 'completed', 'modeUsed', 'submittedAt'])
         && isValidId(data.id)
         && isValidId(data.studentId)
-        && data.resourceType in ['note', 'pyq', 'paper', 'audio']
+        && isValidId(data.pyqId)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.subjectId)
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && data.examYear is int && data.examYear >= 1990 && data.examYear <= 2100
+        && isQuestionFormat(data.questionFormat)
+        && data.selectedOptionIndex is int && data.selectedOptionIndex >= -1 && data.selectedOptionIndex <= 10
+        && data.descriptiveResponse is string && data.descriptiveResponse.size() <= 8000
+        && (data.isCorrect == null || data.isCorrect is bool)
+        && data.markedForRevision is bool
+        && data.completed is bool
+        && data.modeUsed in ['normal', 'audio']
+        && data.submittedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'revisionFlag', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.resourceType in ['note', 'pyq', 'paper', 'audio', 'pdf']
         && isValidId(data.resourceId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && data.subjectId is string && data.subjectId.size() <= 128
         && data.chapterId is string && data.chapterId.size() <= 128
+        && (!data.keys().hasAny(['revisionFlag']) || data.revisionFlag is bool)
         && data.createdAt is timestamp;
     }
 
@@ -529,6 +591,17 @@ service cloud.firestore {
       allow delete: if isValidId(noteId) && isContentEditor();
     }
 
+    match /pdf_documents/{docId} {
+      allow get: if isValidId(docId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
+      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow create: if isValidId(docId) && isContentEditor() && isValidPdfDocument(incoming()) && incoming().id == docId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(docId) && (
+        isContentEditor() ||
+        (isReviewerOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'status', 'updatedAt']) && incoming().status in ['draft', 'review', 'verified'])
+      ) && isValidPdfDocument(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(docId) && isContentEditor();
+    }
+
     match /pyqs/{pyqId} {
       allow get: if isValidId(pyqId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
       allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
@@ -596,6 +669,27 @@ service cloud.firestore {
         && (isAdmin() || incoming().studentId == request.auth.uid)
         && incoming().submittedAt == request.time;
       allow update, delete: if isValidId(attemptId) && isPlatformAdmin();
+    }
+
+    match /pyq_attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(attemptId)
+        && isSignedIn()
+        && isValidPyqAttempt(incoming())
+        && incoming().id == attemptId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && exists(/databases/$(database)/documents/pyqs/$(incoming().pyqId))
+        && incoming().submittedAt == request.time;
+      allow update: if isValidId(attemptId)
+        && isSignedIn()
+        && isValidPyqAttempt(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && incoming().pyqId == existing().pyqId
+        && (isAdmin() || existing().studentId == request.auth.uid)
+        && incoming().submittedAt == request.time;
+      allow delete: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
     }
 
     match /students/{studentId} {

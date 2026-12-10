@@ -35,6 +35,7 @@ export const ALLOWED_QUESTION_FORMATS: readonly QuestionFormat[] = [
   'very_short_answer',
   'short_answer',
   'long_answer',
+  'diagram_based',
   'case_study',
   'numerical',
   'descriptive',
@@ -485,13 +486,19 @@ export function validatePyqInput(raw: Record<string, unknown>): ValidationResult
   chapterId: string;
   topicId: string;
   examYear: number;
+  examName: string;
   paperSetCode: string;
+  language: string;
   questionText: string;
+  questionImageAssetId: string;
   questionFormat: QuestionFormat;
+  options: string[];
+  correctOptionIndex: number;
   marks: number;
   answerText: string;
   explanationText: string;
   difficulty: DifficultyLevel;
+  sourcePaperId: string;
   sourceType: PyqSourceType;
   verificationStatus: VerificationStatus;
   status: PublishStatus;
@@ -504,18 +511,37 @@ export function validatePyqInput(raw: Record<string, unknown>): ValidationResult
   const chapterId = typeof raw.chapterId === 'string' ? raw.chapterId.trim() : '';
   const topicId = typeof raw.topicId === 'string' ? raw.topicId.trim() : '';
   const examYear = Number(raw.examYear);
+  const examName = typeof raw.examName === 'string' ? raw.examName.trim() : '';
   const paperSetCode = typeof raw.paperSetCode === 'string' ? raw.paperSetCode.trim() : '';
+  const language = typeof raw.language === 'string' ? raw.language.trim() : 'English';
   const questionText = typeof raw.questionText === 'string' ? raw.questionText.trim() : '';
+  const questionImageAssetId =
+    typeof raw.questionImageAssetId === 'string' ? raw.questionImageAssetId.trim() : '';
   const questionFormat: QuestionFormat = (ALLOWED_QUESTION_FORMATS as readonly string[]).includes(
     String(raw.questionFormat)
   )
     ? (raw.questionFormat as QuestionFormat)
     : 'short_answer';
+  const options = Array.isArray(raw.options)
+    ? raw.options
+        .map((o) => (typeof o === 'string' ? o.trim().slice(0, 1000) : ''))
+        .filter(Boolean)
+        .slice(0, 6)
+    : [];
+  const rawIdx =
+    raw.correctOptionIndex !== undefined && raw.correctOptionIndex !== null
+      ? Number(raw.correctOptionIndex)
+      : -1;
+  const correctOptionIndex =
+    questionFormat === 'mcq' && Number.isInteger(rawIdx) && rawIdx >= 0 && rawIdx < options.length
+      ? rawIdx
+      : -1;
   const marks = Number(raw.marks);
   const answerText = typeof raw.answerText === 'string' ? raw.answerText.trim() : '';
   const explanationText = typeof raw.explanationText === 'string' ? raw.explanationText.trim() : '';
   const difficulty: DifficultyLevel =
     raw.difficulty === 'easy' || raw.difficulty === 'hard' ? raw.difficulty : 'medium';
+  const sourcePaperId = typeof raw.sourcePaperId === 'string' ? raw.sourcePaperId.trim() : '';
   const sourceType: PyqSourceType =
     raw.sourceType === 'document_import' || raw.sourceType === 'ocr_extracted'
       ? raw.sourceType
@@ -543,6 +569,9 @@ export function validatePyqInput(raw: Record<string, unknown>): ValidationResult
   if (!Number.isInteger(marks) || marks < 1 || marks > 100) {
     errors.push('Marks must be an integer between 1 and 100.');
   }
+  if (questionFormat === 'mcq' && options.length > 0 && options.length < 2) {
+    errors.push('MCQ questions with options must include at least 2 options.');
+  }
 
   const pubCheck = canPublishVerificationGatedItem({
     targetStatus: status,
@@ -565,13 +594,19 @@ export function validatePyqInput(raw: Record<string, unknown>): ValidationResult
       chapterId,
       topicId: topicId.slice(0, 128),
       examYear,
+      examName: examName.slice(0, 120),
       paperSetCode: paperSetCode.slice(0, 64),
+      language: (language.slice(0, 32) || 'English'),
       questionText,
+      questionImageAssetId: questionImageAssetId.slice(0, 128),
       questionFormat,
+      options,
+      correctOptionIndex,
       marks,
       answerText: answerText.slice(0, 12000),
       explanationText: explanationText.slice(0, 12000),
       difficulty,
+      sourcePaperId: sourcePaperId.slice(0, 128),
       sourceType,
       verificationStatus,
       status,
@@ -585,8 +620,10 @@ export function validateQuestionPaperInput(raw: Record<string, unknown>): Valida
   streamId: string;
   subjectId: string;
   examYear: number;
+  examName: string;
   title: string;
   language: string;
+  totalMarks: number;
   pdfAssetId: string;
   fileName: string;
   verificationStatus: VerificationStatus;
@@ -598,8 +635,10 @@ export function validateQuestionPaperInput(raw: Record<string, unknown>): Valida
   const streamId = typeof raw.streamId === 'string' ? raw.streamId.trim() : '';
   const subjectId = typeof raw.subjectId === 'string' ? raw.subjectId.trim() : '';
   const examYear = Number(raw.examYear);
+  const examName = typeof raw.examName === 'string' ? raw.examName.trim() : '';
   const title = typeof raw.title === 'string' ? raw.title.trim() : '';
   const language = typeof raw.language === 'string' ? raw.language.trim() : 'English';
+  const totalMarks = Math.max(0, Math.min(500, Math.round(Number(raw.totalMarks) || 0)));
   const pdfAssetId = typeof raw.pdfAssetId === 'string' ? raw.pdfAssetId.trim() : '';
   const fileName = typeof raw.fileName === 'string' ? raw.fileName.trim() : '';
   const verificationStatus: VerificationStatus = isVerificationStatus(raw.verificationStatus)
@@ -633,8 +672,10 @@ export function validateQuestionPaperInput(raw: Record<string, unknown>): Valida
       streamId,
       subjectId,
       examYear,
+      examName: examName.slice(0, 120),
       title,
       language: language.slice(0, 32) || 'English',
+      totalMarks,
       pdfAssetId,
       fileName: fileName.slice(0, 240) || 'question-paper.pdf',
       verificationStatus,

@@ -148,6 +148,34 @@
       },
       "required": ["id", "boardId", "classLevel", "streamId", "subjectId", "chapterId", "topicId", "title", "language", "contentType", "contentMarkdown", "documentAssetId", "audioContentId", "status", "createdAt", "updatedAt"]
     },
+    "PdfDocument": {
+      "title": "PdfDocument",
+      "description": "Uploaded chapter/subject PDF study document with OCR extraction and verification gate.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classLevel": { "type": "integer", "enum": [10, 12] },
+        "streamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "language": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "pdfAssetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "fileName": { "type": "string", "maxLength": 240 },
+        "pageCount": { "type": "integer" },
+        "extractedText": { "type": "string", "maxLength": 120000 },
+        "ocrPages": { "type": "array" },
+        "allowDownload": { "type": "boolean" },
+        "ocrStatus": { "type": "string", "enum": ["none", "pending", "completed", "partial", "failed", "skipped"] },
+        "verificationStatus": { "type": "string", "enum": ["pending_review", "verified", "rejected"] },
+        "status": { "type": "string", "enum": ["draft", "review", "verified", "published", "archived"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "boardId", "classLevel", "streamId", "subjectId", "chapterId", "topicId", "title", "language", "pdfAssetId", "fileName", "allowDownload", "ocrStatus", "verificationStatus", "status", "createdAt", "updatedAt"]
+    },
     "PyqQuestion": {
       "title": "PyqQuestion",
       "description": "Previous year question requiring verification before publication.",
@@ -161,13 +189,19 @@
         "chapterId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "topicId": { "type": "string", "maxLength": 128 },
         "examYear": { "type": "integer" },
+        "examName": { "type": "string", "maxLength": 120 },
         "paperSetCode": { "type": "string", "maxLength": 64 },
+        "language": { "type": "string", "maxLength": 32 },
         "questionText": { "type": "string", "minLength": 5, "maxLength": 8000 },
-        "questionFormat": { "type": "string", "enum": ["mcq", "short_answer", "long_answer", "numerical", "descriptive", "other"] },
+        "questionImageAssetId": { "type": "string", "maxLength": 128 },
+        "questionFormat": { "type": "string", "enum": ["mcq", "very_short_answer", "short_answer", "long_answer", "diagram_based", "case_study", "numerical", "descriptive", "other"] },
+        "options": { "type": "array" },
+        "correctOptionIndex": { "type": "integer" },
         "marks": { "type": "integer" },
         "answerText": { "type": "string", "maxLength": 12000 },
         "explanationText": { "type": "string", "maxLength": 12000 },
         "difficulty": { "type": "string", "enum": ["easy", "medium", "hard"] },
+        "sourcePaperId": { "type": "string", "maxLength": 128 },
         "sourceType": { "type": "string", "enum": ["manual", "document_import", "ocr_extracted"] },
         "verificationStatus": { "type": "string", "enum": ["pending_review", "verified", "rejected"] },
         "status": { "type": "string", "enum": ["draft", "review", "verified", "published", "archived"] },
@@ -187,10 +221,13 @@
         "streamId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "examYear": { "type": "integer" },
+        "examName": { "type": "string", "maxLength": 120 },
         "title": { "type": "string", "minLength": 2, "maxLength": 240 },
         "language": { "type": "string", "minLength": 2, "maxLength": 32 },
+        "totalMarks": { "type": "integer" },
         "pdfAssetId": { "type": "string", "maxLength": 128 },
         "fileName": { "type": "string", "maxLength": 240 },
+        "extractedDraftCount": { "type": "integer" },
         "verificationStatus": { "type": "string", "enum": ["pending_review", "verified", "rejected"] },
         "status": { "type": "string", "enum": ["draft", "review", "verified", "published", "archived"] },
         "createdAt": { "type": "string", "format": "date-time" },
@@ -211,6 +248,7 @@
         "appearanceCount": { "type": "integer" },
         "examYears": { "type": "array" },
         "linkedPyqIds": { "type": "array" },
+        "aiSuggested": { "type": "boolean" },
         "verificationStatus": { "type": "string", "enum": ["pending_review", "verified", "rejected"] },
         "reviewerNotes": { "type": "string", "maxLength": 1000 },
         "status": { "type": "string", "enum": ["draft", "review", "verified", "published", "archived"] },
@@ -384,6 +422,30 @@
       },
       "required": ["id", "testId", "testTitle", "studentId", "score", "totalMarks", "percentage", "answers", "modeUsed", "submittedAt"]
     },
+    "PyqAttempt": {
+      "title": "PyqAttempt",
+      "description": "Student practice submission and self-review progress for a single verified PYQ.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "pyqId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "boardId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "classLevel": { "type": "integer", "enum": [10, 12] },
+        "subjectId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "examYear": { "type": "integer" },
+        "questionFormat": { "type": "string", "enum": ["mcq", "very_short_answer", "short_answer", "long_answer", "diagram_based", "case_study", "numerical", "descriptive", "other"] },
+        "selectedOptionIndex": { "type": "integer" },
+        "descriptiveResponse": { "type": "string", "maxLength": 8000 },
+        "isCorrect": { "type": ["boolean", "null"] },
+        "markedForRevision": { "type": "boolean" },
+        "completed": { "type": "boolean" },
+        "modeUsed": { "type": "string", "enum": ["normal", "audio"] },
+        "submittedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "pyqId", "boardId", "classLevel", "subjectId", "chapterId", "examYear", "questionFormat", "selectedOptionIndex", "descriptiveResponse", "isCorrect", "markedForRevision", "completed", "modeUsed", "submittedAt"]
+    },
     "StudentBookmark": {
       "title": "StudentBookmark",
       "description": "Synchronized bookmark saved by a student across Normal or Audio mode.",
@@ -391,11 +453,12 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "resourceType": { "type": "string", "enum": ["note", "pyq", "paper", "audio"] },
+        "resourceType": { "type": "string", "enum": ["note", "pyq", "paper", "audio", "pdf"] },
         "resourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 240 },
         "subjectId": { "type": "string", "maxLength": 128 },
         "chapterId": { "type": "string", "maxLength": 128 },
+        "revisionFlag": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "studentId", "resourceType", "resourceId", "title", "subjectId", "chapterId", "createdAt"]
@@ -466,6 +529,10 @@
       "schema": { "$ref": "#/entities/StudyNote" },
       "description": "Study notes, PDF notes, and DOCX lessons."
     },
+    "/pdf_documents/{docId}": {
+      "schema": { "$ref": "#/entities/PdfDocument" },
+      "description": "Uploaded PDF study documents with OCR text and verification state."
+    },
     "/pyqs/{pyqId}": {
       "schema": { "$ref": "#/entities/PyqQuestion" },
       "description": "Verified previous year questions."
@@ -513,6 +580,10 @@
     "/test_attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/TestAttempt" },
       "description": "Student test attempt results."
+    },
+    "/pyq_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/PyqAttempt" },
+      "description": "Student PYQ practice attempts and self-review state."
     },
     "/bookmarks/{bookmarkId}": {
       "schema": { "$ref": "#/entities/StudentBookmark" },

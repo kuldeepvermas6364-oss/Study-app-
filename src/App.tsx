@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
 import { ThemeAndTextControls } from './components/design-system/ThemeAndTextControls.tsx';
 import { SkipLink } from './components/layout/SkipLink.tsx';
@@ -75,6 +76,7 @@ function getInitialViewFromLocation(): AppViewRoute {
   const path = window.location.pathname.toLowerCase();
   if (path === '/normal') return 'normal';
   if (path === '/audio') return 'audio';
+  if (path === '/admin-login') return 'admin-login';
   if (path === '/admin') return 'admin';
   return 'landing';
 }
@@ -137,7 +139,7 @@ function loadStoredUiPrefs(): AccessibilityPreferences {
 }
 
 export default function App() {
-  const { studentProfile } = useAuth();
+  const { studentProfile, adminProfile } = useAuth();
   const [currentView, setCurrentView] = useState<AppViewRoute>(getInitialViewFromLocation);
   const [prefs, setPrefs] = useState<AccessibilityPreferences>(loadStoredUiPrefs);
   const [announcement, setAnnouncement] = useState<string>('');
@@ -530,7 +532,7 @@ export default function App() {
     setAudioState((prev) => stopVoiceCommandListening(prev, prefs.voiceNavigationEnabled));
   }, [prefs.voiceNavigationEnabled]);
 
-  const handleNavigate = (view: AppViewRoute) => {
+  const handleNavigate = useCallback((view: AppViewRoute) => {
     setCurrentView(view);
     const nextPath = view === 'landing' ? '/' : `/${view}`;
     if (window.location.pathname !== nextPath) {
@@ -540,11 +542,18 @@ export default function App() {
       landing: 'Overview landing page',
       normal: 'Normal Learning Mode dashboard',
       audio: 'Audio Learning Mode dashboard',
-      admin: 'Admin Portal workspace',
+      'admin-login': 'Admin Login page',
+      admin: 'Admin Panel workspace',
     };
     announce(`Navigated to ${labelMap[view]}.`, 'navigation');
     window.scrollTo({ top: 0, behavior: 'auto' });
-  };
+  }, [announce]);
+
+  useEffect(() => {
+    if (currentView === 'admin-login' && adminProfile) {
+      handleNavigate('admin');
+    }
+  }, [currentView, adminProfile, handleNavigate]);
 
   const handleThemeChange = (nextTheme: ThemeMode) => {
     setPrefs((prev) => setThemeMode(prev, nextTheme));
@@ -569,7 +578,11 @@ export default function App() {
       <SkipLink />
       <LiveAnnouncer politeMessage={announcement} />
 
-      <TopBar currentView={currentView} onNavigate={handleNavigate} />
+      <TopBar
+        currentView={currentView}
+        isVerifiedAdmin={Boolean(adminProfile)}
+        onNavigate={handleNavigate}
+      />
 
       <ThemeAndTextControls
         theme={prefs.theme}
@@ -642,6 +655,13 @@ export default function App() {
             onNavigate={handleNavigate}
           />
         )}
+        {currentView === 'admin-login' && (
+          <AdminAuthGate
+            highContrast={prefs.highContrastBorders}
+            onReturnStudent={() => handleNavigate('normal')}
+            onAuthorizedAdmin={() => handleNavigate('admin')}
+          />
+        )}
         {currentView === 'admin' && (
           <AdminPanel
             highContrast={prefs.highContrastBorders}
@@ -676,10 +696,10 @@ export default function App() {
             </button>
             <button
               type="button"
-              onClick={() => handleNavigate('admin')}
-              className="hover:underline cursor-pointer"
+              onClick={() => handleNavigate(adminProfile ? 'admin' : 'admin-login')}
+              className="font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
             >
-              Admin Portal
+              {adminProfile ? 'Admin Panel' : 'Admin Login'}
             </button>
           </div>
         </div>

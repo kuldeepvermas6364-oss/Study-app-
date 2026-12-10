@@ -25,9 +25,16 @@ import {
   validateTopicInput,
 } from '../../shared/domain/adminValidation.ts';
 import {
+  extractPyqsFromPaperTextWithGemini,
   extractTextWithGeminiOcr,
   formatOcrError,
+  suggestRepeatedQuestionGroupsWithGemini,
 } from '../services/ocrService.ts';
+import {
+  computeBoardLatestFiveYears,
+  computeBoardPyqAnalytics,
+  findDuplicatePyqMatches,
+} from '../../shared/domain/pyqEngine.ts';
 import {
   canDeleteRecords,
   canManageAdmins,
@@ -1652,6 +1659,51 @@ adminRouter.get(
   })
 );
 
+adminRouter.get(
+  '/pyqs/analytics',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [boards, subjects, chapters, pyqs, papers, clusters] = await Promise.all([
+      firestoreListCollection<EducationBoard>('boards', token),
+      firestoreListCollection<Subject>('subjects', token),
+      firestoreListCollection<Chapter>('chapters', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+      firestoreListCollection<QuestionPaper>('question_papers', token),
+      firestoreListCollection<RepeatedQuestionCluster>('repeated_questions', token),
+    ]);
+
+    const boardIdFilter =
+      typeof req.query.boardId === 'string' && isValidEntityId(req.query.boardId)
+        ? req.query.boardId
+        : '';
+
+    const scopedPyqs = boardIdFilter ? pyqs.filter((q) => q.boardId === boardIdFilter) : pyqs;
+    const scopedPapers = boardIdFilter ? papers.filter((p) => p.boardId === boardIdFilter) : papers;
+    const scopedSubjectIds = new Set(subjects.filter((s) => !boardIdFilter || s.boardId === boardIdFilter).map((s) => s.id));
+    const scopedClusters = clusters.filter((c) => scopedSubjectIds.has(c.subjectId));
+
+    const summary = computeBoardPyqAnalytics({
+      pyqs: scopedPyqs,
+      papers: scopedPapers,
+      clusters: scopedClusters,
+      chapters,
+      subjects,
+    });
+
+    const boardWindows = boards.map((b) => ({
+      boardCode: b.code,
+      boardName: b.name,
+      ...computeBoardLatestFiveYears({
+        boardId: b.id,
+        papers: papers.filter((p) => p.verificationStatus === 'verified'),
+        pyqs: pyqs.filter((q) => q.verificationStatus === 'verified'),
+      }),
+    }));
+
+    res.json({ summary, boardWindows });
+  })
+);
+
 adminRouter.post(
   '/pyqs',
   requireContentWrite,
@@ -1662,6 +1714,26 @@ adminRouter.post(
       res.status(400).json({ error: result.errors.join(' ') });
       return;
     }
+
+    if (req.body?.allowDuplicate !== true) {
+      const existingPyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
+      const duplicates = findDuplicatePyqMatches({
+        candidateText: result.value.questionText,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        subjectId: result.value.subjectId,
+        examYear: result.value.examYear,
+        existingPyqs,
+      });
+      if (duplicates.length > 0) {
+        res.status(409).json({
+          error: `Potential ${duplicates[0].matchType.replace('_', ' ')} detected (${Math.round(duplicates[0].similarityScore * 100)}% match with ${duplicates[0].examYear} PYQ). Review existing questions or enable duplicate override if distinct.`,
+          duplicates,
+        });
+        return;
+      }
+    }
+
     const id = createSafeId('pyq', `${result.value.examYear}`);
     await firestoreCommitDocument({
       collectionName: 'pyqs',
@@ -1672,6 +1744,9 @@ adminRouter.post(
       bearerToken: token,
       data: { id, ...result.value },
     });
+    if (result.value.status === 'published' && result.value.questionImageAssetId) {
+      await syncLinkedAssetStatus(result.value.questionImageAssetId, 'published', token);
+    }
     await logAdminActivity({
       req,
       action: 'CREATE_PYQ',
@@ -1694,7 +1769,10 @@ adminRouter.post(
     const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
     const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
     const examYear = Number(req.body?.examYear);
+    const examName = typeof req.body?.examName === 'string' ? req.body.examName.trim().slice(0, 120) : '';
+    const language = typeof req.body?.language === 'string' ? req.body.language.trim().slice(0, 32) : 'English';
     const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText : '';
+    const allowDuplicate = req.body?.allowDuplicate === true;
 
     if (
       !isValidEntityId(boardId) ||
@@ -1714,8 +1792,26 @@ adminRouter.post(
       return;
     }
 
+    const existingPyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
     const createdIds: string[] = [];
+    let skippedDuplicateCount = 0;
+
     for (const item of candidates) {
+      if (!allowDuplicate) {
+        const dup = findDuplicatePyqMatches({
+          candidateText: item.questionText,
+          boardId,
+          classLevel,
+          subjectId,
+          examYear,
+          existingPyqs,
+        });
+        if (dup.length > 0) {
+          skippedDuplicateCount += 1;
+          continue;
+        }
+      }
+
       const id = createSafeId('pyq', `${examYear}`);
       await firestoreCommitDocument({
         collectionName: 'pyqs',
@@ -1733,7 +1829,9 @@ adminRouter.post(
           chapterId,
           topicId: '',
           examYear,
+          examName,
           paperSetCode: 'IMPORT',
+          language: language || 'English',
           questionText: item.questionText,
           questionFormat: 'short_answer',
           marks: item.marks,
@@ -1746,17 +1844,218 @@ adminRouter.post(
         },
       });
       createdIds.push(id);
+      existingPyqs.push({
+        id,
+        boardId,
+        classLevel: classLevel as 10 | 12,
+        streamId,
+        subjectId,
+        chapterId,
+        topicId: '',
+        examYear,
+        paperSetCode: 'IMPORT',
+        questionText: item.questionText,
+        questionFormat: 'short_answer',
+        marks: item.marks,
+        answerText: item.answerText,
+        explanationText: item.explanationText,
+        difficulty: 'medium',
+        verificationStatus: 'pending_review',
+        audioContentId: null,
+        isImportant: false,
+      });
     }
+
+    if (createdIds.length > 0) {
+      await logAdminActivity({
+        req,
+        action: 'IMPORT_PYQS',
+        resourceType: 'pyqs',
+        resourceId: createdIds[0],
+        summary: `Imported ${createdIds.length} unverified PYQ drafts (${skippedDuplicateCount} duplicates skipped).`,
+      });
+    }
+
+    res.status(201).json({
+      importedCount: createdIds.length,
+      skippedDuplicateCount,
+      createdIds,
+    });
+  })
+);
+
+adminRouter.post(
+  '/pyqs/extract-from-paper',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const paperId = typeof req.body?.paperId === 'string' ? req.body.paperId.trim() : '';
+    const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText : '';
+    const defaultChapterId =
+      typeof req.body?.defaultChapterId === 'string' ? req.body.defaultChapterId.trim() : '';
+    const allowDuplicate = req.body?.allowDuplicate === true;
+
+    if (!isValidEntityId(paperId)) {
+      res.status(400).json({ error: 'Valid question paper ID is required.' });
+      return;
+    }
+
+    const paper = await firestoreGetDocument<QuestionPaper>('question_papers', paperId, token);
+    if (!paper) {
+      res.status(404).json({ error: 'Question paper not found.' });
+      return;
+    }
+
+    const [boards, subjects, chapters, existingPyqs] = await Promise.all([
+      firestoreListCollection<EducationBoard>('boards', token),
+      firestoreListCollection<Subject>('subjects', token),
+      firestoreListCollection<Chapter>('chapters', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+    ]);
+
+    const subjectChapters = chapters
+      .filter((c) => c.subjectId === paper.subjectId)
+      .sort((a, b) => a.chapterNumber - b.chapterNumber);
+
+    const fallbackChapter =
+      (defaultChapterId && subjectChapters.find((c) => c.id === defaultChapterId)) ||
+      subjectChapters[0];
+
+    if (!fallbackChapter) {
+      res.status(400).json({
+        error: 'Create at least one chapter under this paper’s subject before extracting PYQ drafts.',
+      });
+      return;
+    }
+
+    const board = boards.find((b) => b.id === paper.boardId);
+    const subject = subjects.find((s) => s.id === paper.subjectId);
+
+    let extraction;
+    try {
+      extraction = await extractPyqsFromPaperTextWithGemini({
+        paperText: rawText,
+        boardName: board?.name || paper.boardId,
+        classLevel: paper.classLevel,
+        subjectName: subject?.name || paper.subjectId,
+        examYear: paper.examYear,
+        languageHint: paper.language,
+      });
+    } catch (err: unknown) {
+      const formatted = formatOcrError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+      return;
+    }
+
+    const createdIds: string[] = [];
+    let skippedDuplicateCount = 0;
+
+    for (const candidate of extraction.candidates) {
+      if (!allowDuplicate) {
+        const dup = findDuplicatePyqMatches({
+          candidateText: candidate.questionText,
+          boardId: paper.boardId,
+          classLevel: paper.classLevel,
+          subjectId: paper.subjectId,
+          examYear: paper.examYear,
+          existingPyqs,
+        });
+        if (dup.length > 0) {
+          skippedDuplicateCount += 1;
+          continue;
+        }
+      }
+
+      const hintLower = candidate.chapterHint.toLowerCase();
+      const matchedChapter =
+        (hintLower &&
+          subjectChapters.find((ch) => ch.title.toLowerCase().includes(hintLower))) ||
+        fallbackChapter;
+
+      const id = createSafeId('pyq', `${paper.examYear}-ocr`);
+      await firestoreCommitDocument({
+        collectionName: 'pyqs',
+        docId: id,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: token,
+        data: {
+          id,
+          boardId: paper.boardId,
+          classLevel: paper.classLevel,
+          streamId: paper.streamId,
+          subjectId: paper.subjectId,
+          chapterId: matchedChapter.id,
+          topicId: '',
+          examYear: paper.examYear,
+          examName: paper.examName || paper.title.slice(0, 120),
+          paperSetCode: paper.examName ? paper.examName.slice(0, 64) : 'PAPER-EXTRACT',
+          language: candidate.language || paper.language || 'English',
+          questionText: candidate.questionText,
+          questionFormat: candidate.questionFormat,
+          options: candidate.options,
+          correctOptionIndex:
+            candidate.correctOptionIndex !== null ? candidate.correctOptionIndex : -1,
+          marks: candidate.marks,
+          answerText: candidate.answerText,
+          explanationText: candidate.explanationText,
+          difficulty: candidate.difficulty,
+          sourcePaperId: paper.id,
+          sourceType: 'ocr_extracted',
+          verificationStatus: 'pending_review',
+          status: 'draft',
+        },
+      });
+      createdIds.push(id);
+      existingPyqs.push({
+        id,
+        boardId: paper.boardId,
+        classLevel: paper.classLevel,
+        streamId: paper.streamId,
+        subjectId: paper.subjectId,
+        chapterId: matchedChapter.id,
+        topicId: '',
+        examYear: paper.examYear,
+        paperSetCode: 'PAPER-EXTRACT',
+        questionText: candidate.questionText,
+        questionFormat: candidate.questionFormat,
+        marks: candidate.marks,
+        answerText: candidate.answerText,
+        explanationText: candidate.explanationText,
+        difficulty: candidate.difficulty,
+        verificationStatus: 'pending_review',
+        audioContentId: null,
+        isImportant: false,
+      });
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'question_papers',
+      docId: paper.id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        ...paper,
+        extractedDraftCount: (paper.extractedDraftCount ?? 0) + createdIds.length,
+      },
+    });
 
     await logAdminActivity({
       req,
-      action: 'IMPORT_PYQS',
-      resourceType: 'pyqs',
-      resourceId: createdIds[0],
-      summary: `Imported ${createdIds.length} unverified PYQ drafts (held for manual verification).`,
+      action: 'EXTRACT_PYQS_FROM_PAPER',
+      resourceType: 'question_papers',
+      resourceId: paper.id,
+      summary: `Extracted ${createdIds.length} unverified PYQ drafts from "${paper.title}" (${skippedDuplicateCount} duplicates skipped).`,
     });
 
-    res.status(201).json({ importedCount: createdIds.length, createdIds });
+    res.status(201).json({
+      extractedCount: createdIds.length,
+      skippedDuplicateCount,
+      createdIds,
+      model: extraction.model,
+    });
   })
 );
 
@@ -1791,6 +2090,9 @@ adminRouter.put(
       bearerToken: token,
       data: { id, ...result.value, createdAt: current.createdAt },
     });
+    if (result.value.status === 'published' && result.value.questionImageAssetId) {
+      await syncLinkedAssetStatus(result.value.questionImageAssetId, 'published', token);
+    }
     await logAdminActivity({
       req,
       action: 'UPDATE_PYQ',
@@ -1953,6 +2255,60 @@ adminRouter.get(
 );
 
 adminRouter.post(
+  '/repeated-questions/analyze',
+  requireAdminPermission(
+    (r) => canWriteCurriculumAndContent(r) || canVerifyContent(r),
+    'You do not have permission to analyze repeated questions.'
+  ),
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
+    if (!isValidEntityId(subjectId)) {
+      res.status(400).json({ error: 'Valid subjectId is required.' });
+      return;
+    }
+
+    const [subjects, allPyqs] = await Promise.all([
+      firestoreListCollection<Subject>('subjects', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+    ]);
+
+    const subject = subjects.find((s) => s.id === subjectId);
+    const verifiedSubjectPyqs = allPyqs.filter(
+      (q) => q.subjectId === subjectId && q.verificationStatus === 'verified'
+    );
+
+    if (verifiedSubjectPyqs.length < 2) {
+      res.status(400).json({
+        error: 'At least 2 verified PYQs in this subject are required before clustering.',
+      });
+      return;
+    }
+
+    try {
+      const result = await suggestRepeatedQuestionGroupsWithGemini({
+        subjectName: subject ? `${subject.name} (Class ${subject.classLevel})` : subjectId,
+        pyqs: verifiedSubjectPyqs.map((q) => ({
+          id: q.id,
+          examYear: q.examYear,
+          marks: q.marks,
+          chapterId: q.chapterId,
+          questionText: q.questionText,
+        })),
+      });
+      res.json({
+        subjectId,
+        suggestions: result.suggestions,
+        model: result.model,
+      });
+    } catch (err: unknown) {
+      const formatted = formatOcrError(err);
+      res.status(formatted.status).json({ error: formatted.message });
+    }
+  })
+);
+
+adminRouter.post(
   '/repeated-questions',
   requireContentWrite,
   asyncHandler(async (req, res) => {
@@ -1973,6 +2329,7 @@ adminRouter.post(
       : 'pending_review';
     const reviewerNotes = typeof req.body?.reviewerNotes === 'string' ? req.body.reviewerNotes : '';
     const status = isPublishStatus(req.body?.status) ? req.body.status : 'draft';
+    const aiSuggested = req.body?.aiSuggested === true;
 
     const allPyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
     const linkedPyqs = allPyqs.filter((q) => linkedPyqIds.includes(q.id));
@@ -2000,7 +2357,7 @@ adminRouter.post(
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: { id, ...result.value },
+      data: { id, ...result.value, aiSuggested },
     });
 
     await logAdminActivity({
@@ -2079,7 +2436,15 @@ adminRouter.put(
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: { id, ...result.value, createdAt: current.createdAt },
+      data: {
+        id,
+        ...result.value,
+        aiSuggested:
+          typeof req.body?.aiSuggested === 'boolean'
+            ? req.body.aiSuggested
+            : Boolean(current.aiSuggested),
+        createdAt: current.createdAt,
+      },
     });
 
     await logAdminActivity({

@@ -16,6 +16,7 @@ export type QuestionFormat =
   | 'very_short_answer'
   | 'short_answer'
   | 'long_answer'
+  | 'diagram_based'
   | 'case_study'
   | 'numerical'
   | 'descriptive'
@@ -204,10 +205,13 @@ export interface QuestionPaper {
   streamId: string;
   subjectId: string;
   examYear: number;
+  examName?: string;
   title: string;
   language: string;
+  totalMarks?: number;
   pdfAssetId: string;
   fileName: string;
+  extractedDraftCount?: number;
   verificationStatus: VerificationStatus;
   status: PublishStatus;
   createdAt: string;
@@ -244,13 +248,19 @@ export interface PyqQuestion {
   chapterId: string;
   topicId: string | null;
   examYear: number;
+  examName?: string;
   paperSetCode: string;
+  language?: string;
   questionText: string;
+  questionImageAssetId?: string;
   questionFormat: QuestionFormat;
+  options?: string[];
+  correctOptionIndex?: number | null;
   marks: number;
   answerText: string;
   explanationText: string;
   difficulty: DifficultyLevel;
+  sourcePaperId?: string;
   sourceType?: PyqSourceType;
   verificationStatus: VerificationStatus;
   status?: PublishStatus;
@@ -270,6 +280,7 @@ export interface RepeatedQuestionCluster {
   examYears: number[];
   linkedPyqIds: string[];
   adminVerified: boolean;
+  aiSuggested?: boolean;
   verificationStatus?: VerificationStatus;
   reviewerNotes: string;
   status?: PublishStatus;
@@ -538,14 +549,34 @@ export interface TestAttempt {
   richAttempt?: RichTestAttemptRecord;
 }
 
+export interface PyqAttemptRecord {
+  id: string;
+  studentId: string;
+  pyqId: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  subjectId: string;
+  chapterId: string;
+  examYear: number;
+  questionFormat: QuestionFormat;
+  selectedOptionIndex: number;
+  descriptiveResponse: string;
+  isCorrect: boolean | null;
+  markedForRevision: boolean;
+  completed: boolean;
+  modeUsed: LearningMode;
+  submittedAt: string;
+}
+
 export interface StudentBookmark {
   id: string;
   studentId: string;
-  resourceType: 'note' | 'pyq' | 'paper' | 'audio';
+  resourceType: 'note' | 'pyq' | 'paper' | 'audio' | 'pdf';
   resourceId: string;
   title: string;
   subjectId: string;
   chapterId: string;
+  revisionFlag?: boolean;
   createdAt: string;
 }
 

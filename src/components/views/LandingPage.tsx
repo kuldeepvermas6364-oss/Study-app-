@@ -264,7 +264,7 @@ export function LandingPage({ highContrast, onNavigate }: LandingPageProps) {
             <p className="text-sm leading-relaxed text-slate-600 dark:text-slate-300">
               Management of boards, Class 10 &amp; 12 streams, PDFs, 5-year PYQs, practice tests,
               stored assets, role assignments, and student accounts lives in a separate role-protected
-              Admin Portal with 19 dedicated management modules.
+              Admin Panel with 20 dedicated management modules.
             </p>
             <p className="text-xs text-slate-500 dark:text-slate-400">
               Backend authorization is enforced on <code className="font-mono">/api/admin/*</code> routes,
@@ -272,8 +272,8 @@ export function LandingPage({ highContrast, onNavigate }: LandingPageProps) {
             </p>
           </div>
           <div>
-            <Button variant="secondary" onClick={() => onNavigate('admin')}>
-              <span>Inspect Admin Portal Structure</span>
+            <Button variant="secondary" onClick={() => onNavigate('admin-login')}>
+              <span>Admin Login</span>
               <ArrowRight className="w-4 h-4" aria-hidden="true" />
             </Button>
           </div>
@@ -289,8 +289,7 @@ export function LandingPage({ highContrast, onNavigate }: LandingPageProps) {
             </h2>
             <p className="text-sm text-slate-600 dark:text-slate-300">
               Live status reported from <code className="font-mono text-xs">/api/health</code>. Core
-              database, auth, and file storage layers are connected via Firebase; optional cloud AI/OCR
-              integrations remain cleanly staged for Milestone 05.
+              database, auth, file storage, PDF OCR extraction, and 5-year PYQ workflows are connected via Firebase and Gemini.
             </p>
           </div>
           <div className="flex items-center gap-2 text-xs font-mono text-slate-600 dark:text-slate-400">

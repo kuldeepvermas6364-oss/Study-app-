@@ -1,16 +1,20 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit2,
   Eye,
   FileUp,
   Headphones,
+  Image as ImageIcon,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   Upload,
 } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import {
+  analyzeAdminRepeatedQuestions,
   createAdminAudioLesson,
   createAdminNote,
   createAdminPyq,
@@ -21,6 +25,8 @@ import {
   deleteAdminPyq,
   deleteAdminQuestionPaper,
   deleteAdminRepeatedCluster,
+  extractAdminPyqsFromPaper,
+  fetchAdminPyqAnalytics,
   importAdminPyqs,
   transitionAdminPublishingStatus,
   updateAdminAudioLesson,
@@ -34,6 +40,11 @@ import {
   ALLOWED_QUESTION_FORMATS,
   ALLOWED_VERIFICATION_STATUSES,
 } from '../../shared/domain/adminValidation.ts';
+import {
+  enrichRepeatedClusters,
+  type BoardFiveYearWindow,
+  type BoardPyqAnalyticsSummary,
+} from '../../shared/domain/pyqEngine.ts';
 import type {
   AudioContentItem,
   DifficultyLevel,
@@ -50,7 +61,12 @@ import type {
 } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
+import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import type { CurriculumDataBundle } from './AdminCurriculumManagers.tsx';
+import {
+  extractTextLayerFromPdfAsset,
+  runGeminiOcrOnPdfPages,
+} from './AdminPdfLibraryManager.tsx';
 import {
   AssetPreviewModal,
   DeleteConfirmBar,
@@ -536,19 +552,53 @@ export function PyqManager({
   const [chapterId, setChapterId] = useState(data.chapters[0]?.id ?? '');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [examYear, setExamYear] = useState(new Date().getFullYear() - 1);
+  const [examName, setExamName] = useState('');
   const [paperSetCode, setPaperSetCode] = useState('SET-1');
+  const [language, setLanguage] = useState('English');
+  const [sourcePaperId, setSourcePaperId] = useState('');
   const [questionFormat, setQuestionFormat] = useState<QuestionFormat>('short_answer');
   const [marks, setMarks] = useState(3);
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
   const [questionText, setQuestionText] = useState('');
+  const [questionImageAssetId, setQuestionImageAssetId] = useState('');
+  const [previewImageId, setPreviewImageId] = useState<string | null>(null);
+  const [mcqOptions, setMcqOptions] = useState<string[]>(['', '', '', '']);
+  const [correctOptionIndex, setCorrectOptionIndex] = useState<number>(0);
   const [answerText, setAnswerText] = useState('');
   const [explanationText, setExplanationText] = useState('');
   const [verificationStatus, setVerificationStatus] =
     useState<VerificationStatus>('pending_review');
   const [status, setStatus] = useState<PublishStatus>('draft');
+  const [duplicateConflictMsg, setDuplicateConflictMsg] = useState<string | null>(null);
+  const [allowDuplicate, setAllowDuplicate] = useState(false);
+
   const [importText, setImportText] = useState('');
+  const [uploadingImage, setUploadingImage] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
+
+  // Admin PYQ filters & analytics
+  const [filterSubjectId, setFilterSubjectId] = useState('');
+  const [filterYear, setFilterYear] = useState('');
+  const [filterVerStatus, setFilterVerStatus] = useState<string>('all');
+  const [analytics, setAnalytics] = useState<{
+    summary: BoardPyqAnalyticsSummary;
+    boardWindows: Array<BoardFiveYearWindow & { boardCode: string; boardName: string }>;
+  } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminPyqAnalytics(token)
+      .then((res) => {
+        if (active) setAnalytics(res);
+      })
+      .catch(() => {
+        // Keep UI responsive even if analytics refresh fails temporarily
+      });
+    return () => {
+      active = false;
+    };
+  }, [token, data.pyqs.length, data.papers.length]);
 
   const activeChapter =
     data.chapters.find((c) => c.id === chapterId) ?? data.chapters[0] ?? null;
@@ -556,14 +606,53 @@ export function PyqManager({
     ? data.subjects.find((s) => s.id === activeChapter.subjectId) ?? null
     : null;
 
-  const handleSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const subjectPapers = activeSubject
+    ? data.papers.filter((p) => p.subjectId === activeSubject.id)
+    : data.papers;
+
+  const resetForm = () => {
+    setEditingId(null);
+    setExamName('');
+    setLanguage('English');
+    setSourcePaperId('');
+    setQuestionImageAssetId('');
+    setMcqOptions(['', '', '', '']);
+    setCorrectOptionIndex(0);
+    setQuestionText('');
+    setAnswerText('');
+    setExplanationText('');
+    setVerificationStatus('pending_review');
+    setStatus('draft');
+    setDuplicateConflictMsg(null);
+    setAllowDuplicate(false);
+  };
+
+  const handleUploadQuestionImage = async (file: File | null) => {
+    if (!file) return;
+    setUploadingImage(true);
+    try {
+      const res = await uploadAdminAsset(token, 'image', file);
+      setQuestionImageAssetId(res.assetId);
+      onFeedback(`Uploaded question diagram/image "${res.fileName}".`);
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Diagram upload failed.', true);
+    } finally {
+      setUploadingImage(false);
+    }
+  };
+
+  const submitPyqPayload = async (forceAllowDuplicate: boolean) => {
     if (!activeChapter || !activeSubject) {
       onFeedback('Select a chapter first.', true);
       return;
     }
     setBusy(true);
+    setDuplicateConflictMsg(null);
     try {
+      const cleanedOptions =
+        questionFormat === 'mcq'
+          ? mcqOptions.map((o) => o.trim()).filter(Boolean)
+          : [];
       const payload = {
         boardId: activeSubject.boardId,
         classLevel: activeSubject.classLevel,
@@ -572,16 +661,26 @@ export function PyqManager({
         chapterId: activeChapter.id,
         topicId: '',
         examYear,
+        examName,
         paperSetCode,
+        language,
         questionText,
+        questionImageAssetId,
         questionFormat,
+        options: cleanedOptions,
+        correctOptionIndex:
+          questionFormat === 'mcq' && cleanedOptions.length >= 2
+            ? Math.min(Math.max(0, correctOptionIndex), cleanedOptions.length - 1)
+            : null,
         marks,
         answerText,
         explanationText,
         difficulty,
+        sourcePaperId,
         sourceType: 'manual',
         verificationStatus,
         status,
+        allowDuplicate: forceAllowDuplicate,
       };
       if (editingId) {
         await updateAdminPyq(token, editingId, payload);
@@ -590,16 +689,22 @@ export function PyqManager({
         await createAdminPyq(token, payload);
         onFeedback('Created PYQ entry.');
       }
-      setEditingId(null);
-      setQuestionText('');
-      setAnswerText('');
-      setExplanationText('');
+      resetForm();
       await onRefresh();
     } catch (err: unknown) {
-      onFeedback(err instanceof Error ? err.message : 'Unable to save PYQ.', true);
+      const msg = err instanceof Error ? err.message : 'Unable to save PYQ.';
+      if (/duplicate/i.test(msg)) {
+        setDuplicateConflictMsg(msg);
+      }
+      onFeedback(msg, true);
     } finally {
       setBusy(false);
     }
+  };
+
+  const handleSubmit = async (e: FormEvent) => {
+    e.preventDefault();
+    await submitPyqPayload(allowDuplicate);
   };
 
   const handleImport = async (e: FormEvent) => {
@@ -614,11 +719,17 @@ export function PyqManager({
         subjectId: activeSubject.id,
         chapterId: activeChapter.id,
         examYear,
+        examName,
+        language,
         rawText: importText,
       });
       setImportText('');
+      const skippedMsg =
+        res.skippedDuplicateCount && res.skippedDuplicateCount > 0
+          ? ` (${res.skippedDuplicateCount} duplicate matches skipped)`
+          : '';
       onFeedback(
-        `Imported ${res.importedCount} questions strictly as Pending Review drafts (never auto-published).`
+        `Imported ${res.importedCount} questions strictly as Pending Review drafts${skippedMsg}.`
       );
       await onRefresh();
     } catch (err: unknown) {
@@ -628,12 +739,88 @@ export function PyqManager({
     }
   };
 
+  const filteredPyqs = data.pyqs.filter((q) => {
+    if (filterSubjectId && q.subjectId !== filterSubjectId) return false;
+    if (filterYear && String(q.examYear) !== filterYear) return false;
+    if (filterVerStatus !== 'all' && q.verificationStatus !== filterVerStatus) return false;
+    return true;
+  });
+
+  const availableYears = Array.from(new Set(data.pyqs.map((q) => q.examYear))).sort(
+    (a, b) => b - a
+  );
+
   return (
     <div className="space-y-6">
+      {previewImageId && (
+        <AssetPreviewModal
+          assetId={previewImageId}
+          title="Question Diagram Preview"
+          kind="image"
+          token={token}
+          onClose={() => setPreviewImageId(null)}
+        />
+      )}
+
+      {/* Evidence-Based 5-Year PYQ Analytics Strip */}
+      {analytics && (
+        <SurfacePanel highContrast={highContrast} className="space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+              5-Year Board PYQ Coverage & Verification Summary
+            </h2>
+            <span className="text-xs font-mono text-slate-500 dark:text-slate-400">
+              Verified & Published: {analytics.summary.verifiedPublishedPyqs} · Pending Review:{' '}
+              {analytics.summary.pendingReviewPyqs} · Papers: {analytics.summary.verifiedPapers}/
+              {analytics.summary.verifiedPapers + analytics.summary.pendingReviewPapers}
+            </span>
+          </div>
+          {analytics.boardWindows.length > 0 && (
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5">
+              {analytics.boardWindows.map((w) => (
+                <div
+                  key={w.boardId}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 px-3 py-2 text-xs space-y-1 bg-slate-50/60 dark:bg-slate-950/60"
+                >
+                  <div className="font-semibold text-slate-900 dark:text-slate-100">
+                    {w.boardCode} — {w.boardName}
+                  </div>
+                  <div className="text-slate-600 dark:text-slate-300">
+                    {w.latestExamYear ? (
+                      <>
+                        5-Yr Window:{' '}
+                        <span className="font-mono">
+                          {w.windowYears[w.windowYears.length - 1]}–{w.latestExamYear}
+                        </span>{' '}
+                        · Available: {w.availableYears.join(', ') || 'None'}
+                      </>
+                    ) : (
+                      'No verified papers or PYQs added yet.'
+                    )}
+                  </div>
+                  {w.missingYears.length > 0 && (
+                    <div className="text-amber-700 dark:text-amber-300">
+                      Missing years in window: {w.missingYears.join(', ')}
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
       <SurfacePanel highContrast={highContrast} className="space-y-4">
-        <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-          {editingId ? 'Edit PYQ Question' : 'Add Previous Year Question (PYQ)'}
-        </h2>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+            {editingId ? 'Edit PYQ Question' : 'Add Previous Year Question (PYQ)'}
+          </h2>
+          {editingId && (
+            <Button variant="secondary" onClick={resetForm}>
+              Cancel Edit
+            </Button>
+          )}
+        </div>
 
         <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="sm:col-span-2 space-y-1">
@@ -671,6 +858,54 @@ export function PyqManager({
               onChange={(e) => setExamYear(Number(e.target.value))}
               className={INPUT_CLASS}
             />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="pyq-exam-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Exam / Series Name
+            </label>
+            <input
+              id="pyq-exam-name"
+              value={examName}
+              onChange={(e) => setExamName(e.target.value)}
+              placeholder="e.g. Board Annual Exam / Compartment"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="pyq-lang" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Language
+            </label>
+            <select
+              id="pyq-lang"
+              value={language}
+              onChange={(e) => setLanguage(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="English">English</option>
+              <option value="Hindi">Hindi</option>
+              <option value="Bilingual">Bilingual</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="pyq-paper-link" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Official Source Paper (Optional)
+            </label>
+            <select
+              id="pyq-paper-link"
+              value={sourcePaperId}
+              onChange={(e) => setSourcePaperId(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="">None linked</option>
+              {subjectPapers.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.examYear} — {p.title}
+                </option>
+              ))}
+            </select>
           </div>
 
           <div className="space-y-1">
@@ -772,7 +1007,7 @@ export function PyqManager({
 
           <div className="sm:col-span-3 space-y-1">
             <label htmlFor="pyq-qtext" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Question Text *
+              Question Text * (English or Hindi Devanagari supported)
             </label>
             <textarea
               id="pyq-qtext"
@@ -784,10 +1019,74 @@ export function PyqManager({
             />
           </div>
 
+          {/* Optional Diagram / Figure Attachment */}
+          <div className="sm:col-span-3 flex flex-wrap items-center gap-3">
+            <label
+              htmlFor="pyq-diagram-upload"
+              className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+            >
+              <ImageIcon className="w-4 h-4" aria-hidden="true" />
+              <span>{uploadingImage ? 'Uploading Image...' : 'Attach Diagram / Image (Optional)'}</span>
+              <input
+                id="pyq-diagram-upload"
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/svg+xml"
+                onChange={(e) => void handleUploadQuestionImage(e.target.files?.[0] ?? null)}
+                className="sr-only"
+              />
+            </label>
+            {questionImageAssetId && (
+              <>
+                <Button variant="secondary" onClick={() => setPreviewImageId(questionImageAssetId)}>
+                  <Eye className="w-4 h-4" aria-hidden="true" />
+                  <span>Preview Diagram</span>
+                </Button>
+                <Button variant="secondary" onClick={() => setQuestionImageAssetId('')}>
+                  Remove Diagram
+                </Button>
+              </>
+            )}
+          </div>
+
+          {/* MCQ Options Builder */}
+          {questionFormat === 'mcq' && (
+            <div className="sm:col-span-3 rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3 bg-slate-50/70 dark:bg-slate-950/60">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+                  MCQ Answer Options (Select Correct Option)
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                {mcqOptions.map((opt, idx) => (
+                  <div key={idx} className="flex items-center gap-2">
+                    <input
+                      type="radio"
+                      name="pyq-mcq-correct"
+                      checked={correctOptionIndex === idx}
+                      onChange={() => setCorrectOptionIndex(idx)}
+                      aria-label={`Mark option ${idx + 1} as correct`}
+                      className="w-4 h-4 shrink-0"
+                    />
+                    <input
+                      value={opt}
+                      onChange={(e) => {
+                        const next = [...mcqOptions];
+                        next[idx] = e.target.value;
+                        setMcqOptions(next);
+                      }}
+                      placeholder={`Option ${String.fromCharCode(65 + idx)}`}
+                      className={INPUT_CLASS}
+                    />
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
           <div className="sm:col-span-3 grid grid-cols-1 sm:grid-cols-2 gap-4">
             <div className="space-y-1">
               <label htmlFor="pyq-ans" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Answer Key
+                Verified Answer Key
               </label>
               <textarea
                 id="pyq-ans"
@@ -800,7 +1099,7 @@ export function PyqManager({
 
             <div className="space-y-1">
               <label htmlFor="pyq-exp" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Step-by-Step Explanation
+                Step-by-Step Explanation / Marking Scheme
               </label>
               <textarea
                 id="pyq-exp"
@@ -812,7 +1111,35 @@ export function PyqManager({
             </div>
           </div>
 
-          <div className="sm:col-span-3">
+          {duplicateConflictMsg && (
+            <div
+              role="alert"
+              className="sm:col-span-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/50 p-3 flex flex-wrap items-center justify-between gap-3 text-xs text-amber-950 dark:text-amber-200"
+            >
+              <div className="flex items-start gap-2">
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{duplicateConflictMsg}</span>
+              </div>
+              <Button
+                variant="secondary"
+                disabled={busy}
+                onClick={() => void submitPyqPayload(true)}
+              >
+                Save Anyway as Distinct Question
+              </Button>
+            </div>
+          )}
+
+          <div className="sm:col-span-3 flex flex-wrap items-center justify-between gap-3">
+            <label className="inline-flex items-center gap-2 text-xs text-slate-600 dark:text-slate-300 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={allowDuplicate}
+                onChange={(e) => setAllowDuplicate(e.target.checked)}
+                className="w-4 h-4"
+              />
+              <span>Allow duplicate bypass if intentionally saving a separate set variant</span>
+            </label>
             <Button type="submit" variant="primary" disabled={busy || !activeChapter}>
               <Plus className="w-4 h-4" aria-hidden="true" />
               <span>{busy ? 'Saving...' : editingId ? 'Update PYQ' : 'Save PYQ'}</span>
@@ -835,7 +1162,7 @@ export function PyqManager({
             rows={4}
             value={importText}
             onChange={(e) => setImportText(e.target.value)}
-            placeholder="Paste one question per line (e.g. Q1. State Gauss's Law in electrostatics [3 marks]). Imported entries remain Pending Review until manually verified."
+            placeholder="Paste one question per line (e.g. Q1. State Gauss's Law in electrostatics [3 marks]). Duplicate matches are skipped and new entries remain Pending Review until verified."
             className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
           />
           <Button type="submit" variant="secondary" disabled={busy || !importText.trim() || !activeChapter}>
@@ -844,16 +1171,58 @@ export function PyqManager({
         </form>
       </SurfacePanel>
 
-      {/* List PYQs */}
-      <SurfacePanel highContrast={highContrast} className="space-y-3">
-        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          PYQ Bank ({data.pyqs.length})
-        </h3>
-        {data.pyqs.length === 0 ? (
-          <p className="text-sm text-slate-600 dark:text-slate-300">No PYQs recorded yet.</p>
+      {/* List PYQs with Filters */}
+      <SurfacePanel highContrast={highContrast} className="space-y-4">
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            PYQ Bank ({filteredPyqs.length} of {data.pyqs.length})
+          </h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <select
+              aria-label="Filter PYQs by Subject"
+              value={filterSubjectId}
+              onChange={(e) => setFilterSubjectId(e.target.value)}
+              className="min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Subjects</option>
+              {data.subjects.map((s) => (
+                <option key={s.id} value={s.id}>
+                  Class {s.classLevel} · {s.name}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter PYQs by Year"
+              value={filterYear}
+              onChange={(e) => setFilterYear(e.target.value)}
+              className="min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="">All Years</option>
+              {availableYears.map((y) => (
+                <option key={y} value={String(y)}>
+                  {y}
+                </option>
+              ))}
+            </select>
+            <select
+              aria-label="Filter PYQs by Verification Status"
+              value={filterVerStatus}
+              onChange={(e) => setFilterVerStatus(e.target.value)}
+              className="min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+            >
+              <option value="all">All Verification States</option>
+              <option value="verified">Verified</option>
+              <option value="pending_review">Pending Review</option>
+              <option value="rejected">Rejected</option>
+            </select>
+          </div>
+        </div>
+
+        {filteredPyqs.length === 0 ? (
+          <p className="text-sm text-slate-600 dark:text-slate-300">No PYQs match the selected filters.</p>
         ) : (
           <div className="space-y-2.5">
-            {data.pyqs.map((q) => (
+            {filteredPyqs.map((q) => (
               <div
                 key={q.id}
                 className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
@@ -862,12 +1231,42 @@ export function PyqManager({
                   <div className="space-y-1 flex-1 min-w-0">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-400">
-                        {q.examYear} · {q.marks}m
+                        {q.examYear} · {q.marks}m · {q.questionFormat.replace(/_/g, ' ')}
                       </span>
+                      {q.language && (
+                        <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                          {q.language}
+                        </span>
+                      )}
+                      {q.questionImageAssetId && (
+                        <button
+                          type="button"
+                          onClick={() => setPreviewImageId(q.questionImageAssetId || null)}
+                          className="text-[11px] font-medium text-blue-700 dark:text-blue-400 underline cursor-pointer"
+                        >
+                          View Diagram
+                        </button>
+                      )}
                       <VerificationTag status={q.verificationStatus} />
                       <StatusTag status={q.status} />
                     </div>
                     <p className="text-sm text-slate-900 dark:text-slate-100">{q.questionText}</p>
+                    {q.questionFormat === 'mcq' && Array.isArray(q.options) && q.options.length > 0 && (
+                      <ul className="grid grid-cols-1 sm:grid-cols-2 gap-1 pt-1 text-xs text-slate-600 dark:text-slate-300">
+                        {q.options.map((opt, idx) => (
+                          <li
+                            key={idx}
+                            className={
+                              q.correctOptionIndex === idx
+                                ? 'font-semibold text-teal-700 dark:text-teal-300'
+                                : ''
+                            }
+                          >
+                            {String.fromCharCode(65 + idx)}. {opt}
+                          </li>
+                        ))}
+                      </ul>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     {q.verificationStatus !== 'verified' && (
@@ -898,12 +1297,25 @@ export function PyqManager({
                     </Button>
                     <Button
                       variant="secondary"
+                      aria-label={`Edit PYQ ${q.examYear}`}
                       onClick={() => {
                         setEditingId(q.id);
                         setChapterId(q.chapterId);
                         setExamYear(q.examYear);
+                        setExamName(q.examName ?? '');
                         setPaperSetCode(q.paperSetCode);
+                        setLanguage(q.language ?? 'English');
+                        setSourcePaperId(q.sourcePaperId ?? '');
                         setQuestionFormat(q.questionFormat);
+                        setQuestionImageAssetId(q.questionImageAssetId ?? '');
+                        const padded = Array.isArray(q.options) ? [...q.options] : [];
+                        while (padded.length < 4) padded.push('');
+                        setMcqOptions(padded.slice(0, 4));
+                        setCorrectOptionIndex(
+                          typeof q.correctOptionIndex === 'number' && q.correctOptionIndex >= 0
+                            ? q.correctOptionIndex
+                            : 0
+                        );
                         setMarks(q.marks);
                         setDifficulty(q.difficulty);
                         setQuestionText(q.questionText);
@@ -911,11 +1323,16 @@ export function PyqManager({
                         setExplanationText(q.explanationText);
                         setVerificationStatus(q.verificationStatus);
                         setStatus(q.status ?? 'draft');
+                        setDuplicateConflictMsg(null);
                       }}
                     >
                       <Edit2 className="w-4 h-4" aria-hidden="true" />
                     </Button>
-                    <Button variant="secondary" onClick={() => setDeleteId(q.id)}>
+                    <Button
+                      variant="secondary"
+                      aria-label={`Delete PYQ ${q.examYear}`}
+                      onClick={() => setDeleteId(q.id)}
+                    >
                       <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
                     </Button>
                   </div>
@@ -948,7 +1365,7 @@ export function PyqManager({
 }
 
 // ---------------------------------------------------------------------------
-// 9. Question Paper Management (PDF Upload + Preview + Verify)
+// 9. Question Paper Management (PDF Upload + Preview + Extraction + Verify)
 // ---------------------------------------------------------------------------
 
 export function QuestionPaperManager({
@@ -960,8 +1377,10 @@ export function QuestionPaperManager({
 }: ContentManagerProps) {
   const [subjectId, setSubjectId] = useState(data.subjects[0]?.id ?? '');
   const [examYear, setExamYear] = useState(new Date().getFullYear() - 1);
+  const [examName, setExamName] = useState('');
   const [title, setTitle] = useState('');
   const [language, setLanguage] = useState('English');
+  const [totalMarks, setTotalMarks] = useState(70);
   const [pdfAssetId, setPdfAssetId] = useState('');
   const [fileName, setFileName] = useState('');
   const [uploading, setUploading] = useState(false);
@@ -969,6 +1388,8 @@ export function QuestionPaperManager({
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
   const [busy, setBusy] = useState(false);
+  const [extractingPaperId, setExtractingPaperId] = useState<string | null>(null);
+  const [extractStatusLabel, setExtractStatusLabel] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewPaper, setPreviewPaper] = useState<QuestionPaper | null>(null);
 
@@ -1012,13 +1433,16 @@ export function QuestionPaperManager({
         streamId: activeSubject.streamId,
         subjectId: activeSubject.id,
         examYear,
+        examName,
         title,
         language,
+        totalMarks,
         pdfAssetId,
         fileName,
         verificationStatus: 'pending_review',
         status: 'draft',
       });
+      setExamName('');
       setTitle('');
       setPdfAssetId('');
       setFileName('');
@@ -1031,14 +1455,68 @@ export function QuestionPaperManager({
     }
   };
 
+  const handleExtractPyqsFromPaper = async (paper: QuestionPaper) => {
+    setExtractingPaperId(paper.id);
+    setExtractStatusLabel('Inspecting question paper PDF text layer...');
+    try {
+      const textLayer = await extractTextLayerFromPdfAsset({
+        token,
+        assetId: paper.pdfAssetId,
+        maxPages: 12,
+        onPageProgress: (cur, tot) =>
+          setExtractStatusLabel(`Reading PDF text layer (page ${cur} of ${tot})...`),
+      });
+
+      let rawText = textLayer.text;
+      if (!textLayer.hasReadableText) {
+        setExtractStatusLabel('Scanned PDF detected — running Gemini Vision OCR on pages...');
+        const ocrResult = await runGeminiOcrOnPdfPages({
+          token,
+          assetId: paper.pdfAssetId,
+          startPage: 1,
+          endPage: Math.min(6, textLayer.pageCount),
+          languageHint: paper.language || 'English',
+          onPageProgress: (cur, tot) =>
+            setExtractStatusLabel(`Gemini OCR extracting page ${cur} of ${tot}...`),
+        });
+        rawText = ocrResult.markdown;
+      }
+
+      if (!rawText.trim()) {
+        onFeedback('No readable text could be extracted from this PDF paper.', true);
+        return;
+      }
+
+      setExtractStatusLabel('Extracting structured PYQ drafts for Admin review...');
+      const extracted = await extractAdminPyqsFromPaper(token, {
+        paperId: paper.id,
+        rawText,
+      });
+
+      onFeedback(
+        `Extracted ${extracted.extractedCount} PYQ drafts into Pending Review (${extracted.skippedDuplicateCount} duplicates skipped). Original PDF preserved untouched.`
+      );
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(
+        err instanceof Error ? err.message : 'Unable to extract PYQs from question paper.',
+        true
+      );
+    } finally {
+      setExtractingPaperId(null);
+      setExtractStatusLabel('');
+    }
+  };
+
   return (
     <div className="space-y-6">
       {previewPaper && (
-        <AssetPreviewModal
+        <PdfReaderModal
           assetId={previewPaper.pdfAssetId}
           title={`${previewPaper.examYear} — ${previewPaper.title}`}
-          kind="pdf"
+          allowDownload={true}
           token={token}
+          ttsEnabled={false}
           onClose={() => setPreviewPaper(null)}
         />
       )}
@@ -1097,13 +1575,45 @@ export function QuestionPaperManager({
           </div>
 
           <div className="space-y-1">
+            <label htmlFor="qp-exam-name" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Exam Name / Set
+            </label>
+            <input
+              id="qp-exam-name"
+              value={examName}
+              onChange={(e) => setExamName(e.target.value)}
+              placeholder="e.g. Annual Board Exam Set-1"
+              className={INPUT_CLASS}
+            />
+          </div>
+
+          <div className="space-y-1">
             <label htmlFor="qp-lang" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Language
             </label>
-            <input
+            <select
               id="qp-lang"
               value={language}
               onChange={(e) => setLanguage(e.target.value)}
+              className={INPUT_CLASS}
+            >
+              <option value="English">English</option>
+              <option value="Hindi">Hindi</option>
+              <option value="Bilingual">Bilingual</option>
+            </select>
+          </div>
+
+          <div className="space-y-1">
+            <label htmlFor="qp-total-marks" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+              Total Marks
+            </label>
+            <input
+              id="qp-total-marks"
+              type="number"
+              min={10}
+              max={200}
+              value={totalMarks}
+              onChange={(e) => setTotalMarks(Number(e.target.value))}
               className={INPUT_CLASS}
             />
           </div>
@@ -1158,9 +1668,17 @@ export function QuestionPaperManager({
       </SurfacePanel>
 
       <SurfacePanel highContrast={highContrast} className="space-y-3">
-        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          Uploaded Question Papers ({data.papers.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            Uploaded Question Papers ({data.papers.length})
+          </h3>
+          {extractStatusLabel && (
+            <span role="status" className="text-xs font-medium text-blue-700 dark:text-blue-400">
+              {extractStatusLabel}
+            </span>
+          )}
+        </div>
+
         {data.papers.length === 0 ? (
           <p className="text-sm text-slate-600 dark:text-slate-300">No question papers uploaded yet.</p>
         ) : (
@@ -1180,13 +1698,28 @@ export function QuestionPaperManager({
                       <StatusTag status={p.status} />
                     </div>
                     <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Year: {p.examYear} · Language: {p.language} · File: {p.fileName}
+                      Year: {p.examYear} · Language: {p.language}
+                      {p.totalMarks ? ` · ${p.totalMarks} Marks` : ''}
+                      {typeof p.extractedDraftCount === 'number' && p.extractedDraftCount > 0
+                        ? ` · ${p.extractedDraftCount} Extracted PYQ Drafts`
+                        : ''}
+                      {' · '}File: {p.fileName}
                     </p>
                   </div>
                   <div className="flex flex-wrap items-center gap-2">
                     <Button variant="secondary" onClick={() => setPreviewPaper(p)}>
                       <Eye className="w-4 h-4" aria-hidden="true" />
                       <span>Preview PDF</span>
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={extractingPaperId !== null}
+                      onClick={() => void handleExtractPyqsFromPaper(p)}
+                    >
+                      <Sparkles className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+                      <span>
+                        {extractingPaperId === p.id ? 'Extracting...' : 'Extract PYQ Drafts'}
+                      </span>
                     </Button>
                     {p.verificationStatus !== 'verified' && (
                       <Button
@@ -1222,7 +1755,11 @@ export function QuestionPaperManager({
                     >
                       {p.status === 'published' ? 'Unpublish' : 'Publish'}
                     </Button>
-                    <Button variant="secondary" onClick={() => setDeleteId(p.id)}>
+                    <Button
+                      variant="secondary"
+                      aria-label={`Delete question paper ${p.title}`}
+                      onClick={() => setDeleteId(p.id)}
+                    >
                       <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
                     </Button>
                   </div>
@@ -1258,6 +1795,13 @@ export function QuestionPaperManager({
 // 10. Repeated Question Management (Verified PYQs Only, Separated Categories)
 // ---------------------------------------------------------------------------
 
+interface AiClusterCandidate {
+  category: PyqRepetitionCategory;
+  canonicalConceptTitle: string;
+  linkedPyqIds: string[];
+  rationale: string;
+}
+
 export function RepeatedQuestionManager({
   highContrast,
   token,
@@ -1270,6 +1814,8 @@ export function RepeatedQuestionManager({
   const [canonicalConceptTitle, setCanonicalConceptTitle] = useState('');
   const [reviewerNotes, setReviewerNotes] = useState('');
   const [selectedPyqIds, setSelectedPyqIds] = useState<string[]>([]);
+  const [analyzing, setAnalyzing] = useState(false);
+  const [aiCandidates, setAiCandidates] = useState<AiClusterCandidate[]>([]);
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
 
@@ -1278,10 +1824,75 @@ export function RepeatedQuestionManager({
     (q) => q.subjectId === activeSubjectId && q.verificationStatus === 'verified'
   );
 
+  const enrichedAll = enrichRepeatedClusters({
+    clusters: data.clusters,
+    pyqs: data.pyqs,
+    papers: data.papers,
+  });
+  const enrichedById = new Map(
+    [
+      ...enrichedAll.exactRepeat,
+      ...enrichedAll.similarWording,
+      ...enrichedAll.repeatedConcept,
+    ].map((c) => [c.id, c])
+  );
+
   const togglePyq = (id: string) => {
     setSelectedPyqIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+  };
+
+  const handleAnalyzeWithAi = async () => {
+    if (!activeSubjectId) return;
+    setAnalyzing(true);
+    try {
+      const res = await analyzeAdminRepeatedQuestions(token, activeSubjectId);
+      setAiCandidates(res.suggestions);
+      if (res.suggestions.length === 0) {
+        onFeedback('AI found no new repeated clusters among verified PYQs in this subject.');
+      } else {
+        onFeedback(
+          `Found ${res.suggestions.length} candidate cluster suggestions for human review (never auto-published).`
+        );
+      }
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to analyze repeated questions.', true);
+    } finally {
+      setAnalyzing(false);
+    }
+  };
+
+  const handleSaveCandidate = async (
+    cand: AiClusterCandidate,
+    idx: number,
+    publishNow: boolean
+  ) => {
+    setBusy(true);
+    try {
+      await createAdminRepeatedCluster(token, {
+        subjectId: activeSubjectId,
+        chapterId: '',
+        category: cand.category,
+        canonicalConceptTitle: cand.canonicalConceptTitle,
+        linkedPyqIds: cand.linkedPyqIds,
+        verificationStatus: publishNow ? 'verified' : 'pending_review',
+        reviewerNotes: cand.rationale,
+        status: publishNow ? 'published' : 'draft',
+        aiSuggested: true,
+      });
+      setAiCandidates((prev) => prev.filter((_, i) => i !== idx));
+      onFeedback(
+        publishNow
+          ? 'Approved and published verified repeated-question cluster.'
+          : 'Saved candidate cluster as Pending Review draft.'
+      );
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to save suggested cluster.', true);
+    } finally {
+      setBusy(false);
+    }
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -1313,14 +1924,81 @@ export function RepeatedQuestionManager({
   return (
     <div className="space-y-6">
       <SurfacePanel highContrast={highContrast} className="space-y-4">
-        <div className="space-y-1">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-            Repeated Question Clusters (Verified PYQs Only)
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            Exact repeats, similar-wording variants, and repeated concepts remain strictly separated. Repeat counts derive automatically from linked verified PYQs.
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+              Repeated Question Clusters (Verified PYQs Only)
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Exact repeats, similar-wording variants, and repeated concepts remain strictly separated. Repeat counts and per-year marks derive automatically from linked verified PYQs.
+            </p>
+          </div>
+          <Button
+            variant="secondary"
+            disabled={analyzing || verifiedSubjectPyqs.length < 2}
+            onClick={() => void handleAnalyzeWithAi()}
+          >
+            <Sparkles className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            <span>{analyzing ? 'Analyzing Verified PYQs...' : 'Suggest Clusters via AI Review'}</span>
+          </Button>
         </div>
+
+        {/* AI Suggestion Review Queue */}
+        {aiCandidates.length > 0 && (
+          <div className="rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-4 space-y-3">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              AI-Suggested Candidate Clusters (Requires Human Review)
+            </h3>
+            <div className="space-y-2.5">
+              {aiCandidates.map((cand, idx) => (
+                <div
+                  key={`${cand.canonicalConceptTitle}-${idx}`}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-400">
+                      {cand.category.replace(/_/g, ' ')}
+                    </span>
+                    <span className="text-xs text-slate-500 dark:text-slate-400">
+                      {cand.linkedPyqIds.length} verified PYQs linked
+                    </span>
+                  </div>
+                  <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                    {cand.canonicalConceptTitle}
+                  </p>
+                  {cand.rationale && (
+                    <p className="text-xs text-slate-600 dark:text-slate-300">{cand.rationale}</p>
+                  )}
+                  <div className="flex flex-wrap items-center gap-2 pt-1">
+                    <Button
+                      variant="primary"
+                      disabled={busy}
+                      onClick={() => void handleSaveCandidate(cand, idx, true)}
+                    >
+                      Approve & Publish
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() => void handleSaveCandidate(cand, idx, false)}
+                    >
+                      Save Pending Review
+                    </Button>
+                    <Button
+                      variant="secondary"
+                      disabled={busy}
+                      onClick={() =>
+                        setAiCandidates((prev) => prev.filter((_, i) => i !== idx))
+                      }
+                    >
+                      Dismiss
+                    </Button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
 
         <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1">
@@ -1333,6 +2011,7 @@ export function RepeatedQuestionManager({
               onChange={(e) => {
                 setSubjectId(e.target.value);
                 setSelectedPyqIds([]);
+                setAiCandidates([]);
               }}
               className={INPUT_CLASS}
             >
@@ -1436,51 +2115,71 @@ export function RepeatedQuestionManager({
           </p>
         ) : (
           <div className="space-y-2.5">
-            {data.clusters.map((c) => (
-              <div
-                key={c.id}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
-              >
-                <div className="flex flex-wrap items-center justify-between gap-3">
-                  <div className="space-y-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-400">
-                        {c.category.replace(/_/g, ' ')}
-                      </span>
-                      <VerificationTag status={c.verificationStatus} />
-                      <StatusTag status={c.status} />
+            {data.clusters.map((c) => {
+              const enriched = enrichedById.get(c.id);
+              return (
+                <div
+                  key={c.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+                >
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div className="space-y-1 flex-1 min-w-0">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-mono text-xs font-semibold text-blue-700 dark:text-blue-400">
+                          {c.category.replace(/_/g, ' ')}
+                        </span>
+                        <VerificationTag status={c.verificationStatus} />
+                        <StatusTag status={c.status} />
+                      </div>
+                      <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                        {c.canonicalConceptTitle}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Verified Appearances: {enriched?.appearanceCount ?? c.appearanceCount} · Years:{' '}
+                        {(enriched?.examYears ?? c.examYears).join(', ')}
+                      </p>
+                      {enriched && enriched.marksByYear.length > 0 && (
+                        <div className="flex flex-wrap gap-2 pt-1">
+                          {enriched.marksByYear.map((m) => (
+                            <span
+                              key={m.pyqId}
+                              className="text-[11px] font-mono px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200"
+                            >
+                              {m.year}: {m.marks}m ({m.paperTitle || m.paperSetCode})
+                            </span>
+                          ))}
+                        </div>
+                      )}
                     </div>
-                    <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
-                      {c.canonicalConceptTitle}
-                    </p>
-                    <p className="text-xs text-slate-600 dark:text-slate-300">
-                      Verified Appearances: {c.appearanceCount} · Years: {c.examYears.join(', ')}
-                    </p>
+                    <Button
+                      variant="secondary"
+                      aria-label={`Delete cluster ${c.canonicalConceptTitle}`}
+                      onClick={() => setDeleteId(c.id)}
+                    >
+                      <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
+                    </Button>
                   </div>
-                  <Button variant="secondary" onClick={() => setDeleteId(c.id)}>
-                    <Trash2 className="w-4 h-4 text-red-600" aria-hidden="true" />
-                  </Button>
+                  {deleteId === c.id && (
+                    <DeleteConfirmBar
+                      itemLabel={c.canonicalConceptTitle}
+                      busy={busy}
+                      onCancel={() => setDeleteId(null)}
+                      onConfirm={async () => {
+                        setBusy(true);
+                        try {
+                          await deleteAdminRepeatedCluster(token, c.id);
+                          setDeleteId(null);
+                          onFeedback('Cluster deleted.');
+                          await onRefresh();
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    />
+                  )}
                 </div>
-                {deleteId === c.id && (
-                  <DeleteConfirmBar
-                    itemLabel={c.canonicalConceptTitle}
-                    busy={busy}
-                    onCancel={() => setDeleteId(null)}
-                    onConfirm={async () => {
-                      setBusy(true);
-                      try {
-                        await deleteAdminRepeatedCluster(token, c.id);
-                        setDeleteId(null);
-                        onFeedback('Cluster deleted.');
-                        await onRefresh();
-                      } finally {
-                        setBusy(false);
-                      }
-                    }}
-                  />
-                )}
-              </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </SurfacePanel>

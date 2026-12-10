@@ -4,19 +4,47 @@
  */
 
 import { Router } from 'express';
+import {
+  computeBoardLatestFiveYears,
+  enrichRepeatedClusters,
+  filterPyqQuestions,
+} from '../../shared/domain/pyqEngine.ts';
 import type {
+  AppSettingsRecord,
+  Chapter,
+  DifficultyLevel,
   PyqQuestion,
   QuestionPaper,
   RepeatedQuestionCluster,
+  Subject,
+  Topic,
 } from '../../shared/types/academic.ts';
 import { parseClassLevelParam, sanitizeIdParam } from '../middleware/validate.ts';
-import { firestoreQueryPublished, getFirebaseConfig } from '../services/firestoreRest.ts';
+import {
+  firestoreGetDocument,
+  firestoreQueryPublished,
+  getFirebaseConfig,
+} from '../services/firestoreRest.ts';
 
 export const pyqRouter = Router();
 
 pyqRouter.get('/records', async (req, res) => {
   const boardId = sanitizeIdParam(req.query.boardId) ?? 'board-cbse';
   const classLevel = parseClassLevelParam(req.query.classLevel ?? 10);
+  const streamId = sanitizeIdParam(req.query.streamId);
+  const subjectId = sanitizeIdParam(req.query.subjectId);
+  const chapterId = sanitizeIdParam(req.query.chapterId);
+  const topicId = sanitizeIdParam(req.query.topicId);
+  const year = req.query.year ? Number(req.query.year) : null;
+  const marks = req.query.marks ? Number(req.query.marks) : null;
+  const questionFormat =
+    typeof req.query.questionFormat === 'string' ? req.query.questionFormat.trim() : '';
+  const difficulty =
+    req.query.difficulty === 'easy' || req.query.difficulty === 'medium' || req.query.difficulty === 'hard'
+      ? (req.query.difficulty as DifficultyLevel)
+      : '';
+  const language = typeof req.query.language === 'string' ? req.query.language.trim() : '';
+  const searchText = typeof req.query.searchText === 'string' ? req.query.searchText : '';
 
   if (!classLevel) {
     res.status(400).json({
@@ -33,8 +61,12 @@ pyqRouter.get('/records', async (req, res) => {
       databaseConnected: false,
       verifiedPaperCount: 0,
       lookbackYears: 5,
+      fiveYearWindow: computeBoardLatestFiveYears({ boardId, papers: [], pyqs: [], lookbackYears: 5 }),
       questions: [],
       papers: [],
+      subjects: [],
+      chapters: [],
+      topics: [],
       repeatedClusters: {
         exactRepeat: [],
         similarWording: [],
@@ -50,39 +82,107 @@ pyqRouter.get('/records', async (req, res) => {
   }
 
   try {
-    const [allPyqs, allPapers, allClusters] = await Promise.all([
-      firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }),
-      firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }),
-      firestoreQueryPublished<RepeatedQuestionCluster>('repeated_questions', {
-        requireVerified: true,
-      }),
+    const [allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc] =
+      await Promise.all([
+        firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }),
+        firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }),
+        firestoreQueryPublished<RepeatedQuestionCluster>('repeated_questions', {
+          requireVerified: true,
+        }),
+        firestoreQueryPublished<Subject>('subjects'),
+        firestoreQueryPublished<Chapter>('chapters'),
+        firestoreQueryPublished<Topic>('topics'),
+        firestoreGetDocument<AppSettingsRecord>('app_settings', 'global').catch(() => null),
+      ]);
+
+    const lookbackYears = Math.max(1, Math.min(10, Number(settingsDoc?.pyqLookbackYears) || 5));
+
+    const boardClassQuestions = allPyqs.filter(
+      (q) =>
+        q.boardId === boardId &&
+        Number(q.classLevel) === classLevel &&
+        (!streamId || q.streamId === streamId)
+    );
+    const boardClassPapers = allPapers.filter(
+      (p) =>
+        p.boardId === boardId &&
+        Number(p.classLevel) === classLevel &&
+        (!streamId || p.streamId === streamId)
+    );
+
+    const fiveYearWindow = computeBoardLatestFiveYears({
+      boardId,
+      papers: boardClassPapers,
+      pyqs: boardClassQuestions,
+      lookbackYears,
+    });
+
+    const filteredQuestions = filterPyqQuestions(boardClassQuestions, {
+      subjectId: subjectId ?? undefined,
+      year: year && Number.isInteger(year) ? year : null,
+      chapterId: chapterId ?? undefined,
+      topicId: topicId ?? undefined,
+      questionFormat: questionFormat || undefined,
+      marks: marks && Number.isInteger(marks) ? marks : null,
+      difficulty,
+      language: language || undefined,
+      searchText,
+    }).sort((a, b) => b.examYear - a.examYear);
+
+    const filteredPapers = boardClassPapers
+      .filter((p) => {
+        if (subjectId && p.subjectId !== subjectId) return false;
+        if (year && Number.isInteger(year) && p.examYear !== year) return false;
+        if (language && p.language.toLowerCase() !== language.toLowerCase()) return false;
+        return true;
+      })
+      .sort((a, b) => b.examYear - a.examYear);
+
+    const subjects = allSubjects.filter(
+      (s) =>
+        s.boardId === boardId &&
+        Number(s.classLevel) === classLevel &&
+        (!streamId || s.streamId === streamId)
+    );
+    const relevantSubjectIds = new Set([
+      ...subjects.map((s) => s.id),
+      ...boardClassQuestions.map((q) => q.subjectId),
+      ...boardClassPapers.map((p) => p.subjectId),
     ]);
 
-    const questions = allPyqs.filter(
-      (q) => q.boardId === boardId && Number(q.classLevel) === classLevel
-    );
-    const papers = allPapers.filter(
-      (p) => p.boardId === boardId && Number(p.classLevel) === classLevel
-    );
-    const subjectIds = new Set([
-      ...questions.map((q) => q.subjectId),
-      ...papers.map((p) => p.subjectId),
-    ]);
+    const chapters = allChapters
+      .filter((c) => relevantSubjectIds.has(c.subjectId))
+      .sort((a, b) => a.chapterNumber - b.chapterNumber);
+    const chapterIds = new Set(chapters.map((c) => c.id));
+    const topics = allTopics
+      .filter((t) => chapterIds.has(t.chapterId))
+      .sort((a, b) => a.orderIndex - b.orderIndex);
 
-    const relevantClusters = allClusters.filter((c) => subjectIds.has(c.subjectId));
+    const scopedClusters = allClusters.filter(
+      (c) =>
+        relevantSubjectIds.has(c.subjectId) &&
+        (!subjectId || c.subjectId === subjectId) &&
+        (!chapterId || c.chapterId === chapterId)
+    );
+
+    const repeatedClusters = enrichRepeatedClusters({
+      clusters: scopedClusters,
+      pyqs: boardClassQuestions,
+      papers: boardClassPapers,
+    });
 
     res.json({
       filter: { boardId, classLevel },
       databaseConnected: true,
-      verifiedPaperCount: papers.length,
-      lookbackYears: 5,
-      questions,
-      papers,
-      repeatedClusters: {
-        exactRepeat: relevantClusters.filter((c) => c.category === 'exact_repeat'),
-        similarWording: relevantClusters.filter((c) => c.category === 'similar_wording'),
-        repeatedConcept: relevantClusters.filter((c) => c.category === 'repeated_concept'),
-      },
+      verifiedPaperCount: boardClassPapers.length,
+      lookbackYears,
+      fiveYearWindow,
+      questions: filteredQuestions,
+      papers: filteredPapers,
+      subjects,
+      chapters,
+      topics,
+      repeatedClusters,
       rules: {
         separateExactAndSimilar: true,
         verifiedOnlyFrequencies: true,

@@ -65,6 +65,52 @@ export async function readLocalPdfPageCount(file: File): Promise<number> {
   }
 }
 
+export async function extractTextLayerFromPdfAsset(params: {
+  token: string;
+  assetId: string;
+  maxPages?: number;
+  onPageProgress?: (current: number, total: number) => void;
+}): Promise<{
+  pageCount: number;
+  text: string;
+  hasReadableText: boolean;
+}> {
+  const pdfjsLib = await loadPdfJs();
+  const res = await fetch(`/api/files/${encodeURIComponent(params.assetId)}`, {
+    headers: { Authorization: `Bearer ${params.token}` },
+  });
+  if (!res.ok) {
+    throw new Error(`Unable to fetch PDF asset (${res.status}) for text extraction.`);
+  }
+  const buf = await res.arrayBuffer();
+  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  try {
+    const limit = Math.min(doc.numPages, Math.max(1, params.maxPages ?? 15));
+    const pageTexts: string[] = [];
+    for (let p = 1; p <= limit; p += 1) {
+      params.onPageProgress?.(p, limit);
+      const page = await doc.getPage(p);
+      const textContent = await page.getTextContent();
+      const lines = (textContent.items as Array<{ str?: string }>)
+        .map((item) => item.str ?? '')
+        .join(' ')
+        .replace(/\s+/g, ' ')
+        .trim();
+      if (lines) {
+        pageTexts.push(`--- Page ${p} ---\n${lines}`);
+      }
+    }
+    const combined = pageTexts.join('\n\n').trim();
+    return {
+      pageCount: doc.numPages,
+      text: combined,
+      hasReadableText: combined.replace(/--- Page \d+ ---/g, '').trim().length >= 80,
+    };
+  } finally {
+    await (doc as unknown as { destroy: () => void }).destroy();
+  }
+}
+
 export async function runGeminiOcrOnPdfPages(params: {
   token: string;
   assetId: string;
