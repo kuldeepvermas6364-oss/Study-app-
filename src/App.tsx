@@ -2,7 +2,6 @@ import { Compass, FileText, Home, Plus, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
-import { ThemeAndTextControls } from './components/design-system/ThemeAndTextControls.tsx';
 import { SkipLink } from './components/layout/SkipLink.tsx';
 import { TopBar, type AppViewRoute } from './components/layout/TopBar.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallAndOffline.tsx';
@@ -634,9 +633,6 @@ export default function App() {
         currentView={currentView}
         isVerifiedAdmin={Boolean(adminProfile)}
         onNavigate={handleNavigate}
-      />
-
-      <ThemeAndTextControls
         theme={prefs.theme}
         textScale={prefs.textScale}
         highContrastBorders={prefs.highContrastBorders}

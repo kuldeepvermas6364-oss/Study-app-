@@ -1,6 +1,8 @@
 import { Lock, Menu, X } from 'lucide-react';
 import { useState } from 'react';
+import type { TextScaleOption, ThemeMode } from '../../shared/types/accessibility.ts';
 import { Button } from '../design-system/Button.tsx';
+import { ThemeAndTextControls } from '../design-system/ThemeAndTextControls.tsx';
 
 export type AppViewRoute = 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
 
@@ -8,9 +10,25 @@ interface TopBarProps {
   currentView: AppViewRoute;
   isVerifiedAdmin?: boolean;
   onNavigate: (view: AppViewRoute) => void;
+  theme: ThemeMode;
+  textScale: TextScaleOption;
+  highContrastBorders: boolean;
+  onThemeChange: (next: ThemeMode) => void;
+  onTextScaleChange: (next: TextScaleOption) => void;
+  onToggleHighContrast: () => void;
 }
 
-export function TopBar({ currentView, isVerifiedAdmin, onNavigate }: TopBarProps) {
+export function TopBar({
+  currentView,
+  isVerifiedAdmin,
+  onNavigate,
+  theme,
+  textScale,
+  highContrastBorders,
+  onThemeChange,
+  onTextScaleChange,
+  onToggleHighContrast,
+}: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
   const adminTarget: AppViewRoute = isVerifiedAdmin ? 'admin' : 'admin-login';
@@ -99,9 +117,9 @@ export function TopBar({ currentView, isVerifiedAdmin, onNavigate }: TopBarProps
         <nav
           id="primary-hamburger-menu"
           aria-label="Main hamburger menu"
-          className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 sm:px-6 lg:px-8 py-3 shadow-lg"
+          className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 px-4 sm:px-6 lg:px-8 py-4 shadow-xl space-y-4 md:absolute md:right-4 md:top-full md:w-80 md:rounded-xl md:border md:border-slate-200 md:dark:border-slate-800"
         >
-          <div className="max-w-7xl mx-auto grid grid-cols-1 sm:grid-cols-2 md:grid-cols-4 gap-2">
+          <div className="space-y-1.5">
             {navItems.map((item) => {
               const isActive = item.isActiveCheck(currentView);
               const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
@@ -122,6 +140,18 @@ export function TopBar({ currentView, isVerifiedAdmin, onNavigate }: TopBarProps
                 </button>
               );
             })}
+          </div>
+
+          <div className="border-t border-slate-200 dark:border-slate-800 pt-3">
+            <ThemeAndTextControls
+              variant="menu"
+              theme={theme}
+              textScale={textScale}
+              highContrastBorders={highContrastBorders}
+              onThemeChange={onThemeChange}
+              onTextScaleChange={onTextScaleChange}
+              onToggleHighContrast={onToggleHighContrast}
+            />
           </div>
         </nav>
       )}
