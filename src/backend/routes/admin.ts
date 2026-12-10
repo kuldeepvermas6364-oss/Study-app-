@@ -1,0 +1,3117 @@
+/**
+ * Protected Admin API Routes
+ * Strictly guarded by server-side RBAC middleware (requireAdminAuth).
+ * Every mutation writes an immutable audit log and executes through Firestore rules.
+ */
+
+import { Router, type NextFunction, type Request, type Response } from 'express';
+import {
+  ALLOWED_PUBLISH_STATUSES,
+  canPublishVerificationGatedItem,
+  checkSafeDeletion,
+  computeClusterFromLinkedPyqs,
+  createSafeId,
+  isPublishStatus,
+  isValidEntityId,
+  isVerificationStatus,
+  validateBoardInput,
+  validateChapterInput,
+  validateNoteInput,
+  validatePyqInput,
+  validateQuestionPaperInput,
+  validateStreamInput,
+  validateSubjectInput,
+  validateTopicInput,
+} from '../../shared/domain/adminValidation.ts';
+import {
+  canDeleteRecords,
+  canManageAdmins,
+  canManageAppSettings,
+  canManageStudents,
+  canPublishContent,
+  canVerifyContent,
+  canWriteCurriculumAndContent,
+  normalizeAdminRole,
+} from '../../shared/domain/rbac.ts';
+import { CONFIGURED_BOARDS_SHELL, getStreamsForClassAndBoard, isAllowedClassLevel } from '../../shared/domain/curriculum.ts';
+import {
+  buildSecureStoragePath,
+  parsePyqImportCandidates,
+  safelyExtractDocxPlainText,
+  validateUploadBuffer,
+} from '../../shared/domain/uploadSecurity.ts';
+import type {
+  AcademicClass,
+  AcademicStream,
+  AdminActivityLog,
+  AdminRole,
+  AdminUserProfile,
+  AppSettingsRecord,
+  AudioContentItem,
+  Chapter,
+  EducationBoard,
+  PracticeTest,
+  PublishStatus,
+  PyqQuestion,
+  PyqRepetitionCategory,
+  QuestionPaper,
+  RepeatedQuestionCluster,
+  StudentAccountRecord,
+  StudentProgressRecord,
+  StudyNote,
+  Subject,
+  TestQuestion,
+  Topic,
+  UploadAssetKind,
+  UploadedAssetRecord,
+} from '../../shared/types/academic.ts';
+import {
+  requireAdminAuth,
+  requireAdminPermission,
+  type AuthenticatedRequest,
+} from '../middleware/auth.ts';
+import {
+  firestoreCommitDocument,
+  firestoreDeleteDocument,
+  firestoreGetDocument,
+  firestoreListCollection,
+  getFirebaseConfig,
+} from '../services/firestoreRest.ts';
+
+const requireContentWrite = requireAdminPermission(
+  canWriteCurriculumAndContent,
+  'Reviewers have read and verification permissions only.'
+);
+const requireContentDelete = requireAdminPermission(
+  canDeleteRecords,
+  'Your administrator role cannot delete records.'
+);
+const requireStudentControl = requireAdminPermission(
+  canManageStudents,
+  'Only Admin or Super Admin can manage student accounts.'
+);
+const requireSuperAdminOnly = requireAdminPermission(
+  canManageAdmins,
+  'Only Super Admin can authorize or modify administrator roles.'
+);
+const requireSettingsManage = requireAdminPermission(
+  canManageAppSettings,
+  'Only Admin or Super Admin can update platform settings.'
+);
+
+const DEFAULT_APP_SETTINGS: Omit<AppSettingsRecord, 'updatedByUid' | 'updatedAt'> = {
+  id: 'global',
+  platformBanner: 'VidyaSetu Accessible Smart Education — Class 10 & Class 12',
+  pyqLookbackYears: 5,
+  maxUploadMegabytes: 3,
+  allowStudentSelfRegistration: true,
+};
+
+async function tryUploadToFirebaseStorage(params: {
+  storagePath: string;
+  mimeType: string;
+  buffer: Buffer;
+  bearerToken: string;
+}): Promise<boolean> {
+  const cfg = getFirebaseConfig();
+  if (!cfg?.storageBucket) return false;
+  try {
+    const endpoint = `https://storage.googleapis.com/upload/storage/v1/b/${encodeURIComponent(
+      cfg.storageBucket
+    )}/o?uploadType=media&name=${encodeURIComponent(params.storagePath)}`;
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        Authorization: `Firebase ${params.bearerToken}`,
+        'Content-Type': params.mimeType || 'application/octet-stream',
+      },
+      body: new Uint8Array(params.buffer),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
+}
+
+async function deleteAssetChunks(assetId: string, bearerToken: string): Promise<number> {
+  const allChunks = await firestoreListCollection<{ id: string; assetId: string }>(
+    'uploaded_assets_chunks',
+    bearerToken
+  );
+  const matching = allChunks.filter((c) => c.assetId === assetId);
+  for (const ch of matching) {
+    await firestoreDeleteDocument('uploaded_assets_chunks', ch.id, bearerToken);
+  }
+  return matching.length;
+}
+
+export const adminRouter = Router();
+
+adminRouter.use(requireAdminAuth);
+
+function asyncHandler(
+  fn: (req: AuthenticatedRequest, res: Response) => Promise<void>
+) {
+  return (req: Request, res: Response, next: NextFunction) => {
+    Promise.resolve(fn(req as AuthenticatedRequest, res)).catch((err: unknown) => {
+      const msg = err instanceof Error ? err.message : 'Internal admin server error';
+      res.status(500).json({ error: msg });
+      void next;
+    });
+  };
+}
+
+async function logAdminActivity(params: {
+  req: AuthenticatedRequest;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  summary: string;
+}): Promise<void> {
+  const ctx = params.req.adminContext!;
+  const logId = createSafeId('log');
+  await firestoreCommitDocument({
+    collectionName: 'admin_activity_logs',
+    docId: logId,
+    isCreate: true,
+    includeCreatedAtServerTime: true,
+    bearerToken: ctx.bearerToken,
+    data: {
+      id: logId,
+      actorUid: ctx.uid,
+      actorEmail: ctx.email,
+      action: params.action.slice(0, 80),
+      resourceType: params.resourceType.slice(0, 64),
+      resourceId: params.resourceId.slice(0, 128),
+      summary: params.summary.slice(0, 400),
+    },
+  });
+}
+
+async function syncLinkedAssetStatus(
+  assetId: string | undefined | null,
+  targetStatus: PublishStatus,
+  bearerToken: string
+): Promise<void> {
+  if (!assetId || !isValidEntityId(assetId)) return;
+  const asset = await firestoreGetDocument<UploadedAssetRecord>(
+    'uploaded_assets',
+    assetId,
+    bearerToken
+  );
+  if (!asset) return;
+  const normalizedAssetStatus: 'draft' | 'published' | 'archived' =
+    targetStatus === 'published'
+      ? 'published'
+      : targetStatus === 'archived'
+      ? 'archived'
+      : 'draft';
+
+  if (asset.status === normalizedAssetStatus) return;
+
+  await firestoreCommitDocument({
+    collectionName: 'uploaded_assets',
+    docId: asset.id,
+    isCreate: false,
+    bearerToken,
+    data: {
+      ...asset,
+      status: normalizedAssetStatus,
+    },
+  });
+
+  const chunks = await firestoreListCollection<{
+    id: string;
+    assetId: string;
+    chunkIndex: number;
+    dataBase64: string;
+    status: string;
+  }>('uploaded_assets_chunks', bearerToken);
+
+  for (const ch of chunks.filter((c) => c.assetId === asset.id)) {
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets_chunks',
+      docId: ch.id,
+      isCreate: false,
+      bearerToken,
+      data: {
+        ...ch,
+        status: normalizedAssetStatus,
+      },
+    });
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 1. Session & Dashboard Overview
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/session',
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    let existing = await firestoreGetDocument<AdminUserProfile>(
+      'admins',
+      ctx.uid,
+      ctx.bearerToken
+    );
+
+    if (!existing) {
+      await firestoreCommitDocument({
+        collectionName: 'admins',
+        docId: ctx.uid,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: ctx.bearerToken,
+        data: {
+          uid: ctx.uid,
+          email: ctx.email,
+          fullName: ctx.fullName,
+          role: ctx.role,
+          status: 'active',
+        },
+      });
+      existing = await firestoreGetDocument<AdminUserProfile>(
+        'admins',
+        ctx.uid,
+        ctx.bearerToken
+      );
+    }
+
+    res.json({
+      authenticated: true,
+      admin: existing ?? {
+        uid: ctx.uid,
+        email: ctx.email,
+        fullName: ctx.fullName,
+        role: ctx.role,
+        status: 'active',
+      },
+    });
+  })
+);
+
+adminRouter.get(
+  '/overview',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [boards, streams, subjects, chapters, notes, pyqs, papers, students, tests, logs] =
+      await Promise.all([
+        firestoreListCollection<EducationBoard>('boards', token),
+        firestoreListCollection<AcademicStream>('streams', token),
+        firestoreListCollection<Subject>('subjects', token),
+        firestoreListCollection<Chapter>('chapters', token),
+        firestoreListCollection<StudyNote>('notes', token),
+        firestoreListCollection<PyqQuestion>('pyqs', token),
+        firestoreListCollection<QuestionPaper>('question_papers', token),
+        firestoreListCollection<StudentAccountRecord>('students', token),
+        firestoreListCollection<PracticeTest>('tests', token),
+        firestoreListCollection<AdminActivityLog>('admin_activity_logs', token),
+      ]);
+
+    const sortedLogs = [...logs]
+      .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
+      .slice(0, 20);
+
+    res.json({
+      totalClasses: 2, // Strictly Class 10 & Class 12
+      totalBoards: boards.length,
+      totalStreams: streams.length,
+      totalSubjects: subjects.length,
+      totalChapters: chapters.length,
+      totalPublishedNotes: notes.filter((n) => n.status === 'published').length,
+      totalPyqs: pyqs.length,
+      totalQuestionPapers: papers.length,
+      totalStudents: students.length,
+      totalTests: tests.length,
+      recentActivities: sortedLogs,
+    });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 2. Board Management + Explicit Default Initialization
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/boards',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [boards, streams, subjects] = await Promise.all([
+      firestoreListCollection<EducationBoard>('boards', token),
+      firestoreListCollection<AcademicStream>('streams', token),
+      firestoreListCollection<Subject>('subjects', token),
+    ]);
+
+    const enriched = boards.map((b) => ({
+      ...b,
+      streamCount: streams.filter((s) => s.boardId === b.id).length,
+      subjectCount: subjects.filter((s) => s.boardId === b.id).length,
+    }));
+    res.json({ boards: enriched });
+  })
+);
+
+adminRouter.post(
+  '/boards/init-defaults',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existingBoards = await firestoreListCollection<EducationBoard>('boards', token);
+    const existingClasses = await firestoreListCollection<AcademicClass & { classLevel?: number }>(
+      'classes',
+      token
+    );
+    const existingStreams = await firestoreListCollection<AcademicStream>('streams', token);
+
+    let createdBoards = 0;
+    let createdStreams = 0;
+
+    for (const shell of CONFIGURED_BOARDS_SHELL) {
+      if (!existingBoards.some((b) => b.id === shell.id || b.code === shell.code)) {
+        await firestoreCommitDocument({
+          collectionName: 'boards',
+          docId: shell.id,
+          isCreate: true,
+          includeCreatedAtServerTime: true,
+          includeUpdatedAtServerTime: true,
+          bearerToken: token,
+          data: {
+            id: shell.id,
+            code: shell.code,
+            name: shell.name,
+            region: shell.region,
+            description: `${shell.name} configurable curriculum and 5-year PYQ archive.`,
+            availableClasses: [10, 12],
+            isActive: true,
+            status: 'published',
+          },
+        });
+        createdBoards += 1;
+      }
+
+      for (const lvl of [10, 12] as const) {
+        const classId = `${shell.id}-class-${lvl}`;
+        if (!existingClasses.some((c) => c.id === classId)) {
+          await firestoreCommitDocument({
+            collectionName: 'classes',
+            docId: classId,
+            isCreate: true,
+            includeCreatedAtServerTime: true,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: {
+              id: classId,
+              boardId: shell.id,
+              classLevel: lvl,
+              label: lvl === 10 ? 'Class 10' : 'Class 12',
+              description: `${shell.code} Class ${lvl} academic configuration.`,
+              isActive: true,
+              status: 'published',
+            },
+          });
+        }
+
+        const defaultStreams = getStreamsForClassAndBoard(shell.id, lvl);
+        for (const st of defaultStreams) {
+          if (!existingStreams.some((s) => s.id === st.id)) {
+            await firestoreCommitDocument({
+              collectionName: 'streams',
+              docId: st.id,
+              isCreate: true,
+              includeCreatedAtServerTime: true,
+              includeUpdatedAtServerTime: true,
+              bearerToken: token,
+              data: {
+                id: st.id,
+                boardId: st.boardId,
+                classLevel: st.classLevel,
+                name: st.name,
+                slug: st.slug,
+                description: st.description,
+                status: 'published',
+              },
+            });
+            createdStreams += 1;
+          }
+        }
+      }
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'INIT_DEFAULT_BOARDS',
+      resourceType: 'boards',
+      resourceId: 'defaults',
+      summary: `Initialized ${createdBoards} default boards and ${createdStreams} streams.`,
+    });
+
+    res.json({ ok: true, createdBoards, createdStreams });
+  })
+);
+
+adminRouter.post(
+  '/boards',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<EducationBoard>('boards', token);
+    const result = validateBoardInput(req.body ?? {}, existing);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    const id = createSafeId('board', result.value.code);
+    await firestoreCommitDocument({
+      collectionName: 'boards',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+
+    // Ensure Class 10 & Class 12 config docs for selected availableClasses
+    for (const lvl of result.value.availableClasses) {
+      const classId = `${id}-class-${lvl}`;
+      await firestoreCommitDocument({
+        collectionName: 'classes',
+        docId: classId,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: token,
+        data: {
+          id: classId,
+          boardId: id,
+          classLevel: lvl,
+          label: lvl === 10 ? 'Class 10' : 'Class 12',
+          description: `${result.value.code} Class ${lvl} configuration.`,
+          isActive: result.value.isActive,
+          status: result.value.status,
+        },
+      });
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_BOARD',
+      resourceType: 'boards',
+      resourceId: id,
+      summary: `Created board ${result.value.code} (${result.value.name}).`,
+    });
+
+    const created = await firestoreGetDocument<EducationBoard>('boards', id, token);
+    res.status(201).json({ board: created });
+  })
+);
+
+adminRouter.put(
+  '/boards/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid board ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<EducationBoard>('boards', token);
+    const current = existing.find((b) => b.id === id);
+    if (!current) {
+      res.status(404).json({ error: 'Board not found.' });
+      return;
+    }
+
+    const result = validateBoardInput(req.body ?? {}, existing, id);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'boards',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_BOARD',
+      resourceType: 'boards',
+      resourceId: id,
+      summary: `Updated board ${result.value.code} (status: ${result.value.status}, active: ${result.value.isActive}).`,
+    });
+
+    const updated = await firestoreGetDocument<EducationBoard>('boards', id, token);
+    res.json({ board: updated });
+  })
+);
+
+adminRouter.delete(
+  '/boards/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid board ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const [streams, subjects, classes] = await Promise.all([
+      firestoreListCollection<AcademicStream>('streams', token),
+      firestoreListCollection<Subject>('subjects', token),
+      firestoreListCollection<{ id: string; boardId: string }>('classes', token),
+    ]);
+
+    const safety = checkSafeDeletion({
+      resourceLabel: `board ${id}`,
+      dependentCounts: [
+        { label: 'streams', count: streams.filter((s) => s.boardId === id).length },
+        { label: 'subjects', count: subjects.filter((s) => s.boardId === id).length },
+      ],
+    });
+    if (!safety.safe) {
+      res.status(409).json({ error: safety.reason });
+      return;
+    }
+
+    for (const c of classes.filter((cl) => cl.boardId === id)) {
+      await firestoreDeleteDocument('classes', c.id, token);
+    }
+    await firestoreDeleteDocument('boards', id, token);
+
+    await logAdminActivity({
+      req,
+      action: 'DELETE_BOARD',
+      resourceType: 'boards',
+      resourceId: id,
+      summary: `Safely deleted board ${id}.`,
+    });
+
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 3. Class Management (Strictly Class 10 & Class 12)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/classes',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const classes = await firestoreListCollection<{
+      id: string;
+      boardId: string;
+      classLevel: number;
+      label: string;
+      description: string;
+      isActive: boolean;
+      status: PublishStatus;
+      createdAt: string;
+      updatedAt: string;
+    }>('classes', token);
+    res.json({
+      allowedClasses: [10, 12],
+      classes: classes.filter((c) => isAllowedClassLevel(c.classLevel)),
+    });
+  })
+);
+
+adminRouter.post(
+  '/classes',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const lvl = Number(req.body?.classLevel);
+    if (!isAllowedClassLevel(lvl)) {
+      res.status(400).json({
+        error: 'Only Class 10 and Class 12 are permitted on this platform.',
+      });
+      return;
+    }
+    const boardId = typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : '';
+    if (!isValidEntityId(boardId)) {
+      res.status(400).json({ error: 'Valid boardId is required.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const classId = `${boardId}-class-${lvl}`;
+    const existing = await firestoreGetDocument('classes', classId, token);
+    if (existing) {
+      res.status(409).json({ error: `Class ${lvl} is already configured for this board.` });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'classes',
+      docId: classId,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id: classId,
+        boardId,
+        classLevel: lvl,
+        label: lvl === 10 ? 'Class 10' : 'Class 12',
+        description:
+          typeof req.body?.description === 'string'
+            ? req.body.description.trim().slice(0, 600)
+            : `Class ${lvl} configuration`,
+        isActive: req.body?.isActive !== false,
+        status: isPublishStatus(req.body?.status) ? req.body.status : 'published',
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_CLASS_CONFIG',
+      resourceType: 'classes',
+      resourceId: classId,
+      summary: `Configured Class ${lvl} for board ${boardId}.`,
+    });
+
+    res.status(201).json({ classConfig: await firestoreGetDocument('classes', classId, token) });
+  })
+);
+
+adminRouter.put(
+  '/classes/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid class config ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<{
+      id: string;
+      boardId: string;
+      classLevel: number;
+      label: string;
+      description: string;
+      isActive: boolean;
+      status: PublishStatus;
+      createdAt: string;
+    }>('classes', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'Class configuration not found.' });
+      return;
+    }
+    if (req.body?.classLevel !== undefined && !isAllowedClassLevel(Number(req.body.classLevel))) {
+      res.status(400).json({ error: 'Only Class 10 and Class 12 are supported.' });
+      return;
+    }
+
+    const nextActive = typeof req.body?.isActive === 'boolean' ? req.body.isActive : current.isActive;
+    const nextStatus = isPublishStatus(req.body?.status) ? req.body.status : current.status;
+    const nextDesc =
+      typeof req.body?.description === 'string'
+        ? req.body.description.trim().slice(0, 600)
+        : current.description;
+
+    await firestoreCommitDocument({
+      collectionName: 'classes',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id: current.id,
+        boardId: current.boardId,
+        classLevel: current.classLevel,
+        label: current.label,
+        description: nextDesc,
+        isActive: nextActive,
+        status: nextStatus,
+        createdAt: current.createdAt,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_CLASS_CONFIG',
+      resourceType: 'classes',
+      resourceId: id,
+      summary: `Updated ${current.label} (${current.boardId}) status to ${nextStatus}.`,
+    });
+
+    res.json({ classConfig: await firestoreGetDocument('classes', id, token) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 4. Stream Management
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/streams',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const streams = await firestoreListCollection<AcademicStream>('streams', token);
+    res.json({ streams });
+  })
+);
+
+adminRouter.post(
+  '/streams',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<AcademicStream>('streams', token);
+    const result = validateStreamInput(req.body ?? {}, existing);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    const id = createSafeId('stream', `${result.value.classLevel}-${result.value.slug}`);
+    await firestoreCommitDocument({
+      collectionName: 'streams',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_STREAM',
+      resourceType: 'streams',
+      resourceId: id,
+      summary: `Created stream ${result.value.name} for Class ${result.value.classLevel}.`,
+    });
+
+    res.status(201).json({ stream: await firestoreGetDocument('streams', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/streams/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid stream ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<AcademicStream>('streams', token);
+    const current = existing.find((s) => s.id === id);
+    if (!current) {
+      res.status(404).json({ error: 'Stream not found.' });
+      return;
+    }
+
+    const result = validateStreamInput(req.body ?? {}, existing, id);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'streams',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_STREAM',
+      resourceType: 'streams',
+      resourceId: id,
+      summary: `Updated stream ${result.value.name}.`,
+    });
+
+    res.json({ stream: await firestoreGetDocument('streams', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/streams/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid stream ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const subjects = await firestoreListCollection<Subject>('subjects', token);
+    const safety = checkSafeDeletion({
+      resourceLabel: `stream ${id}`,
+      dependentCounts: [
+        { label: 'subjects', count: subjects.filter((s) => s.streamId === id).length },
+      ],
+    });
+    if (!safety.safe) {
+      res.status(409).json({ error: safety.reason });
+      return;
+    }
+    await firestoreDeleteDocument('streams', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_STREAM',
+      resourceType: 'streams',
+      resourceId: id,
+      summary: `Deleted stream ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 5. Subject Management
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/subjects',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [subjects, chapters] = await Promise.all([
+      firestoreListCollection<Subject>('subjects', token),
+      firestoreListCollection<Chapter>('chapters', token),
+    ]);
+    const enriched = subjects.map((s) => ({
+      ...s,
+      chapterCount: chapters.filter((c) => c.subjectId === s.id).length,
+    }));
+    res.json({ subjects: enriched });
+  })
+);
+
+adminRouter.post(
+  '/subjects',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Subject>('subjects', token);
+    const result = validateSubjectInput(req.body ?? {}, existing);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('sub', result.value.code);
+    await firestoreCommitDocument({
+      collectionName: 'subjects',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    if (result.value.status === 'published' && result.value.iconAssetId) {
+      await syncLinkedAssetStatus(result.value.iconAssetId, 'published', token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'CREATE_SUBJECT',
+      resourceType: 'subjects',
+      resourceId: id,
+      summary: `Created subject ${result.value.code} — ${result.value.name} (Class ${result.value.classLevel}).`,
+    });
+    res.status(201).json({ subject: await firestoreGetDocument('subjects', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/subjects/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid subject ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Subject>('subjects', token);
+    const current = existing.find((s) => s.id === id);
+    if (!current) {
+      res.status(404).json({ error: 'Subject not found.' });
+      return;
+    }
+    const result = validateSubjectInput(req.body ?? {}, existing, id);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'subjects',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    if (result.value.status === 'published' && result.value.iconAssetId) {
+      await syncLinkedAssetStatus(result.value.iconAssetId, 'published', token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_SUBJECT',
+      resourceType: 'subjects',
+      resourceId: id,
+      summary: `Updated subject ${result.value.name}.`,
+    });
+    res.json({ subject: await firestoreGetDocument('subjects', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/subjects/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid subject ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const [chapters, papers] = await Promise.all([
+      firestoreListCollection<Chapter>('chapters', token),
+      firestoreListCollection<QuestionPaper>('question_papers', token),
+    ]);
+    const safety = checkSafeDeletion({
+      resourceLabel: `subject ${id}`,
+      dependentCounts: [
+        { label: 'chapters', count: chapters.filter((c) => c.subjectId === id).length },
+        { label: 'question papers', count: papers.filter((p) => p.subjectId === id).length },
+      ],
+    });
+    if (!safety.safe) {
+      res.status(409).json({ error: safety.reason });
+      return;
+    }
+    await firestoreDeleteDocument('subjects', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_SUBJECT',
+      resourceType: 'subjects',
+      resourceId: id,
+      summary: `Deleted subject ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 6. Chapter Management (with ordering & rearrangement)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/chapters',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const chapters = await firestoreListCollection<Chapter>('chapters', token);
+    const sorted = [...chapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
+    res.json({ chapters: sorted });
+  })
+);
+
+adminRouter.post(
+  '/chapters',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Chapter>('chapters', token);
+    const result = validateChapterInput(req.body ?? {}, existing);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('ch', `${result.value.chapterNumber}-${result.value.title}`);
+    await firestoreCommitDocument({
+      collectionName: 'chapters',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    await logAdminActivity({
+      req,
+      action: 'CREATE_CHAPTER',
+      resourceType: 'chapters',
+      resourceId: id,
+      summary: `Added Chapter ${result.value.chapterNumber}: ${result.value.title}.`,
+    });
+    res.status(201).json({ chapter: await firestoreGetDocument('chapters', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/chapters/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid chapter ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Chapter>('chapters', token);
+    const current = existing.find((c) => c.id === id);
+    if (!current) {
+      res.status(404).json({ error: 'Chapter not found.' });
+      return;
+    }
+    const result = validateChapterInput(req.body ?? {}, existing, id);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'chapters',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_CHAPTER',
+      resourceType: 'chapters',
+      resourceId: id,
+      summary: `Updated Chapter ${result.value.chapterNumber}: ${result.value.title}.`,
+    });
+    res.json({ chapter: await firestoreGetDocument('chapters', id, token) });
+  })
+);
+
+adminRouter.post(
+  '/chapters/reorder',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const orderedIds = Array.isArray(req.body?.orderedIds)
+      ? (req.body.orderedIds as unknown[]).filter((x): x is string => isValidEntityId(x))
+      : [];
+    if (orderedIds.length === 0) {
+      res.status(400).json({ error: 'orderedIds array is required.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Chapter>('chapters', token);
+    let idx = 1;
+    for (const chId of orderedIds) {
+      const ch = existing.find((c) => c.id === chId);
+      if (!ch) continue;
+      await firestoreCommitDocument({
+        collectionName: 'chapters',
+        docId: ch.id,
+        isCreate: false,
+        includeUpdatedAtServerTime: true,
+        bearerToken: token,
+        data: {
+          id: ch.id,
+          boardId: ch.boardId ?? 'board-cbse',
+          classLevel: ch.classLevel ?? 12,
+          streamId: ch.streamId ?? 'stream',
+          subjectId: ch.subjectId,
+          chapterNumber: idx,
+          title: ch.title,
+          description: ch.description ?? ch.summary ?? '',
+          learningObjectives: ch.learningObjectives ?? [],
+          status: ch.status,
+          createdAt: ch.createdAt,
+        },
+      });
+      idx += 1;
+    }
+    await logAdminActivity({
+      req,
+      action: 'REORDER_CHAPTERS',
+      resourceType: 'chapters',
+      resourceId: orderedIds[0],
+      summary: `Reordered ${orderedIds.length} chapters.`,
+    });
+    res.json({ ok: true });
+  })
+);
+
+adminRouter.delete(
+  '/chapters/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid chapter ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const [topics, notes, pyqs, audio] = await Promise.all([
+      firestoreListCollection<Topic>('topics', token),
+      firestoreListCollection<StudyNote>('notes', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+      firestoreListCollection<AudioContentItem>('audio_content', token),
+    ]);
+    const safety = checkSafeDeletion({
+      resourceLabel: `chapter ${id}`,
+      dependentCounts: [
+        { label: 'topics', count: topics.filter((t) => t.chapterId === id).length },
+        { label: 'notes', count: notes.filter((n) => n.chapterId === id).length },
+        { label: 'PYQs', count: pyqs.filter((q) => q.chapterId === id).length },
+        { label: 'audio lessons', count: audio.filter((a) => a.chapterId === id).length },
+      ],
+    });
+    if (!safety.safe) {
+      res.status(409).json({ error: safety.reason });
+      return;
+    }
+    await firestoreDeleteDocument('chapters', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_CHAPTER',
+      resourceType: 'chapters',
+      resourceId: id,
+      summary: `Deleted chapter ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 7. Topic Management (with Notes / PYQ / Audio associations)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/topics',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [topics, notes, pyqs, audio] = await Promise.all([
+      firestoreListCollection<Topic>('topics', token),
+      firestoreListCollection<StudyNote>('notes', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+      firestoreListCollection<AudioContentItem>('audio_content', token),
+    ]);
+    const enriched = [...topics]
+      .sort((a, b) => a.orderIndex - b.orderIndex)
+      .map((t) => ({
+        ...t,
+        notesCount: notes.filter((n) => n.topicId === t.id).length,
+        pyqCount: pyqs.filter((q) => q.topicId === t.id).length,
+        audioCount: audio.filter((a) => a.topicId === t.id).length,
+      }));
+    res.json({ topics: enriched });
+  })
+);
+
+adminRouter.post(
+  '/topics',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Topic>('topics', token);
+    const result = validateTopicInput(req.body ?? {}, existing);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('top', `${result.value.orderIndex}-${result.value.title}`);
+    await firestoreCommitDocument({
+      collectionName: 'topics',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    await logAdminActivity({
+      req,
+      action: 'CREATE_TOPIC',
+      resourceType: 'topics',
+      resourceId: id,
+      summary: `Created topic #${result.value.orderIndex}: ${result.value.title}.`,
+    });
+    res.status(201).json({ topic: await firestoreGetDocument('topics', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/topics/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid topic ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreListCollection<Topic>('topics', token);
+    const current = existing.find((t) => t.id === id);
+    if (!current) {
+      res.status(404).json({ error: 'Topic not found.' });
+      return;
+    }
+    const result = validateTopicInput(req.body ?? {}, existing, id);
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'topics',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_TOPIC',
+      resourceType: 'topics',
+      resourceId: id,
+      summary: `Updated topic ${result.value.title}.`,
+    });
+    res.json({ topic: await firestoreGetDocument('topics', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/topics/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid topic ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const [notes, pyqs, audio] = await Promise.all([
+      firestoreListCollection<StudyNote>('notes', token),
+      firestoreListCollection<PyqQuestion>('pyqs', token),
+      firestoreListCollection<AudioContentItem>('audio_content', token),
+    ]);
+    const safety = checkSafeDeletion({
+      resourceLabel: `topic ${id}`,
+      dependentCounts: [
+        { label: 'notes', count: notes.filter((n) => n.topicId === id).length },
+        { label: 'PYQs', count: pyqs.filter((q) => q.topicId === id).length },
+        { label: 'audio lessons', count: audio.filter((a) => a.topicId === id).length },
+      ],
+    });
+    if (!safety.safe) {
+      res.status(409).json({ error: safety.reason });
+      return;
+    }
+    await firestoreDeleteDocument('topics', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_TOPIC',
+      resourceType: 'topics',
+      resourceId: id,
+      summary: `Deleted topic ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 8. Notes Management (Manual, PDF, DOCX, Text Lessons)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/notes',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const notes = await firestoreListCollection<StudyNote>('notes', token);
+    res.json({ notes });
+  })
+);
+
+adminRouter.post(
+  '/notes',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const result = validateNoteInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('note', result.value.title);
+    await firestoreCommitDocument({
+      collectionName: 'notes',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    if (result.value.status === 'published' && result.value.documentAssetId) {
+      await syncLinkedAssetStatus(result.value.documentAssetId, 'published', token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'CREATE_NOTE',
+      resourceType: 'notes',
+      resourceId: id,
+      summary: `Created ${result.value.contentType} note "${result.value.title}" (${result.value.status}).`,
+    });
+    res.status(201).json({ note: await firestoreGetDocument('notes', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/notes/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid note ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<StudyNote>('notes', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'Note not found.' });
+      return;
+    }
+    const result = validateNoteInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'notes',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    if (result.value.documentAssetId) {
+      await syncLinkedAssetStatus(result.value.documentAssetId, result.value.status, token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_NOTE',
+      resourceType: 'notes',
+      resourceId: id,
+      summary: `Updated note "${result.value.title}" (${result.value.status}).`,
+    });
+    res.json({ note: await firestoreGetDocument('notes', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/notes/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid note ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('notes', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_NOTE',
+      resourceType: 'notes',
+      resourceId: id,
+      summary: `Deleted note ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 9. PYQ Management & Verification-Gated Import
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/pyqs',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const pyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
+    res.json({ pyqs });
+  })
+);
+
+adminRouter.post(
+  '/pyqs',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const result = validatePyqInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('pyq', `${result.value.examYear}`);
+    await firestoreCommitDocument({
+      collectionName: 'pyqs',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    await logAdminActivity({
+      req,
+      action: 'CREATE_PYQ',
+      resourceType: 'pyqs',
+      resourceId: id,
+      summary: `Added ${result.value.examYear} PYQ (${result.value.verificationStatus}).`,
+    });
+    res.status(201).json({ pyq: await firestoreGetDocument('pyqs', id, token) });
+  })
+);
+
+adminRouter.post(
+  '/pyqs/import',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const boardId = typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : '';
+    const classLevel = Number(req.body?.classLevel);
+    const streamId = typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : '';
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
+    const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
+    const examYear = Number(req.body?.examYear);
+    const rawText = typeof req.body?.rawText === 'string' ? req.body.rawText : '';
+
+    if (
+      !isValidEntityId(boardId) ||
+      !isValidEntityId(streamId) ||
+      !isValidEntityId(subjectId) ||
+      !isValidEntityId(chapterId) ||
+      !isAllowedClassLevel(classLevel) ||
+      !Number.isInteger(examYear)
+    ) {
+      res.status(400).json({ error: 'Valid board, Class (10/12), stream, subject, chapter, and exam year are required.' });
+      return;
+    }
+
+    const candidates = parsePyqImportCandidates(rawText);
+    if (candidates.length === 0) {
+      res.status(400).json({ error: 'No valid questions found in import content.' });
+      return;
+    }
+
+    const createdIds: string[] = [];
+    for (const item of candidates) {
+      const id = createSafeId('pyq', `${examYear}`);
+      await firestoreCommitDocument({
+        collectionName: 'pyqs',
+        docId: id,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: token,
+        data: {
+          id,
+          boardId,
+          classLevel,
+          streamId,
+          subjectId,
+          chapterId,
+          topicId: '',
+          examYear,
+          paperSetCode: 'IMPORT',
+          questionText: item.questionText,
+          questionFormat: 'short_answer',
+          marks: item.marks,
+          answerText: item.answerText,
+          explanationText: item.explanationText,
+          difficulty: 'medium',
+          sourceType: 'document_import',
+          verificationStatus: 'pending_review',
+          status: 'draft',
+        },
+      });
+      createdIds.push(id);
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'IMPORT_PYQS',
+      resourceType: 'pyqs',
+      resourceId: createdIds[0],
+      summary: `Imported ${createdIds.length} unverified PYQ drafts (held for manual verification).`,
+    });
+
+    res.status(201).json({ importedCount: createdIds.length, createdIds });
+  })
+);
+
+adminRouter.put(
+  '/pyqs/:id',
+  requireAdminPermission(
+    (r) => canWriteCurriculumAndContent(r) || canVerifyContent(r),
+    'You do not have permission to edit or verify PYQs.'
+  ),
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid PYQ ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<PyqQuestion>('pyqs', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'PYQ not found.' });
+      return;
+    }
+    const result = validatePyqInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'pyqs',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_PYQ',
+      resourceType: 'pyqs',
+      resourceId: id,
+      summary: `Updated PYQ (${result.value.verificationStatus} / ${result.value.status}).`,
+    });
+    res.json({ pyq: await firestoreGetDocument('pyqs', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/pyqs/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid PYQ ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('pyqs', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_PYQ',
+      resourceType: 'pyqs',
+      resourceId: id,
+      summary: `Deleted PYQ ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 10. Question Paper Management (PDF Upload + Preview + Verification Gate)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/question-papers',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const papers = await firestoreListCollection<QuestionPaper>('question_papers', token);
+    res.json({ papers });
+  })
+);
+
+adminRouter.post(
+  '/question-papers',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const result = validateQuestionPaperInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    const id = createSafeId('paper', `${result.value.examYear}-${result.value.title}`);
+    await firestoreCommitDocument({
+      collectionName: 'question_papers',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+    if (result.value.status === 'published') {
+      await syncLinkedAssetStatus(result.value.pdfAssetId, 'published', token);
+    }
+    await logAdminActivity({
+      req,
+      action: 'CREATE_QUESTION_PAPER',
+      resourceType: 'question_papers',
+      resourceId: id,
+      summary: `Uploaded question paper "${result.value.title}" (${result.value.examYear}).`,
+    });
+    res.status(201).json({ paper: await firestoreGetDocument('question_papers', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/question-papers/:id',
+  requireAdminPermission(
+    (r) => canWriteCurriculumAndContent(r) || canVerifyContent(r),
+    'You do not have permission to edit or verify question papers.'
+  ),
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid paper ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<QuestionPaper>('question_papers', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'Question paper not found.' });
+      return;
+    }
+    const result = validateQuestionPaperInput(req.body ?? {});
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'question_papers',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+    await syncLinkedAssetStatus(result.value.pdfAssetId, result.value.status, token);
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_QUESTION_PAPER',
+      resourceType: 'question_papers',
+      resourceId: id,
+      summary: `Updated paper "${result.value.title}" (${result.value.verificationStatus} / ${result.value.status}).`,
+    });
+    res.json({ paper: await firestoreGetDocument('question_papers', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/question-papers/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid paper ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('question_papers', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_QUESTION_PAPER',
+      resourceType: 'question_papers',
+      resourceId: id,
+      summary: `Deleted question paper ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 11. Repeated Question Management (Zero Fabricated Repeat Counts)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/repeated-questions',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const clusters = await firestoreListCollection<RepeatedQuestionCluster>(
+      'repeated_questions',
+      token
+    );
+    res.json({ clusters });
+  })
+);
+
+adminRouter.post(
+  '/repeated-questions',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
+    const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
+    const category: PyqRepetitionCategory =
+      req.body?.category === 'similar_wording' || req.body?.category === 'repeated_concept'
+        ? req.body.category
+        : 'exact_repeat';
+    const canonicalConceptTitle =
+      typeof req.body?.canonicalConceptTitle === 'string' ? req.body.canonicalConceptTitle : '';
+    const linkedPyqIds = Array.isArray(req.body?.linkedPyqIds)
+      ? (req.body.linkedPyqIds as unknown[]).filter((x): x is string => isValidEntityId(x))
+      : [];
+    const verificationStatus = isVerificationStatus(req.body?.verificationStatus)
+      ? req.body.verificationStatus
+      : 'pending_review';
+    const reviewerNotes = typeof req.body?.reviewerNotes === 'string' ? req.body.reviewerNotes : '';
+    const status = isPublishStatus(req.body?.status) ? req.body.status : 'draft';
+
+    const allPyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
+    const linkedPyqs = allPyqs.filter((q) => linkedPyqIds.includes(q.id));
+
+    const result = computeClusterFromLinkedPyqs({
+      subjectId,
+      chapterId,
+      category,
+      canonicalConceptTitle,
+      linkedPyqs,
+      verificationStatus,
+      reviewerNotes,
+      status,
+    });
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    const id = createSafeId('rep', result.value.canonicalConceptTitle);
+    await firestoreCommitDocument({
+      collectionName: 'repeated_questions',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_REPEATED_CLUSTER',
+      resourceType: 'repeated_questions',
+      resourceId: id,
+      summary: `Created ${result.value.category} cluster (${result.value.appearanceCount} verified appearances).`,
+    });
+
+    res.status(201).json({ cluster: await firestoreGetDocument('repeated_questions', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/repeated-questions/:id',
+  requireAdminPermission(
+    (r) => canWriteCurriculumAndContent(r) || canVerifyContent(r),
+    'You do not have permission to edit or verify repeated question clusters.'
+  ),
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid cluster ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<RepeatedQuestionCluster>(
+      'repeated_questions',
+      id,
+      token
+    );
+    if (!current) {
+      res.status(404).json({ error: 'Repeated cluster not found.' });
+      return;
+    }
+
+    const linkedPyqIds = Array.isArray(req.body?.linkedPyqIds)
+      ? (req.body.linkedPyqIds as unknown[]).filter((x): x is string => isValidEntityId(x))
+      : current.linkedPyqIds;
+    const allPyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
+    const linkedPyqs = allPyqs.filter((q) => linkedPyqIds.includes(q.id));
+
+    const category: PyqRepetitionCategory =
+      req.body?.category === 'similar_wording' ||
+      req.body?.category === 'repeated_concept' ||
+      req.body?.category === 'exact_repeat'
+        ? req.body.category
+        : current.category;
+
+    const result = computeClusterFromLinkedPyqs({
+      subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : current.subjectId,
+      chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : current.chapterId ?? '',
+      category,
+      canonicalConceptTitle:
+        typeof req.body?.canonicalConceptTitle === 'string'
+          ? req.body.canonicalConceptTitle
+          : current.canonicalConceptTitle,
+      linkedPyqs,
+      verificationStatus: isVerificationStatus(req.body?.verificationStatus)
+        ? req.body.verificationStatus
+        : current.verificationStatus ?? 'pending_review',
+      reviewerNotes:
+        typeof req.body?.reviewerNotes === 'string' ? req.body.reviewerNotes : current.reviewerNotes,
+      status: isPublishStatus(req.body?.status) ? req.body.status : current.status ?? 'draft',
+    });
+
+    if (!result.ok || !result.value) {
+      res.status(400).json({ error: result.errors.join(' ') });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'repeated_questions',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: { id, ...result.value, createdAt: current.createdAt },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_REPEATED_CLUSTER',
+      resourceType: 'repeated_questions',
+      resourceId: id,
+      summary: `Updated cluster "${result.value.canonicalConceptTitle}" (${result.value.verificationStatus}).`,
+    });
+
+    res.json({ cluster: await firestoreGetDocument('repeated_questions', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/repeated-questions/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid cluster ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('repeated_questions', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_REPEATED_CLUSTER',
+      resourceType: 'repeated_questions',
+      resourceId: id,
+      summary: `Deleted repeated cluster ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 12. Audio Content Management (Shared Playback System Compatible)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/audio',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const audioLessons = await firestoreListCollection<AudioContentItem>('audio_content', token);
+    res.json({ audioLessons });
+  })
+);
+
+adminRouter.post(
+  '/audio',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const boardId = typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : '';
+    const classLevel = Number(req.body?.classLevel);
+    const streamId = typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : '';
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
+    const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
+    const topicId = typeof req.body?.topicId === 'string' ? req.body.topicId.trim() : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const languageCode = typeof req.body?.languageCode === 'string' ? req.body.languageCode.trim() : 'en-IN';
+    const audioAssetId = typeof req.body?.audioAssetId === 'string' ? req.body.audioAssetId.trim() : '';
+    const durationSeconds = Math.max(0, Math.min(36000, Math.round(Number(req.body?.durationSeconds) || 0)));
+    const transcriptText = typeof req.body?.transcriptText === 'string' ? req.body.transcriptText.trim() : '';
+    const status = isPublishStatus(req.body?.status) ? req.body.status : 'draft';
+
+    if (
+      !isValidEntityId(boardId) ||
+      !isAllowedClassLevel(classLevel) ||
+      !isValidEntityId(streamId) ||
+      !isValidEntityId(subjectId) ||
+      !isValidEntityId(chapterId) ||
+      title.length < 2
+    ) {
+      res.status(400).json({ error: 'Board, Class (10/12), stream, subject, chapter, and title are required.' });
+      return;
+    }
+
+    if (!audioAssetId && !transcriptText) {
+      res.status(400).json({ error: 'Upload an audio file or provide an accessible transcript.' });
+      return;
+    }
+
+    const id = createSafeId('aud', title);
+    await firestoreCommitDocument({
+      collectionName: 'audio_content',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        boardId,
+        classLevel,
+        streamId,
+        subjectId,
+        chapterId,
+        topicId: topicId.slice(0, 128),
+        title: title.slice(0, 240),
+        description: description.slice(0, 1200),
+        languageCode: languageCode.slice(0, 32),
+        audioAssetId: audioAssetId.slice(0, 128),
+        durationSeconds,
+        transcriptText: transcriptText.slice(0, 40000),
+        status,
+      },
+    });
+    if (status === 'published' && audioAssetId) {
+      await syncLinkedAssetStatus(audioAssetId, 'published', token);
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_AUDIO',
+      resourceType: 'audio_content',
+      resourceId: id,
+      summary: `Created audio lesson "${title}" (${languageCode}).`,
+    });
+
+    res.status(201).json({ audio: await firestoreGetDocument('audio_content', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/audio/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid audio ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<AudioContentItem & { createdAt?: string }>(
+      'audio_content',
+      id,
+      token
+    );
+    if (!current) {
+      res.status(404).json({ error: 'Audio lesson not found.' });
+      return;
+    }
+
+    const nextStatus = isPublishStatus(req.body?.status) ? req.body.status : current.status;
+    const nextAudioAssetId =
+      typeof req.body?.audioAssetId === 'string' ? req.body.audioAssetId.trim() : current.audioAssetId ?? '';
+
+    await firestoreCommitDocument({
+      collectionName: 'audio_content',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        boardId: typeof req.body?.boardId === 'string' ? req.body.boardId : current.boardId ?? '',
+        classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
+          ? Number(req.body.classLevel)
+          : current.classLevel ?? 12,
+        streamId: typeof req.body?.streamId === 'string' ? req.body.streamId : current.streamId ?? '',
+        subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : current.subjectId ?? '',
+        chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : current.chapterId ?? '',
+        topicId: typeof req.body?.topicId === 'string' ? req.body.topicId : current.topicId ?? '',
+        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
+        description:
+          typeof req.body?.description === 'string'
+            ? req.body.description.trim().slice(0, 1200)
+            : current.description ?? '',
+        languageCode:
+          typeof req.body?.languageCode === 'string' ? req.body.languageCode : current.languageCode,
+        audioAssetId: nextAudioAssetId,
+        durationSeconds: Math.max(
+          0,
+          Math.min(36000, Math.round(Number(req.body?.durationSeconds ?? current.durationSeconds) || 0))
+        ),
+        transcriptText:
+          typeof req.body?.transcriptText === 'string'
+            ? req.body.transcriptText.slice(0, 40000)
+            : current.transcriptText,
+        status: nextStatus,
+        createdAt: current.createdAt,
+      },
+    });
+    if (nextAudioAssetId) {
+      await syncLinkedAssetStatus(nextAudioAssetId, nextStatus, token);
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_AUDIO',
+      resourceType: 'audio_content',
+      resourceId: id,
+      summary: `Updated audio lesson ${id} (${nextStatus}).`,
+    });
+
+    res.json({ audio: await firestoreGetDocument('audio_content', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/audio/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid audio ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('audio_content', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_AUDIO',
+      resourceType: 'audio_content',
+      resourceId: id,
+      summary: `Deleted audio lesson ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 13. Unified Study Material Publishing Workflow
+// ---------------------------------------------------------------------------
+
+const PUBLISHABLE_COLLECTIONS = new Set([
+  'boards',
+  'streams',
+  'subjects',
+  'chapters',
+  'topics',
+  'notes',
+  'pyqs',
+  'question_papers',
+  'repeated_questions',
+  'audio_content',
+  'tests',
+  'test_questions',
+]);
+
+adminRouter.post(
+  '/publishing/:resourceType/:id',
+  asyncHandler(async (req, res) => {
+    const role = req.adminContext!.role;
+    const { resourceType, id } = req.params;
+    if (!PUBLISHABLE_COLLECTIONS.has(resourceType) || !isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid publishable resource type or ID.' });
+      return;
+    }
+
+    const nextStatus = req.body?.status;
+    if (!isPublishStatus(nextStatus)) {
+      res.status(400).json({
+        error: `Status must be one of: ${ALLOWED_PUBLISH_STATUSES.join(', ')}.`,
+      });
+      return;
+    }
+
+    if ((nextStatus === 'published' || nextStatus === 'archived') && !canPublishContent(role)) {
+      res.status(403).json({
+        error: 'Reviewers can verify content, while Content Managers or Admins publish to students.',
+      });
+      return;
+    }
+
+    if (!canWriteCurriculumAndContent(role)) {
+      const reviewerCollections = new Set(['notes', 'pyqs', 'question_papers', 'repeated_questions']);
+      if (!canVerifyContent(role) || !reviewerCollections.has(resourceType)) {
+        res.status(403).json({
+          error: 'Your reviewer role can only verify notes, PYQs, papers, and repeated clusters.',
+        });
+        return;
+      }
+    }
+
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<Record<string, unknown>>(resourceType, id, token);
+    if (!current) {
+      res.status(404).json({ error: 'Record not found.' });
+      return;
+    }
+
+    const nextVerification = isVerificationStatus(req.body?.verificationStatus)
+      ? req.body.verificationStatus
+      : isVerificationStatus(current.verificationStatus)
+      ? current.verificationStatus
+      : undefined;
+
+    if (
+      (resourceType === 'pyqs' ||
+        resourceType === 'question_papers' ||
+        resourceType === 'repeated_questions') &&
+      nextVerification
+    ) {
+      const check = canPublishVerificationGatedItem({
+        targetStatus: nextStatus,
+        verificationStatus: nextVerification,
+      });
+      if (!check.allowed) {
+        res.status(400).json({ error: check.reason });
+        return;
+      }
+    }
+
+    const updatedData: Record<string, unknown> = {
+      ...current,
+      status: nextStatus,
+    };
+    if (nextVerification) {
+      updatedData.verificationStatus = nextVerification;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: resourceType,
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: updatedData,
+    });
+
+    // Propagate published state to attached asset IDs
+    for (const assetField of ['iconAssetId', 'documentAssetId', 'pdfAssetId', 'audioAssetId']) {
+      const val = updatedData[assetField];
+      if (typeof val === 'string' && val) {
+        await syncLinkedAssetStatus(val, nextStatus, token);
+      }
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'TRANSITION_STATUS',
+      resourceType,
+      resourceId: id,
+      summary: `Set ${resourceType}/${id} status to ${nextStatus}${
+        nextVerification ? ` (verification: ${nextVerification})` : ''
+      }.`,
+    });
+
+    res.json({ record: await firestoreGetDocument(resourceType, id, token) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 14. Student Management (Never exposes credentials/passwords)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/students',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [students, progress] = await Promise.all([
+      firestoreListCollection<StudentAccountRecord>('students', token),
+      firestoreListCollection<StudentProgressRecord>('student_progress', token),
+    ]);
+
+    const enriched = students.map((st) => {
+      const records = progress.filter((p) => p.studentId === st.uid);
+      return {
+        uid: st.uid,
+        fullName: st.fullName,
+        email: st.email,
+        preferredMode: st.preferredMode,
+        boardId: st.boardId,
+        classLevel: st.classLevel,
+        streamId: st.streamId,
+        accountStatus: st.accountStatus,
+        createdAt: st.createdAt,
+        updatedAt: st.updatedAt,
+        progressSummary: {
+          chaptersTracked: records.length,
+          completedNotesCount: records.reduce((sum, r) => sum + (r.completedNotesCount || 0), 0),
+          completedPyqCount: records.reduce((sum, r) => sum + (r.completedPyqCount || 0), 0),
+        },
+      };
+    });
+
+    res.json({ students: enriched });
+  })
+);
+
+adminRouter.patch(
+  '/students/:uid/status',
+  requireStudentControl,
+  asyncHandler(async (req, res) => {
+    const uid = req.params.uid;
+    const accountStatus = req.body?.accountStatus;
+    if (!isValidEntityId(uid) || (accountStatus !== 'active' && accountStatus !== 'suspended')) {
+      res.status(400).json({ error: 'Valid student uid and accountStatus (active|suspended) are required.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<StudentAccountRecord>('students', uid, token);
+    if (!current) {
+      res.status(404).json({ error: 'Student account not found.' });
+      return;
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'students',
+      docId: uid,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        ...current,
+        accountStatus,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: accountStatus === 'suspended' ? 'SUSPEND_STUDENT' : 'REACTIVATE_STUDENT',
+      resourceType: 'students',
+      resourceId: uid,
+      summary: `Set student ${current.email} status to ${accountStatus}.`,
+    });
+
+    res.json({ student: await firestoreGetDocument('students', uid, token) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 15. Secure File Upload & Storage Management (PDF, DOCX, Audio, Icon, Image)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/assets',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const assets = await firestoreListCollection<UploadedAssetRecord>('uploaded_assets', token);
+    const sorted = [...assets].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    res.json({ assets: sorted });
+  })
+);
+
+adminRouter.post(
+  '/uploads',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const kind = req.body?.kind as UploadAssetKind;
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const contentBase64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64 : '';
+
+    if (kind !== 'pdf' && kind !== 'docx' && kind !== 'audio' && kind !== 'icon' && kind !== 'image') {
+      res.status(400).json({ error: 'Unsupported upload kind. Use pdf, docx, audio, icon, or image.' });
+      return;
+    }
+
+    if (!contentBase64) {
+      res.status(400).json({ error: 'Uploaded file payload is empty.' });
+      return;
+    }
+
+    const strippedBase64 = contentBase64.includes(',') ? contentBase64.split(',').pop()! : contentBase64;
+    const buffer = Buffer.from(strippedBase64, 'base64');
+    const bytes = new Uint8Array(buffer);
+
+    const validation = validateUploadBuffer({
+      kind,
+      fileName,
+      mimeType,
+      bytes,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.reason });
+      return;
+    }
+
+    let extractedText = '';
+    if (kind === 'docx') {
+      try {
+        extractedText = await safelyExtractDocxPlainText(bytes);
+      } catch (err: unknown) {
+        res.status(400).json({
+          error: err instanceof Error ? err.message : 'Unable to parse DOCX file safely.',
+        });
+        return;
+      }
+    }
+
+    const CHUNK_CHAR_LIMIT = 450_000;
+    const chunks: string[] = [];
+    for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
+      chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
+    }
+    if (chunks.length > 16) {
+      res.status(400).json({ error: 'File exceeds maximum chunked storage capacity.' });
+      return;
+    }
+
+    const assetId = createSafeId('ast', kind);
+    const storagePath = buildSecureStoragePath(kind, assetId, validation.sanitizedFileName!);
+    const storedInGcs = await tryUploadToFirebaseStorage({
+      storagePath,
+      mimeType: mimeType || 'application/octet-stream',
+      buffer,
+      bearerToken: ctx.bearerToken,
+    });
+
+    const storageProvider: 'firebase_storage' | 'firestore_chunked' = storedInGcs
+      ? 'firebase_storage'
+      : 'firestore_chunked';
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: {
+        id: assetId,
+        kind,
+        fileName: validation.sanitizedFileName!,
+        mimeType: mimeType || 'application/octet-stream',
+        byteSize: bytes.byteLength,
+        chunkCount: storedInGcs ? 0 : chunks.length,
+        storageProvider,
+        storagePath,
+        uploadedByUid: ctx.uid,
+        status: 'draft',
+      },
+    });
+
+    if (!storedInGcs) {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunkId = `${assetId}_c${i}`;
+        await firestoreCommitDocument({
+          collectionName: 'uploaded_assets_chunks',
+          docId: chunkId,
+          isCreate: true,
+          bearerToken: ctx.bearerToken,
+          data: {
+            id: chunkId,
+            assetId,
+            chunkIndex: i,
+            dataBase64: chunks[i],
+            status: 'draft',
+          },
+        });
+      }
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'UPLOAD_ASSET',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Uploaded safe ${kind.toUpperCase()} asset "${validation.sanitizedFileName}" (${bytes.byteLength} bytes, ${storageProvider}).`,
+    });
+
+    res.status(201).json({
+      assetId,
+      fileName: validation.sanitizedFileName,
+      mimeType: mimeType || 'application/octet-stream',
+      byteSize: bytes.byteLength,
+      storageProvider,
+      storagePath,
+      extractedText,
+    });
+  })
+);
+
+adminRouter.put(
+  '/assets/:assetId',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const assetId = req.params.assetId;
+    if (!isValidEntityId(assetId)) {
+      res.status(400).json({ error: 'Invalid asset ID.' });
+      return;
+    }
+    const ctx = req.adminContext!;
+    const current = await firestoreGetDocument<UploadedAssetRecord>(
+      'uploaded_assets',
+      assetId,
+      ctx.bearerToken
+    );
+    if (!current) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+
+    const kind = (req.body?.kind as UploadAssetKind) || current.kind;
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : current.fileName;
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : current.mimeType;
+    const contentBase64 = typeof req.body?.contentBase64 === 'string' ? req.body.contentBase64 : '';
+
+    if (!contentBase64) {
+      res.status(400).json({ error: 'Replacement file payload is required.' });
+      return;
+    }
+
+    const strippedBase64 = contentBase64.includes(',') ? contentBase64.split(',').pop()! : contentBase64;
+    const buffer = Buffer.from(strippedBase64, 'base64');
+    const bytes = new Uint8Array(buffer);
+
+    const validation = validateUploadBuffer({
+      kind,
+      fileName,
+      mimeType,
+      bytes,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.reason });
+      return;
+    }
+
+    const CHUNK_CHAR_LIMIT = 450_000;
+    const chunks: string[] = [];
+    for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
+      chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
+    }
+    if (chunks.length > 16) {
+      res.status(400).json({ error: 'Replacement file exceeds chunk capacity.' });
+      return;
+    }
+
+    await deleteAssetChunks(assetId, ctx.bearerToken);
+
+    const storagePath = buildSecureStoragePath(kind, assetId, validation.sanitizedFileName!);
+    const storedInGcs = await tryUploadToFirebaseStorage({
+      storagePath,
+      mimeType: mimeType || 'application/octet-stream',
+      buffer,
+      bearerToken: ctx.bearerToken,
+    });
+    const storageProvider: 'firebase_storage' | 'firestore_chunked' = storedInGcs
+      ? 'firebase_storage'
+      : 'firestore_chunked';
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: {
+        ...current,
+        kind,
+        fileName: validation.sanitizedFileName!,
+        mimeType: mimeType || 'application/octet-stream',
+        byteSize: bytes.byteLength,
+        chunkCount: storedInGcs ? 0 : chunks.length,
+        storageProvider,
+        storagePath,
+        createdAt: current.createdAt,
+      },
+    });
+
+    if (!storedInGcs) {
+      for (let i = 0; i < chunks.length; i += 1) {
+        const chunkId = `${assetId}_c${i}`;
+        await firestoreCommitDocument({
+          collectionName: 'uploaded_assets_chunks',
+          docId: chunkId,
+          isCreate: true,
+          bearerToken: ctx.bearerToken,
+          data: {
+            id: chunkId,
+            assetId,
+            chunkIndex: i,
+            dataBase64: chunks[i],
+            status: current.status,
+          },
+        });
+      }
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'REPLACE_ASSET',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Replaced asset ${assetId} with "${validation.sanitizedFileName}".`,
+    });
+
+    res.json({ asset: await firestoreGetDocument('uploaded_assets', assetId, ctx.bearerToken) });
+  })
+);
+
+adminRouter.delete(
+  '/assets/:assetId',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const assetId = req.params.assetId;
+    if (!isValidEntityId(assetId)) {
+      res.status(400).json({ error: 'Invalid asset ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<UploadedAssetRecord>('uploaded_assets', assetId, token);
+    if (!current) {
+      res.status(404).json({ error: 'Asset not found.' });
+      return;
+    }
+
+    await deleteAssetChunks(assetId, token);
+    await firestoreDeleteDocument('uploaded_assets', assetId, token);
+
+    await logAdminActivity({
+      req,
+      action: 'DELETE_ASSET',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Deleted uploaded asset "${current.fileName}" (${assetId}).`,
+    });
+
+    res.json({ deleted: true, id: assetId });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 16. Admin Activity Logs
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/logs',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const logs = await firestoreListCollection<AdminActivityLog>('admin_activity_logs', token);
+    const sorted = [...logs].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
+    res.json({ logs: sorted.slice(0, 100) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 17. Practice Tests & Test Questions CRUD
+// ---------------------------------------------------------------------------
+
+async function recalculateTestTotalMarks(testId: string, token: string): Promise<void> {
+  const [test, questions] = await Promise.all([
+    firestoreGetDocument<PracticeTest>('tests', testId, token),
+    firestoreListCollection<TestQuestion>('test_questions', token),
+  ]);
+  if (!test) return;
+  const sum = questions
+    .filter((q) => q.testId === testId)
+    .reduce((acc, q) => acc + Math.max(1, Number(q.marks) || 1), 0);
+  await firestoreCommitDocument({
+    collectionName: 'tests',
+    docId: testId,
+    isCreate: false,
+    includeUpdatedAtServerTime: true,
+    bearerToken: token,
+    data: {
+      ...test,
+      totalMarks: Math.min(500, sum),
+      createdAt: test.createdAt,
+    },
+  });
+}
+
+adminRouter.get(
+  '/tests',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [tests, questions] = await Promise.all([
+      firestoreListCollection<PracticeTest>('tests', token),
+      firestoreListCollection<TestQuestion>('test_questions', token),
+    ]);
+    const enriched = tests.map((t) => ({
+      ...t,
+      questionCount: questions.filter((q) => q.testId === t.id).length,
+    }));
+    res.json({ tests: enriched });
+  })
+);
+
+adminRouter.post(
+  '/tests',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const boardId = typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : '';
+    const classLevel = Number(req.body?.classLevel);
+    const streamId = typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : '';
+    const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
+    const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
+    const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+    const description = typeof req.body?.description === 'string' ? req.body.description.trim() : '';
+    const durationMinutes = Math.max(1, Math.min(300, Math.round(Number(req.body?.durationMinutes) || 20)));
+    const status = isPublishStatus(req.body?.status) ? req.body.status : 'draft';
+
+    if (
+      !isValidEntityId(boardId) ||
+      !isAllowedClassLevel(classLevel) ||
+      !isValidEntityId(streamId) ||
+      !isValidEntityId(subjectId) ||
+      title.length < 2
+    ) {
+      res.status(400).json({ error: 'Board, Class (10/12), stream, subject, and title are required.' });
+      return;
+    }
+
+    const id = createSafeId('tst', title);
+    await firestoreCommitDocument({
+      collectionName: 'tests',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        boardId,
+        classLevel,
+        streamId,
+        subjectId,
+        chapterId: chapterId.slice(0, 128),
+        title: title.slice(0, 240),
+        description: description.slice(0, 1000),
+        durationMinutes,
+        totalMarks: 0,
+        status,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_PRACTICE_TEST',
+      resourceType: 'tests',
+      resourceId: id,
+      summary: `Created practice test "${title}" (${durationMinutes} min).`,
+    });
+
+    res.status(201).json({ test: await firestoreGetDocument('tests', id, token) });
+  })
+);
+
+adminRouter.put(
+  '/tests/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<PracticeTest>('tests', id, token);
+    if (!current) {
+      res.status(404).json({ error: 'Practice test not found.' });
+      return;
+    }
+
+    const nextStatus = isPublishStatus(req.body?.status) ? req.body.status : current.status;
+    await firestoreCommitDocument({
+      collectionName: 'tests',
+      docId: id,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        boardId: typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : current.boardId,
+        classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
+          ? Number(req.body.classLevel)
+          : current.classLevel,
+        streamId: typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : current.streamId,
+        subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : current.subjectId,
+        chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim().slice(0, 128) : current.chapterId,
+        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
+        description:
+          typeof req.body?.description === 'string'
+            ? req.body.description.trim().slice(0, 1000)
+            : current.description,
+        durationMinutes: Math.max(
+          1,
+          Math.min(300, Math.round(Number(req.body?.durationMinutes ?? current.durationMinutes) || 20))
+        ),
+        totalMarks: current.totalMarks ?? 0,
+        status: nextStatus,
+        createdAt: current.createdAt,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_PRACTICE_TEST',
+      resourceType: 'tests',
+      resourceId: id,
+      summary: `Updated practice test "${id}" (${nextStatus}).`,
+    });
+
+    res.json({ test: await firestoreGetDocument('tests', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/tests/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const questions = await firestoreListCollection<TestQuestion>('test_questions', token);
+    for (const q of questions.filter((item) => item.testId === id)) {
+      await firestoreDeleteDocument('test_questions', q.id, token);
+    }
+    await firestoreDeleteDocument('tests', id, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_PRACTICE_TEST',
+      resourceType: 'tests',
+      resourceId: id,
+      summary: `Deleted practice test ${id}.`,
+    });
+    res.json({ deleted: true, id });
+  })
+);
+
+adminRouter.get(
+  '/tests/:testId/questions',
+  asyncHandler(async (req, res) => {
+    const testId = req.params.testId;
+    if (!isValidEntityId(testId)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const questions = await firestoreListCollection<TestQuestion>('test_questions', token);
+    const filtered = questions
+      .filter((q) => q.testId === testId)
+      .sort((a, b) => a.orderIndex - b.orderIndex);
+    res.json({ questions: filtered });
+  })
+);
+
+adminRouter.post(
+  '/tests/:testId/questions',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const testId = req.params.testId;
+    if (!isValidEntityId(testId)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const parentTest = await firestoreGetDocument<PracticeTest>('tests', testId, token);
+    if (!parentTest) {
+      res.status(404).json({ error: 'Parent practice test not found.' });
+      return;
+    }
+
+    const questionText = typeof req.body?.questionText === 'string' ? req.body.questionText.trim() : '';
+    const options = Array.isArray(req.body?.options)
+      ? (req.body.options as unknown[]).map((o) => String(o).trim()).filter(Boolean).slice(0, 6)
+      : [];
+    const correctOptionIndex = Number(req.body?.correctOptionIndex);
+    const explanation = typeof req.body?.explanation === 'string' ? req.body.explanation.trim() : '';
+    const marks = Math.max(1, Math.min(100, Math.round(Number(req.body?.marks) || 1)));
+    const orderIndex = Math.max(1, Math.min(200, Math.round(Number(req.body?.orderIndex) || 1)));
+    const status = isPublishStatus(req.body?.status) ? req.body.status : parentTest.status;
+
+    if (questionText.length < 3 || options.length < 2) {
+      res.status(400).json({ error: 'Question text and at least 2 answer options are required.' });
+      return;
+    }
+    if (!Number.isInteger(correctOptionIndex) || correctOptionIndex < 0 || correctOptionIndex >= options.length) {
+      res.status(400).json({ error: 'Valid correctOptionIndex matching options is required.' });
+      return;
+    }
+
+    const id = createSafeId('tq', `${orderIndex}`);
+    await firestoreCommitDocument({
+      collectionName: 'test_questions',
+      docId: id,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        id,
+        testId,
+        orderIndex,
+        questionText: questionText.slice(0, 4000),
+        options,
+        correctOptionIndex,
+        explanation: explanation.slice(0, 4000),
+        marks,
+        status,
+      },
+    });
+    await recalculateTestTotalMarks(testId, token);
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_TEST_QUESTION',
+      resourceType: 'test_questions',
+      resourceId: id,
+      summary: `Added question #${orderIndex} to test ${testId}.`,
+    });
+
+    res.status(201).json({ question: await firestoreGetDocument('test_questions', id, token) });
+  })
+);
+
+adminRouter.delete(
+  '/tests/:testId/questions/:questionId',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const { testId, questionId } = req.params;
+    if (!isValidEntityId(testId) || !isValidEntityId(questionId)) {
+      res.status(400).json({ error: 'Invalid test or question ID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('test_questions', questionId, token);
+    await recalculateTestTotalMarks(testId, token);
+    await logAdminActivity({
+      req,
+      action: 'DELETE_TEST_QUESTION',
+      resourceType: 'test_questions',
+      resourceId: questionId,
+      summary: `Deleted question ${questionId} from test ${testId}.`,
+    });
+    res.json({ deleted: true, id: questionId });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 18. Admin Roles & Team Authorization (Super Admin Only — No Public Signup)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/team',
+  requireSuperAdminOnly,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const admins = await firestoreListCollection<AdminUserProfile>('admins', token);
+    res.json({ admins });
+  })
+);
+
+adminRouter.post(
+  '/team',
+  requireSuperAdminOnly,
+  asyncHandler(async (req, res) => {
+    const uid = typeof req.body?.uid === 'string' ? req.body.uid.trim() : '';
+    const email = typeof req.body?.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+    const fullName = typeof req.body?.fullName === 'string' ? req.body.fullName.trim() : '';
+    const role = normalizeAdminRole(req.body?.role);
+
+    if (!isValidEntityId(uid) || email.length < 3 || fullName.length < 1 || !role) {
+      res.status(400).json({
+        error: 'Valid Firebase UID, verified email, full name, and admin role are required.',
+      });
+      return;
+    }
+
+    const token = req.adminContext!.bearerToken;
+    const existing = await firestoreGetDocument<AdminUserProfile>('admins', uid, token);
+    await firestoreCommitDocument({
+      collectionName: 'admins',
+      docId: uid,
+      isCreate: !existing,
+      includeCreatedAtServerTime: !existing,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        uid,
+        email: email.slice(0, 254),
+        fullName: fullName.slice(0, 160),
+        role,
+        status: 'active',
+        ...(existing?.createdAt ? { createdAt: existing.createdAt } : {}),
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'AUTHORIZE_ADMIN_USER',
+      resourceType: 'admins',
+      resourceId: uid,
+      summary: `Authorized ${email} as ${role}.`,
+    });
+
+    res.status(existing ? 200 : 201).json({
+      admin: await firestoreGetDocument<AdminUserProfile>('admins', uid, token),
+    });
+  })
+);
+
+adminRouter.patch(
+  '/team/:uid',
+  requireSuperAdminOnly,
+  asyncHandler(async (req, res) => {
+    const uid = req.params.uid;
+    if (!isValidEntityId(uid)) {
+      res.status(400).json({ error: 'Invalid admin UID.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    const current = await firestoreGetDocument<AdminUserProfile>('admins', uid, token);
+    if (!current) {
+      res.status(404).json({ error: 'Admin profile not found.' });
+      return;
+    }
+
+    const nextRole: AdminRole = normalizeAdminRole(req.body?.role) ?? current.role;
+    const nextStatus: 'active' | 'suspended' =
+      req.body?.status === 'suspended' ? 'suspended' : req.body?.status === 'active' ? 'active' : (current.status === 'suspended' ? 'suspended' : 'active');
+
+    await firestoreCommitDocument({
+      collectionName: 'admins',
+      docId: uid,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: token,
+      data: {
+        uid: current.uid,
+        email: current.email,
+        fullName: current.fullName,
+        role: nextRole,
+        status: nextStatus,
+        createdAt: current.createdAt,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_ADMIN_ROLE',
+      resourceType: 'admins',
+      resourceId: uid,
+      summary: `Updated admin ${current.email} -> role=${nextRole}, status=${nextStatus}.`,
+    });
+
+    res.json({ admin: await firestoreGetDocument<AdminUserProfile>('admins', uid, token) });
+  })
+);
+
+adminRouter.delete(
+  '/team/:uid',
+  requireSuperAdminOnly,
+  asyncHandler(async (req, res) => {
+    const uid = req.params.uid;
+    if (!isValidEntityId(uid)) {
+      res.status(400).json({ error: 'Invalid admin UID.' });
+      return;
+    }
+    if (uid === req.adminContext!.uid) {
+      res.status(400).json({ error: 'You cannot revoke your own Super Admin access.' });
+      return;
+    }
+    const token = req.adminContext!.bearerToken;
+    await firestoreDeleteDocument('admins', uid, token);
+    await logAdminActivity({
+      req,
+      action: 'REVOKE_ADMIN_ACCESS',
+      resourceType: 'admins',
+      resourceId: uid,
+      summary: `Revoked administrator access for UID ${uid}.`,
+    });
+    res.json({ deleted: true, uid });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 19. App Settings Management (Admin / Super Admin)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/settings',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const doc = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', token);
+    res.json({
+      settings: doc ?? {
+        ...DEFAULT_APP_SETTINGS,
+        updatedByUid: req.adminContext!.uid,
+        updatedAt: new Date().toISOString(),
+      },
+    });
+  })
+);
+
+adminRouter.put(
+  '/settings',
+  requireSettingsManage,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const existing = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', ctx.bearerToken);
+
+    const platformBanner =
+      typeof req.body?.platformBanner === 'string'
+        ? req.body.platformBanner.trim().slice(0, 400)
+        : existing?.platformBanner ?? DEFAULT_APP_SETTINGS.platformBanner;
+    const pyqLookbackYears = Math.max(
+      1,
+      Math.min(25, Math.round(Number(req.body?.pyqLookbackYears ?? existing?.pyqLookbackYears ?? 5)))
+    );
+    const maxUploadMegabytes = Math.max(
+      1,
+      Math.min(50, Math.round(Number(req.body?.maxUploadMegabytes ?? existing?.maxUploadMegabytes ?? 3)))
+    );
+    const allowStudentSelfRegistration =
+      typeof req.body?.allowStudentSelfRegistration === 'boolean'
+        ? req.body.allowStudentSelfRegistration
+        : existing?.allowStudentSelfRegistration ?? true;
+
+    await firestoreCommitDocument({
+      collectionName: 'app_settings',
+      docId: 'global',
+      isCreate: !existing,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: {
+        id: 'global',
+        platformBanner,
+        pyqLookbackYears,
+        maxUploadMegabytes,
+        allowStudentSelfRegistration,
+        updatedByUid: ctx.uid,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_APP_SETTINGS',
+      resourceType: 'app_settings',
+      resourceId: 'global',
+      summary: `Updated platform settings (PYQ lookback: ${pyqLookbackYears}y, self-reg: ${allowStudentSelfRegistration}).`,
+    });
+
+    res.json({ settings: await firestoreGetDocument('app_settings', 'global', ctx.bearerToken) });
+  })
+);

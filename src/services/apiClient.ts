@@ -1,0 +1,1076 @@
+/**
+ * Frontend API Service Client
+ * Clean service layer shared across Normal Mode, Audio Mode, Admin Portal, and future Android clients.
+ */
+
+import type { ServiceStatusDescriptor } from '../backend/services/interfaces.ts';
+import type { DatabaseTableSpec } from '../shared/database/schema.ts';
+import type { GradedTestSummary } from '../shared/domain/rbac.ts';
+import type {
+  AcademicClass,
+  AcademicStream,
+  AdminActivityLog,
+  AdminDashboardStats,
+  AdminRole,
+  AdminUserProfile,
+  AppSettingsRecord,
+  AudioContentItem,
+  Chapter,
+  ClassLevel,
+  EducationBoard,
+  LearningMode,
+  PracticeTest,
+  PublishStatus,
+  PyqQuestion,
+  QuestionPaper,
+  RepeatedQuestionCluster,
+  StudentAccountRecord,
+  StudentAccountStatus,
+  StudentBookmark,
+  StudentProgressRecord,
+  StudyNote,
+  StudyPlanItem,
+  Subject,
+  TestAttempt,
+  TestQuestion,
+  Topic,
+  UploadAssetKind,
+  UploadedAssetRecord,
+  VerificationStatus,
+} from '../shared/types/academic.ts';
+
+export interface PlatformHealthResponse {
+  status: string;
+  platform: string;
+  milestone: string;
+  timestamp: string;
+  allowedClasses: ClassLevel[];
+  services: ServiceStatusDescriptor[];
+}
+
+export interface CurriculumContentResponse {
+  filter: {
+    boardId: string;
+    classLevel: ClassLevel;
+    streamId: string | null;
+  };
+  databaseConnected: boolean;
+  subjects: Subject[];
+  chapters: Chapter[];
+  topics: Topic[];
+  notes: StudyNote[];
+  pdfs: StudyNote[];
+  audioLessons: AudioContentItem[];
+  mockTests: PracticeTest[];
+  message: string;
+}
+
+export interface PyqRecordsResponse {
+  filter: {
+    boardId: string;
+    classLevel: ClassLevel;
+  };
+  databaseConnected: boolean;
+  verifiedPaperCount: number;
+  lookbackYears: number;
+  questions: PyqQuestion[];
+  papers: QuestionPaper[];
+  repeatedClusters: {
+    exactRepeat: RepeatedQuestionCluster[];
+    similarWording: RepeatedQuestionCluster[];
+    repeatedConcept: RepeatedQuestionCluster[];
+  };
+}
+
+export interface EnrichedTopic extends Topic {
+  notesCount?: number;
+  pyqCount?: number;
+  audioCount?: number;
+}
+
+export interface EnrichedStudentRecord extends StudentAccountRecord {
+  progressSummary: {
+    chaptersTracked: number;
+    completedNotesCount: number;
+    completedPyqCount: number;
+  };
+}
+
+export interface UploadAssetResponse {
+  assetId: string;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  storageProvider?: 'firebase_storage' | 'firestore_chunked';
+  storagePath?: string;
+  extractedText: string;
+}
+
+async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
+  const res = await fetch(url, options);
+  const body = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const message =
+      (typeof body.error === 'string' && body.error) ||
+      (typeof body.message === 'string' && body.message) ||
+      `Request failed (${res.status})`;
+    throw new Error(message);
+  }
+  return body as T;
+}
+
+function authHeaders(token: string): Record<string, string> {
+  return {
+    'Content-Type': 'application/json',
+    Authorization: `Bearer ${token}`,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Public & Student Curriculum Endpoints
+// ---------------------------------------------------------------------------
+
+export async function fetchPlatformHealth(): Promise<PlatformHealthResponse> {
+  return apiJson('/api/health');
+}
+
+export async function fetchDatabaseSchema(): Promise<{
+  tableCount: number;
+  tables: DatabaseTableSpec[];
+}> {
+  return apiJson('/api/architecture/schema');
+}
+
+export async function fetchPublicAppSettings(): Promise<{ settings: AppSettingsRecord }> {
+  return apiJson('/api/curriculum/settings');
+}
+
+export async function fetchBoards(): Promise<{
+  boards: EducationBoard[];
+  configurableByAdmin: boolean;
+  databaseConnected: boolean;
+  fromDatabase?: boolean;
+}> {
+  return apiJson('/api/curriculum/boards');
+}
+
+export async function fetchStreams(
+  boardId: string,
+  classLevel: ClassLevel
+): Promise<{
+  boardId: string;
+  classLevel: ClassLevel;
+  streams: AcademicStream[];
+  databaseConnected: boolean;
+  fromDatabase?: boolean;
+}> {
+  const params = new URLSearchParams({
+    boardId,
+    classLevel: String(classLevel),
+  });
+  return apiJson(`/api/curriculum/streams?${params.toString()}`);
+}
+
+export async function fetchCurriculumContent(
+  boardId: string,
+  classLevel: ClassLevel,
+  streamId: string
+): Promise<CurriculumContentResponse> {
+  const params = new URLSearchParams({
+    boardId,
+    classLevel: String(classLevel),
+    streamId,
+  });
+  return apiJson(`/api/curriculum/content?${params.toString()}`);
+}
+
+export async function fetchPublishedTestQuestions(
+  testId: string
+): Promise<{ test: PracticeTest; questions: TestQuestion[] }> {
+  return apiJson(`/api/curriculum/tests/${encodeURIComponent(testId)}/questions`);
+}
+
+export async function fetchPyqRecords(
+  boardId: string,
+  classLevel: ClassLevel
+): Promise<PyqRecordsResponse> {
+  const params = new URLSearchParams({
+    boardId,
+    classLevel: String(classLevel),
+  });
+  return apiJson(`/api/pyq/records?${params.toString()}`);
+}
+
+export async function probeAdminAuthGuard(): Promise<{
+  status: number;
+  message: string;
+}> {
+  const res = await fetch('/api/admin/overview');
+  const body = await res.json().catch(() => ({}));
+  return {
+    status: res.status,
+    message: typeof body.message === 'string' ? body.message : 'Authorization enforced.',
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Student Account, Bookmarks, Study Plans, Practice Attempts & Progress
+// ---------------------------------------------------------------------------
+
+export async function fetchStudentProfile(
+  token: string
+): Promise<{ profile: StudentAccountRecord }> {
+  return apiJson('/api/student/profile', { headers: authHeaders(token) });
+}
+
+export async function updateStudentProfile(
+  token: string,
+  payload: {
+    fullName?: string;
+    preferredMode?: LearningMode;
+    boardId?: string;
+    classLevel?: ClassLevel;
+    streamId?: string;
+  }
+): Promise<{ profile: StudentAccountRecord }> {
+  return apiJson('/api/student/profile', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchStudentProgress(
+  token: string
+): Promise<{ progress: StudentProgressRecord[] }> {
+  return apiJson('/api/student/progress', { headers: authHeaders(token) });
+}
+
+export async function saveStudentProgress(
+  token: string,
+  payload: {
+    subjectId: string;
+    chapterId: string;
+    lastModeUsed: LearningMode;
+    audioPositionSeconds?: number;
+    completedNotesCount?: number;
+    completedPyqCount?: number;
+  }
+): Promise<{ ok: boolean; id: string }> {
+  return apiJson('/api/student/progress', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchStudentBookmarks(
+  token: string
+): Promise<{ bookmarks: StudentBookmark[] }> {
+  return apiJson('/api/student/bookmarks', { headers: authHeaders(token) });
+}
+
+export async function createStudentBookmark(
+  token: string,
+  payload: {
+    resourceType: 'note' | 'pyq' | 'paper' | 'audio';
+    resourceId: string;
+    title: string;
+    subjectId?: string;
+    chapterId?: string;
+  }
+): Promise<{ bookmark: StudentBookmark }> {
+  return apiJson('/api/student/bookmarks', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteStudentBookmark(token: string, id: string): Promise<void> {
+  await apiJson(`/api/student/bookmarks/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchStudentStudyPlans(
+  token: string
+): Promise<{ plans: StudyPlanItem[] }> {
+  return apiJson('/api/student/study-plans', { headers: authHeaders(token) });
+}
+
+export async function createStudentStudyPlan(
+  token: string,
+  payload: {
+    title: string;
+    subjectId?: string;
+    targetDate?: string;
+    preferredMode?: LearningMode;
+  }
+): Promise<{ plan: StudyPlanItem }> {
+  return apiJson('/api/student/study-plans', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateStudentStudyPlan(
+  token: string,
+  id: string,
+  completed: boolean
+): Promise<{ plan: StudyPlanItem }> {
+  return apiJson(`/api/student/study-plans/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ completed }),
+  });
+}
+
+export async function deleteStudentStudyPlan(token: string, id: string): Promise<void> {
+  await apiJson(`/api/student/study-plans/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchStudentTestAttempts(
+  token: string
+): Promise<{ attempts: TestAttempt[] }> {
+  return apiJson('/api/student/attempts', { headers: authHeaders(token) });
+}
+
+export async function submitStudentTestAttempt(
+  token: string,
+  testId: string,
+  payload: { answers: number[]; modeUsed: LearningMode }
+): Promise<{ attempt: TestAttempt; grading: GradedTestSummary }> {
+  return apiJson(`/api/student/tests/${encodeURIComponent(testId)}/attempt`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Protected Admin API Endpoints
+// ---------------------------------------------------------------------------
+
+export async function fetchAdminSession(
+  token: string
+): Promise<{ authenticated: boolean; admin: AdminUserProfile }> {
+  return apiJson('/api/admin/session', { headers: authHeaders(token) });
+}
+
+export async function fetchAdminOverview(token: string): Promise<AdminDashboardStats> {
+  return apiJson('/api/admin/overview', { headers: authHeaders(token) });
+}
+
+export async function initDefaultBoards(
+  token: string
+): Promise<{ ok: boolean; createdBoards: number; createdStreams: number }> {
+  return apiJson('/api/admin/boards/init-defaults', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminBoards(
+  token: string
+): Promise<{ boards: Array<EducationBoard & { streamCount?: number; subjectCount?: number }> }> {
+  return apiJson('/api/admin/boards', { headers: authHeaders(token) });
+}
+
+export async function createAdminBoard(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ board: EducationBoard }> {
+  return apiJson('/api/admin/boards', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminBoard(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ board: EducationBoard }> {
+  return apiJson(`/api/admin/boards/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminBoard(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/boards/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminClasses(token: string): Promise<{
+  allowedClasses: ClassLevel[];
+  classes: Array<AcademicClass & { classLevel: ClassLevel }>;
+}> {
+  return apiJson('/api/admin/classes', { headers: authHeaders(token) });
+}
+
+export async function createAdminClassConfig(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ classConfig: AcademicClass }> {
+  return apiJson('/api/admin/classes', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminClassConfig(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ classConfig: AcademicClass }> {
+  return apiJson(`/api/admin/classes/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminStreams(
+  token: string
+): Promise<{ streams: AcademicStream[] }> {
+  return apiJson('/api/admin/streams', { headers: authHeaders(token) });
+}
+
+export async function createAdminStream(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ stream: AcademicStream }> {
+  return apiJson('/api/admin/streams', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminStream(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ stream: AcademicStream }> {
+  return apiJson(`/api/admin/streams/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminStream(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/streams/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminSubjects(token: string): Promise<{ subjects: Subject[] }> {
+  return apiJson('/api/admin/subjects', { headers: authHeaders(token) });
+}
+
+export async function createAdminSubject(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ subject: Subject }> {
+  return apiJson('/api/admin/subjects', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminSubject(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ subject: Subject }> {
+  return apiJson(`/api/admin/subjects/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminSubject(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/subjects/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminChapters(token: string): Promise<{ chapters: Chapter[] }> {
+  return apiJson('/api/admin/chapters', { headers: authHeaders(token) });
+}
+
+export async function createAdminChapter(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ chapter: Chapter }> {
+  return apiJson('/api/admin/chapters', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminChapter(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ chapter: Chapter }> {
+  return apiJson(`/api/admin/chapters/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reorderAdminChapters(
+  token: string,
+  orderedIds: string[]
+): Promise<{ ok: boolean }> {
+  return apiJson('/api/admin/chapters/reorder', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ orderedIds }),
+  });
+}
+
+export async function deleteAdminChapter(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/chapters/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminTopics(token: string): Promise<{ topics: EnrichedTopic[] }> {
+  return apiJson('/api/admin/topics', { headers: authHeaders(token) });
+}
+
+export async function createAdminTopic(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ topic: Topic }> {
+  return apiJson('/api/admin/topics', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminTopic(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ topic: Topic }> {
+  return apiJson(`/api/admin/topics/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminTopic(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/topics/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminNotes(token: string): Promise<{ notes: StudyNote[] }> {
+  return apiJson('/api/admin/notes', { headers: authHeaders(token) });
+}
+
+export async function createAdminNote(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ note: StudyNote }> {
+  return apiJson('/api/admin/notes', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminNote(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ note: StudyNote }> {
+  return apiJson(`/api/admin/notes/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminNote(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/notes/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminPyqs(token: string): Promise<{ pyqs: PyqQuestion[] }> {
+  return apiJson('/api/admin/pyqs', { headers: authHeaders(token) });
+}
+
+export async function createAdminPyq(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ pyq: PyqQuestion }> {
+  return apiJson('/api/admin/pyqs', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function importAdminPyqs(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ importedCount: number; createdIds: string[] }> {
+  return apiJson('/api/admin/pyqs/import', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminPyq(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ pyq: PyqQuestion }> {
+  return apiJson(`/api/admin/pyqs/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminPyq(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/pyqs/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminQuestionPapers(
+  token: string
+): Promise<{ papers: QuestionPaper[] }> {
+  return apiJson('/api/admin/question-papers', { headers: authHeaders(token) });
+}
+
+export async function createAdminQuestionPaper(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ paper: QuestionPaper }> {
+  return apiJson('/api/admin/question-papers', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminQuestionPaper(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ paper: QuestionPaper }> {
+  return apiJson(`/api/admin/question-papers/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminQuestionPaper(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/question-papers/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminRepeatedClusters(
+  token: string
+): Promise<{ clusters: RepeatedQuestionCluster[] }> {
+  return apiJson('/api/admin/repeated-questions', { headers: authHeaders(token) });
+}
+
+export async function createAdminRepeatedCluster(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ cluster: RepeatedQuestionCluster }> {
+  return apiJson('/api/admin/repeated-questions', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminRepeatedCluster(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ cluster: RepeatedQuestionCluster }> {
+  return apiJson(`/api/admin/repeated-questions/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminRepeatedCluster(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/repeated-questions/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminAudioLessons(
+  token: string
+): Promise<{ audioLessons: AudioContentItem[] }> {
+  return apiJson('/api/admin/audio', { headers: authHeaders(token) });
+}
+
+export async function createAdminAudioLesson(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ audio: AudioContentItem }> {
+  return apiJson('/api/admin/audio', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminAudioLesson(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ audio: AudioContentItem }> {
+  return apiJson(`/api/admin/audio/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminAudioLesson(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/audio/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminTests(
+  token: string
+): Promise<{ tests: Array<PracticeTest & { questionCount?: number }> }> {
+  return apiJson('/api/admin/tests', { headers: authHeaders(token) });
+}
+
+export async function createAdminTest(
+  token: string,
+  payload: Record<string, unknown>
+): Promise<{ test: PracticeTest }> {
+  return apiJson('/api/admin/tests', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminTest(
+  token: string,
+  id: string,
+  payload: Record<string, unknown>
+): Promise<{ test: PracticeTest }> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminTest(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/tests/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminTestQuestions(
+  token: string,
+  testId: string
+): Promise<{ questions: TestQuestion[] }> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/questions`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function createAdminTestQuestion(
+  token: string,
+  testId: string,
+  payload: Record<string, unknown>
+): Promise<{ question: TestQuestion }> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/questions`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAdminTestQuestion(
+  token: string,
+  testId: string,
+  questionId: string
+): Promise<void> {
+  await apiJson(
+    `/api/admin/tests/${encodeURIComponent(testId)}/questions/${encodeURIComponent(questionId)}`,
+    {
+      method: 'DELETE',
+      headers: authHeaders(token),
+    }
+  );
+}
+
+export async function transitionAdminPublishingStatus(
+  token: string,
+  resourceType: string,
+  id: string,
+  status: PublishStatus,
+  verificationStatus?: VerificationStatus
+): Promise<{ record: Record<string, unknown> }> {
+  return apiJson(
+    `/api/admin/publishing/${encodeURIComponent(resourceType)}/${encodeURIComponent(id)}`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({ status, verificationStatus }),
+    }
+  );
+}
+
+export async function fetchAdminStudents(
+  token: string
+): Promise<{ students: EnrichedStudentRecord[] }> {
+  return apiJson('/api/admin/students', { headers: authHeaders(token) });
+}
+
+export async function updateAdminStudentStatus(
+  token: string,
+  uid: string,
+  accountStatus: StudentAccountStatus
+): Promise<{ student: StudentAccountRecord }> {
+  return apiJson(`/api/admin/students/${encodeURIComponent(uid)}/status`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ accountStatus }),
+  });
+}
+
+export async function fetchAdminTeam(token: string): Promise<{ admins: AdminUserProfile[] }> {
+  return apiJson('/api/admin/team', { headers: authHeaders(token) });
+}
+
+export async function authorizeAdminTeamMember(
+  token: string,
+  payload: { uid: string; email: string; fullName: string; role: AdminRole }
+): Promise<{ admin: AdminUserProfile }> {
+  return apiJson('/api/admin/team', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminTeamMember(
+  token: string,
+  uid: string,
+  payload: { role?: AdminRole; status?: 'active' | 'suspended' }
+): Promise<{ admin: AdminUserProfile }> {
+  return apiJson(`/api/admin/team/${encodeURIComponent(uid)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function revokeAdminTeamMember(token: string, uid: string): Promise<void> {
+  await apiJson(`/api/admin/team/${encodeURIComponent(uid)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminSettings(
+  token: string
+): Promise<{ settings: AppSettingsRecord }> {
+  return apiJson('/api/admin/settings', { headers: authHeaders(token) });
+}
+
+export async function updateAdminSettings(
+  token: string,
+  payload: Partial<AppSettingsRecord>
+): Promise<{ settings: AppSettingsRecord }> {
+  return apiJson('/api/admin/settings', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminActivityLogs(
+  token: string
+): Promise<{ logs: AdminActivityLog[] }> {
+  return apiJson('/api/admin/logs', { headers: authHeaders(token) });
+}
+
+export async function fetchAdminAssets(
+  token: string
+): Promise<{ assets: UploadedAssetRecord[] }> {
+  return apiJson('/api/admin/assets', { headers: authHeaders(token) });
+}
+
+export function readFileAsBase64(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      const result = typeof reader.result === 'string' ? reader.result : '';
+      resolve(result);
+    };
+    reader.onerror = () => reject(new Error('Failed to read selected file.'));
+    reader.readAsDataURL(file);
+  });
+}
+
+function sendUploadWithProgress<T>(params: {
+  url: string;
+  method: 'POST' | 'PUT';
+  token: string;
+  body: string;
+  onProgress?: (percent: number) => void;
+}): Promise<T> {
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open(params.method, params.url, true);
+    xhr.setRequestHeader('Content-Type', 'application/json');
+    xhr.setRequestHeader('Authorization', `Bearer ${params.token}`);
+
+    xhr.upload.onprogress = (ev) => {
+      if (ev.lengthComputable && params.onProgress) {
+        const pct = Math.min(95, Math.max(5, Math.round((ev.loaded / ev.total) * 95)));
+        params.onProgress(pct);
+      }
+    };
+
+    xhr.onload = () => {
+      let parsed: Record<string, unknown> = {};
+      try {
+        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
+      } catch {
+        parsed = {};
+      }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        params.onProgress?.(100);
+        resolve(parsed as T);
+      } else {
+        const msg =
+          (typeof parsed.error === 'string' && parsed.error) ||
+          (typeof parsed.message === 'string' && parsed.message) ||
+          `Upload failed (${xhr.status})`;
+        reject(new Error(msg));
+      }
+    };
+
+    xhr.onerror = () => {
+      reject(new Error('Network error while uploading file. Check connection and retry.'));
+    };
+
+    params.onProgress?.(5);
+    xhr.send(params.body);
+  });
+}
+
+export async function uploadAdminAsset(
+  token: string,
+  kind: UploadAssetKind,
+  file: File,
+  options?: { onProgress?: (percent: number) => void }
+): Promise<UploadAssetResponse> {
+  options?.onProgress?.(2);
+  const contentBase64 = await readFileAsBase64(file);
+  return sendUploadWithProgress<UploadAssetResponse>({
+    url: '/api/admin/uploads',
+    method: 'POST',
+    token,
+    onProgress: options?.onProgress,
+    body: JSON.stringify({
+      kind,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      contentBase64,
+    }),
+  });
+}
+
+export async function replaceAdminAsset(
+  token: string,
+  assetId: string,
+  kind: UploadAssetKind,
+  file: File,
+  options?: { onProgress?: (percent: number) => void }
+): Promise<{ asset: UploadedAssetRecord }> {
+  options?.onProgress?.(2);
+  const contentBase64 = await readFileAsBase64(file);
+  return sendUploadWithProgress<{ asset: UploadedAssetRecord }>({
+    url: `/api/admin/assets/${encodeURIComponent(assetId)}`,
+    method: 'PUT',
+    token,
+    onProgress: options?.onProgress,
+    body: JSON.stringify({
+      kind,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      contentBase64,
+    }),
+  });
+}
+
+export async function deleteAdminAsset(token: string, assetId: string): Promise<void> {
+  await apiJson(`/api/admin/assets/${encodeURIComponent(assetId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchProtectedAssetObjectUrl(
+  assetId: string,
+  token?: string | null
+): Promise<string> {
+  const headers: Record<string, string> = {};
+  if (token) {
+    headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, { headers });
+  if (!res.ok) {
+    throw new Error(`Unable to preview asset (${res.status}).`);
+  }
+  const blob = await res.blob();
+  return URL.createObjectURL(blob);
+}

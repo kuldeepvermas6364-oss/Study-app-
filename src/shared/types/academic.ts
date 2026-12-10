@@ -1,0 +1,404 @@
+/**
+ * Shared Academic Domain Types
+ * Reusable across Web Frontend, Node/Vercel Backend, and Future Android App.
+ */
+
+export type ClassLevel = 10 | 12;
+
+export type LearningMode = 'normal' | 'audio';
+
+export type PublishStatus = 'draft' | 'review' | 'verified' | 'published' | 'archived';
+
+export type VerificationStatus = 'pending_review' | 'verified' | 'rejected';
+
+export type QuestionFormat =
+  | 'mcq'
+  | 'very_short_answer'
+  | 'short_answer'
+  | 'long_answer'
+  | 'case_study'
+  | 'numerical'
+  | 'descriptive'
+  | 'other';
+
+export type DifficultyLevel = 'easy' | 'medium' | 'hard';
+
+export type NoteContentType = 'text_lesson' | 'pdf_note' | 'docx_note' | 'mixed';
+
+export type PyqSourceType = 'manual' | 'document_import' | 'ocr_extracted';
+
+export type UploadAssetKind = 'pdf' | 'docx' | 'audio' | 'icon' | 'image';
+
+export type AdminRole =
+  | 'super_admin'
+  | 'admin'
+  | 'content_manager'
+  | 'content_admin'
+  | 'reviewer';
+
+export type StudentAccountStatus = 'active' | 'suspended';
+
+/**
+ * Distinct PYQ repetition categories.
+ * Exact repeats and similar wording must NEVER be merged into one record.
+ */
+export type PyqRepetitionCategory =
+  | 'exact_repeat'
+  | 'similar_wording'
+  | 'repeated_concept';
+
+export interface EducationBoard {
+  id: string;
+  code: string;
+  name: string;
+  region: string;
+  description?: string;
+  availableClasses?: ClassLevel[];
+  isActive?: boolean;
+  isDefaultConfigured?: boolean;
+  status: PublishStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AcademicClass {
+  id: string;
+  level: ClassLevel;
+  label: 'Class 10' | 'Class 12';
+  boardId: string;
+  description?: string;
+  isActive?: boolean;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AcademicStream {
+  id: string;
+  name: string;
+  slug: string;
+  classLevel: ClassLevel;
+  boardId: string;
+  description: string;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface Subject {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  code: string;
+  name: string;
+  medium: string;
+  description?: string;
+  iconAssetId?: string;
+  status: PublishStatus;
+  chapterCount: number;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface Chapter {
+  id: string;
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId: string;
+  chapterNumber: number;
+  title: string;
+  summary: string;
+  description?: string;
+  learningObjectives?: string[];
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface Topic {
+  id: string;
+  subjectId?: string;
+  chapterId: string;
+  orderIndex: number;
+  title: string;
+  description?: string;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface StudyNote {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  chapterId: string;
+  topicId: string;
+  title: string;
+  language?: string;
+  contentType?: NoteContentType;
+  contentMarkdown: string;
+  documentAssetId?: string;
+  audioContentId: string | null;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt: string;
+}
+
+export interface PdfDocument {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  chapterId: string | null;
+  title: string;
+  storageKey: string;
+  pageCount: number | null;
+  ocrExtractedTextAvailable: boolean;
+  audioRenditionId: string | null;
+  status: PublishStatus;
+}
+
+export interface QuestionPaper {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  examYear: number;
+  title: string;
+  language: string;
+  pdfAssetId: string;
+  fileName: string;
+  verificationStatus: VerificationStatus;
+  status: PublishStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AudioContentItem {
+  id: string;
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+  chapterId?: string;
+  topicId?: string;
+  title: string;
+  description?: string;
+  languageCode: string;
+  voiceProfile: string;
+  durationSeconds: number | null;
+  storageKey: string;
+  audioAssetId?: string;
+  transcriptText: string;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PyqQuestion {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  chapterId: string;
+  topicId: string | null;
+  examYear: number;
+  paperSetCode: string;
+  questionText: string;
+  questionFormat: QuestionFormat;
+  marks: number;
+  answerText: string;
+  explanationText: string;
+  difficulty: DifficultyLevel;
+  sourceType?: PyqSourceType;
+  verificationStatus: VerificationStatus;
+  status?: PublishStatus;
+  audioContentId: string | null;
+  isImportant: boolean;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface RepeatedQuestionCluster {
+  id: string;
+  subjectId: string;
+  chapterId?: string;
+  category: PyqRepetitionCategory;
+  canonicalConceptTitle: string;
+  appearanceCount: number;
+  examYears: number[];
+  linkedPyqIds: string[];
+  adminVerified: boolean;
+  verificationStatus?: VerificationStatus;
+  reviewerNotes: string;
+  status?: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface PracticeTest {
+  id: string;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  subjectId: string;
+  chapterId: string;
+  title: string;
+  description: string;
+  durationMinutes: number;
+  totalMarks: number;
+  status: PublishStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface TestQuestion {
+  id: string;
+  testId: string;
+  orderIndex: number;
+  questionText: string;
+  options: string[];
+  correctOptionIndex?: number;
+  explanation: string;
+  marks: number;
+  status: PublishStatus;
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface TestAttempt {
+  id: string;
+  testId: string;
+  testTitle: string;
+  studentId: string;
+  score: number;
+  totalMarks: number;
+  percentage: number;
+  answers: number[];
+  modeUsed: LearningMode;
+  submittedAt: string;
+}
+
+export interface StudentBookmark {
+  id: string;
+  studentId: string;
+  resourceType: 'note' | 'pyq' | 'paper' | 'audio';
+  resourceId: string;
+  title: string;
+  subjectId: string;
+  chapterId: string;
+  createdAt: string;
+}
+
+export interface StudyPlanItem {
+  id: string;
+  studentId: string;
+  title: string;
+  subjectId: string;
+  targetDate: string;
+  preferredMode: LearningMode;
+  completed: boolean;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface AppSettingsRecord {
+  id: string;
+  platformBanner: string;
+  pyqLookbackYears: number;
+  maxUploadMegabytes: number;
+  allowStudentSelfRegistration: boolean;
+  updatedByUid: string;
+  updatedAt: string;
+}
+
+export interface StudentAccountRecord {
+  uid: string;
+  fullName: string;
+  email: string;
+  preferredMode: LearningMode;
+  boardId: string;
+  classLevel: ClassLevel;
+  streamId: string;
+  accountStatus: StudentAccountStatus;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export interface StudentProgressRecord {
+  id?: string;
+  studentId: string;
+  subjectId: string;
+  chapterId: string;
+  topicId: string | null;
+  lastModeUsed: LearningMode;
+  audioPositionSeconds: number;
+  completedNotesCount: number;
+  completedPyqCount: number;
+  updatedAt: string;
+}
+
+export interface AdminUserProfile {
+  uid: string;
+  email: string;
+  fullName: string;
+  role: AdminRole;
+  status: 'active' | 'inactive' | 'suspended';
+  createdAt?: string;
+  updatedAt?: string;
+}
+
+export interface AdminActivityLog {
+  id: string;
+  actorUid: string;
+  actorEmail: string;
+  action: string;
+  resourceType: string;
+  resourceId: string;
+  summary: string;
+  createdAt: string;
+}
+
+export interface UploadedAssetRecord {
+  id: string;
+  kind: UploadAssetKind;
+  fileName: string;
+  mimeType: string;
+  byteSize: number;
+  chunkCount: number;
+  storageProvider?: 'firebase_storage' | 'firestore_chunked';
+  storagePath?: string;
+  uploadedByUid: string;
+  status: 'draft' | 'published' | 'archived';
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface AdminDashboardStats {
+  totalClasses: number;
+  totalBoards: number;
+  totalStreams: number;
+  totalSubjects: number;
+  totalChapters: number;
+  totalPublishedNotes: number;
+  totalPyqs: number;
+  totalQuestionPapers: number;
+  totalStudents: number;
+  totalTests?: number;
+  recentActivities: AdminActivityLog[];
+}
+
+export interface ContentCountsSnapshot {
+  notes: number;
+  pdfs: number;
+  pyqs: number;
+  audioLessons: number;
+  mockTests: number;
+}

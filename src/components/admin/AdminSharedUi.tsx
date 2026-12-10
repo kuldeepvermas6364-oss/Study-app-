@@ -1,0 +1,194 @@
+import { AlertTriangle, Eye, Loader2, X } from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { fetchProtectedAssetObjectUrl } from '../../services/apiClient.ts';
+import type { PublishStatus, VerificationStatus } from '../../shared/types/academic.ts';
+import { Button } from '../design-system/Button.tsx';
+
+export function StatusTag({ status }: { status?: PublishStatus | string }) {
+  const s = status ?? 'draft';
+  const styleMap: Record<string, string> = {
+    published:
+      'bg-emerald-50 text-emerald-800 border-emerald-300 dark:bg-emerald-950/60 dark:text-emerald-300 dark:border-emerald-800',
+    verified:
+      'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-950/60 dark:text-blue-300 dark:border-blue-800',
+    review:
+      'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+    archived:
+      'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-400 dark:border-slate-700',
+    draft:
+      'bg-slate-50 text-slate-700 border-slate-300 dark:bg-slate-900 dark:text-slate-300 dark:border-slate-700',
+  };
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-mono uppercase tracking-wide ${
+        styleMap[s] ?? styleMap.draft
+      }`}
+    >
+      {s}
+    </span>
+  );
+}
+
+export function VerificationTag({ status }: { status?: VerificationStatus }) {
+  const s = status ?? 'pending_review';
+  const styleMap: Record<VerificationStatus, string> = {
+    verified:
+      'bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950/60 dark:text-teal-300 dark:border-teal-800',
+    pending_review:
+      'bg-amber-50 text-amber-800 border-amber-300 dark:bg-amber-950/60 dark:text-amber-300 dark:border-amber-800',
+    rejected:
+      'bg-red-50 text-red-800 border-red-300 dark:bg-red-950/60 dark:text-red-300 dark:border-red-800',
+  };
+  const labelMap: Record<VerificationStatus, string> = {
+    verified: 'Verified',
+    pending_review: 'Pending Review',
+    rejected: 'Rejected',
+  };
+  return (
+    <span
+      className={`inline-flex items-center px-2 py-0.5 rounded border text-[11px] font-mono ${styleMap[s]}`}
+    >
+      {labelMap[s]}
+    </span>
+  );
+}
+
+export function DeleteConfirmBar({
+  itemLabel,
+  busy,
+  onConfirm,
+  onCancel,
+}: {
+  itemLabel: string;
+  busy?: boolean;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <div
+      role="alertdialog"
+      aria-label={`Confirm deletion of ${itemLabel}`}
+      className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/50 p-3 flex flex-wrap items-center justify-between gap-3"
+    >
+      <div className="flex items-center gap-2 text-xs text-red-900 dark:text-red-200">
+        <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
+        <span>
+          Permanently delete <strong>{itemLabel}</strong>?
+        </span>
+      </div>
+      <div className="flex items-center gap-2">
+        <Button variant="secondary" onClick={onCancel} disabled={busy}>
+          Cancel
+        </Button>
+        <button
+          type="button"
+          onClick={onConfirm}
+          disabled={busy}
+          className="inline-flex items-center justify-center min-h-11 px-4 py-2 rounded-lg bg-red-700 hover:bg-red-800 text-white text-xs font-semibold cursor-pointer disabled:opacity-50"
+        >
+          {busy ? 'Deleting...' : 'Confirm Delete'}
+        </button>
+      </div>
+    </div>
+  );
+}
+
+export function AssetPreviewModal({
+  assetId,
+  title,
+  kind,
+  token,
+  onClose,
+}: {
+  assetId: string;
+  title: string;
+  kind: 'pdf' | 'audio' | 'icon' | 'image';
+  token?: string | null;
+  onClose: () => void;
+}) {
+  const [objectUrl, setObjectUrl] = useState<string | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    let createdUrl: string | null = null;
+    fetchProtectedAssetObjectUrl(assetId, token)
+      .then((url) => {
+        if (!active) {
+          URL.revokeObjectURL(url);
+          return;
+        }
+        createdUrl = url;
+        setObjectUrl(url);
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to preview file.');
+      });
+
+    return () => {
+      active = false;
+      if (createdUrl) URL.revokeObjectURL(createdUrl);
+    };
+  }, [assetId, token]);
+
+  return (
+    <div
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="asset-preview-heading"
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-3 sm:p-6"
+    >
+      <div className="w-full max-w-4xl max-h-[90vh] flex flex-col rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-2xl overflow-hidden">
+        <div className="flex items-center justify-between gap-3 px-4 py-3 border-b border-slate-200 dark:border-slate-800">
+          <div className="flex items-center gap-2 min-w-0">
+            <Eye className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+            <h3
+              id="asset-preview-heading"
+              className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate"
+            >
+              {title}
+            </h3>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close file preview"
+            className="inline-flex items-center justify-center w-10 h-10 rounded-lg text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+          >
+            <X className="w-5 h-5" aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex-1 overflow-auto p-4 bg-slate-50 dark:bg-slate-950 flex items-center justify-center min-h-[300px]">
+          {error ? (
+            <p className="text-sm text-red-700 dark:text-red-300">{error}</p>
+          ) : !objectUrl ? (
+            <div className="flex items-center gap-2 text-sm text-slate-600 dark:text-slate-300">
+              <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
+              <span>Loading validated asset preview...</span>
+            </div>
+          ) : kind === 'pdf' ? (
+            <iframe
+              src={objectUrl}
+              title={title}
+              className="w-full h-[68vh] rounded-lg border border-slate-200 dark:border-slate-800 bg-white"
+            />
+          ) : kind === 'audio' ? (
+            <div className="w-full max-w-md space-y-3 text-center">
+              <audio src={objectUrl} controls className="w-full" />
+              <p className="text-xs text-slate-500 dark:text-slate-400">
+                Play back uploaded lesson audio before publishing to Audio Learning Mode.
+              </p>
+            </div>
+          ) : (
+            <img
+              src={objectUrl}
+              alt={title}
+              className="max-h-64 max-w-full rounded-lg border border-slate-200 dark:border-slate-800 object-contain"
+            />
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

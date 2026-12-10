@@ -1,0 +1,8 @@
+{
+  "name": "VidyaSetu",
+  "description": "Accessible smart education platform for Class 10 and Class 12 students, uniting Normal Visual Learning and Voice-First Audio Learning on a shared curriculum, PYQ, and assessment architecture.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

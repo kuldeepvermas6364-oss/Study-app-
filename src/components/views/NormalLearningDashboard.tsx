@@ -1,0 +1,836 @@
+import {
+  ArrowRight,
+  Bookmark,
+  BookOpen,
+  Eye,
+  Headphones,
+  History,
+  Repeat,
+} from 'lucide-react';
+import { useEffect, useState } from 'react';
+import { useAuth } from '../../context/AuthContext.tsx';
+import {
+  createStudentBookmark,
+  deleteStudentBookmark,
+  fetchBoards,
+  fetchCurriculumContent,
+  fetchPyqRecords,
+  fetchStreams,
+  fetchStudentBookmarks,
+  saveStudentProgress,
+  type CurriculumContentResponse,
+  type PyqRecordsResponse,
+} from '../../services/apiClient.ts';
+import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
+import { formatCurriculumBreadcrumb } from '../../shared/domain/curriculum.ts';
+import type {
+  AccessibilityPreferences,
+  StudentSectionId,
+} from '../../shared/types/accessibility.ts';
+import type {
+  AcademicStream,
+  ClassLevel,
+  EducationBoard,
+  StudentBookmark,
+  StudyNote,
+} from '../../shared/types/academic.ts';
+import { AssetPreviewModal } from '../admin/AdminSharedUi.tsx';
+import { Button } from '../design-system/Button.tsx';
+import { SurfacePanel } from '../design-system/Card.tsx';
+import { EmptyState } from '../design-system/EmptyState.tsx';
+import type { AppViewRoute } from '../layout/TopBar.tsx';
+import { NotesReader } from '../student/NotesReader.tsx';
+import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
+import { SettingsPanel } from '../student/SettingsPanel.tsx';
+import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
+import { StudentSectionNav } from '../student/StudentSectionNav.tsx';
+
+interface NormalLearningDashboardProps {
+  prefs: AccessibilityPreferences;
+  highContrast: boolean;
+  selectedClass: ClassLevel;
+  selectedBoardId: string;
+  selectedStreamId: string;
+  activeSection: StudentSectionId;
+  audioState: CoordinatedAudioState;
+  onSelectClass: (level: ClassLevel) => void;
+  onSelectBoard: (boardId: string) => void;
+  onSelectStream: (streamId: string) => void;
+  onSelectSection: (section: StudentSectionId) => void;
+  onUpdatePrefs: (next: AccessibilityPreferences) => void;
+  onStartAudio: (id: string, title?: string, text?: string, audioUrl?: string) => void;
+  onPauseAudio: () => void;
+  onStopAudio: () => void;
+  onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
+  onNavigate: (view: AppViewRoute) => void;
+}
+
+export function NormalLearningDashboard({
+  prefs,
+  highContrast,
+  selectedClass,
+  selectedBoardId,
+  selectedStreamId,
+  activeSection,
+  audioState,
+  onSelectClass,
+  onSelectBoard,
+  onSelectStream,
+  onSelectSection,
+  onUpdatePrefs,
+  onStartAudio,
+  onPauseAudio,
+  onStopAudio,
+  onAnnounce,
+  onNavigate,
+}: NormalLearningDashboardProps) {
+  const { user, getFreshToken } = useAuth();
+  const [boards, setBoards] = useState<EducationBoard[]>([]);
+  const [streams, setStreams] = useState<AcademicStream[]>([]);
+  const [contentState, setContentState] = useState<CurriculumContentResponse | null>(null);
+  const [pyqState, setPyqState] = useState<PyqRecordsResponse | null>(null);
+  const [bookmarks, setBookmarks] = useState<StudentBookmark[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState<string | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<{ assetId: string; title: string } | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchBoards()
+      .then((data) => {
+        if (!active) return;
+        setBoards(data.boards);
+      })
+      .catch((err: unknown) => {
+        if (active) setError(err instanceof Error ? err.message : 'Unable to load boards.');
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setError(null);
+
+    fetchStreams(selectedBoardId, selectedClass)
+      .then((streamRes) => {
+        if (!active) return;
+        setStreams(streamRes.streams);
+        const matchingStream = streamRes.streams.find((s) => s.id === selectedStreamId);
+        const nextStreamId = matchingStream?.id ?? streamRes.streams[0]?.id ?? '';
+        if (nextStreamId && nextStreamId !== selectedStreamId) {
+          onSelectStream(nextStreamId);
+        }
+        return Promise.all([
+          fetchCurriculumContent(selectedBoardId, selectedClass, nextStreamId),
+          fetchPyqRecords(selectedBoardId, selectedClass),
+        ]);
+      })
+      .then((results) => {
+        if (!active || !results) return;
+        setContentState(results[0]);
+        setPyqState(results[1]);
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setError(err instanceof Error ? err.message : 'Unable to load curriculum workspace.');
+        }
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [selectedBoardId, selectedClass, selectedStreamId, onSelectStream]);
+
+  const selectedBoard = boards.find((b) => b.id === selectedBoardId);
+  const selectedStream = streams.find((s) => s.id === selectedStreamId) ?? streams[0];
+
+  const breadcrumb = formatCurriculumBreadcrumb({
+    boardName: selectedBoard?.code ?? 'CBSE',
+    classLevel: selectedClass,
+    streamName: selectedStream?.name ?? 'Stream',
+  });
+
+  const publishedSubjects = contentState?.subjects ?? [];
+  const publishedChapters = contentState?.chapters ?? [];
+  const publishedTopics = contentState?.topics ?? [];
+  const publishedNotes = contentState?.notes ?? [];
+  const publishedAudio = contentState?.audioLessons ?? [];
+  const verifiedPyqs = pyqState?.questions ?? [];
+  const verifiedPapers = pyqState?.papers ?? [];
+
+  useEffect(() => {
+    let active = true;
+    if (!user) {
+      setBookmarks([]);
+      return;
+    }
+    getFreshToken()
+      .then((tok) => (tok ? fetchStudentBookmarks(tok) : null))
+      .then((res) => {
+        if (active && res) setBookmarks(res.bookmarks);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [user, getFreshToken]);
+
+  const handleOpenNotePdf = (note: StudyNote) => {
+    if (!note.documentAssetId) return;
+    setPreviewPdf({ assetId: note.documentAssetId, title: note.title });
+  };
+
+  const handleToggleBookmark = async (
+    resourceType: 'note' | 'pyq',
+    resourceId: string,
+    title: string,
+    subjectId: string,
+    chapterId: string
+  ) => {
+    const token = await getFreshToken();
+    if (!token) {
+      onAnnounce('Sign in from Profile to save cloud bookmarks.', 'navigation');
+      onSelectSection('profile');
+      return;
+    }
+    const existing = bookmarks.find((b) => b.resourceType === resourceType && b.resourceId === resourceId);
+    if (existing) {
+      await deleteStudentBookmark(token, existing.id);
+      setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+      onAnnounce(`Removed bookmark for ${title}.`, 'navigation');
+    } else {
+      const res = await createStudentBookmark(token, {
+        resourceType,
+        resourceId,
+        title,
+        subjectId,
+        chapterId,
+      });
+      setBookmarks((prev) => [res.bookmark, ...prev.filter((b) => b.id !== res.bookmark.id)]);
+      onAnnounce(`Bookmarked ${title}.`, 'navigation');
+    }
+  };
+
+  const handleListenWithProgress = (
+    trackId: string,
+    title: string,
+    text: string,
+    subjectId: string,
+    chapterId: string,
+    audioUrl?: string
+  ) => {
+    onStartAudio(trackId, title, text, audioUrl);
+    if (user && subjectId && chapterId) {
+      getFreshToken()
+        .then((tok) =>
+          tok
+            ? saveStudentProgress(tok, {
+                subjectId,
+                chapterId,
+                lastModeUsed: 'normal',
+                completedNotesCount: 1,
+              })
+            : null
+        )
+        .catch(() => {});
+    }
+  };
+
+  return (
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+      {previewPdf && (
+        <AssetPreviewModal
+          assetId={previewPdf.assetId}
+          title={previewPdf.title}
+          kind="pdf"
+          onClose={() => setPreviewPdf(null)}
+        />
+      )}
+
+      <div className="space-y-1">
+        <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
+          Normal Learning Mode · {breadcrumb}
+        </p>
+        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
+          Student Learning Dashboard
+        </h1>
+      </div>
+
+      <StudentSectionNav
+        activeSection={activeSection}
+        onSelectSection={(sec) => {
+          onSelectSection(sec);
+          onAnnounce(`Opened ${sec} section.`, 'navigation');
+        }}
+        accentTone="blue"
+      />
+
+      {error && (
+        <div
+          role="alert"
+          className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-4 text-sm text-red-800 dark:text-red-200"
+        >
+          {error}
+        </div>
+      )}
+
+      {/* HOME */}
+      {activeSection === 'home' && (
+        <div className="space-y-6">
+          <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="welcome-heading" className="space-y-6">
+            <div className="flex flex-wrap items-start justify-between gap-4">
+              <div className="space-y-1.5 max-w-2xl">
+                <h2 id="welcome-heading" className="font-display text-xl font-bold text-slate-900 dark:text-slate-50">
+                  Welcome to your study space
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Your notes, 5-year previous year questions, and progress stay synchronized across
+                  Normal Mode and Audio Mode.
+                </p>
+              </div>
+              <Button variant="secondary" onClick={() => onSelectSection('classes')}>
+                <span>Change Class or Board</span>
+              </Button>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-5">
+              <div className="py-2 sm:py-0 sm:pr-4 space-y-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Selected Class</p>
+                <p className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100 tabular-nums">
+                  Class {selectedClass}
+                </p>
+              </div>
+              <div className="py-2 sm:py-0 sm:px-4 space-y-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Selected Board</p>
+                <p className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {selectedBoard?.code ?? 'CBSE'} · {selectedBoard?.region ?? 'National'}
+                </p>
+              </div>
+              <div className="py-2 sm:py-0 sm:pl-4 space-y-1">
+                <p className="text-xs text-slate-500 dark:text-slate-400">Selected Stream</p>
+                <p className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {selectedStream?.name ?? 'General'}
+                </p>
+              </div>
+            </div>
+          </SurfacePanel>
+
+          <div className="grid grid-cols-1 lg:grid-cols-12 gap-6">
+            <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="continue-heading" className="lg:col-span-7 flex flex-col justify-between gap-5">
+              <div className="space-y-2">
+                <p className="text-xs font-mono text-blue-700 dark:text-blue-400">Continue Learning</p>
+                <h2 id="continue-heading" className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                  {publishedNotes[0]?.title ?? 'Accessibility Reading Format & Notes Orientation'}
+                </h2>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  {publishedNotes.length > 0
+                    ? `${publishedNotes.length} published study notes and ${publishedAudio.length} audio lessons are ready for your selected stream.`
+                    : 'Explore how structured notes, readable formulas, and diagram descriptions work in distraction-free mode.'}
+                </p>
+              </div>
+              <div className="flex flex-wrap items-center gap-3">
+                <Button variant="primary" onClick={() => onSelectSection('notes')}>
+                  <span>Open Reading Workspace</span>
+                  <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                </Button>
+                <Button variant="secondary" onClick={() => onSelectSection('pyq')}>
+                  <span>PYQ Access</span>
+                </Button>
+              </div>
+            </SurfacePanel>
+
+            <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="progress-heading" className="lg:col-span-5 space-y-4">
+              <h2 id="progress-heading" className="font-display text-lg font-semibold text-slate-900 dark:text-slate-100">
+                Curriculum Summary
+              </h2>
+              <div className="space-y-3 text-sm">
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <span className="text-slate-600 dark:text-slate-300">Published Subjects</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                    {publishedSubjects.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <span className="text-slate-600 dark:text-slate-300">Published Notes</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                    {publishedNotes.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between border-b border-slate-100 dark:border-slate-800 pb-2">
+                  <span className="text-slate-600 dark:text-slate-300">Audio Lessons</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                    {publishedAudio.length}
+                  </span>
+                </div>
+                <div className="flex items-center justify-between">
+                  <span className="text-slate-600 dark:text-slate-300">Verified PYQ Papers</span>
+                  <span className="font-mono tabular-nums font-medium text-slate-900 dark:text-slate-100">
+                    {pyqState?.verifiedPaperCount ?? 0}
+                  </span>
+                </div>
+              </div>
+            </SurfacePanel>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+            <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="dash-subjects-heading" className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="dash-subjects-heading" className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Subjects
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('subjects')}
+                  className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Open Subjects
+                </button>
+              </div>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {publishedSubjects.length} published subjects for {selectedBoard?.code ?? 'selected board'} Class {selectedClass}.
+              </p>
+            </SurfacePanel>
+
+            <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="dash-recent-heading" className="space-y-3">
+              <div className="flex items-center justify-between gap-2">
+                <h2 id="dash-recent-heading" className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                  Recent Lessons &amp; Saved Notes
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => onSelectSection('notes')}
+                  className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                >
+                  Open Notes
+                </button>
+              </div>
+              <p className="text-sm text-slate-600 dark:text-slate-300">
+                {publishedNotes.length > 0
+                  ? `Latest: ${publishedNotes[0].title}`
+                  : 'Open Notes to inspect the distraction-free reading layout and bookmark tools.'}
+              </p>
+            </SurfacePanel>
+          </div>
+        </div>
+      )}
+
+      {/* CLASSES */}
+      {activeSection === 'classes' && (
+        <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="classes-config-heading" className="space-y-6">
+          <div className="space-y-1">
+            <h2 id="classes-config-heading" className="font-display text-xl font-bold text-slate-900 dark:text-slate-50">
+              Class, Education Board &amp; Stream Selection
+            </h2>
+            <p className="text-sm text-slate-600 dark:text-slate-300">
+              VidyaSetu supports Class 10 and Class 12 across configurable state and national boards.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-12 gap-6 items-end">
+            <div className="md:col-span-4 space-y-2">
+              <span className="block text-xs font-medium text-slate-600 dark:text-slate-300">
+                Select Class
+              </span>
+              <div
+                role="group"
+                aria-label="Select Class"
+                className="grid grid-cols-2 gap-1 p-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-950"
+              >
+                {([10, 12] as const).map((lvl) => (
+                  <button
+                    key={lvl}
+                    type="button"
+                    onClick={() => {
+                      onSelectClass(lvl);
+                      onAnnounce(`Switched to Class ${lvl}.`, 'navigation');
+                    }}
+                    aria-pressed={selectedClass === lvl}
+                    className={`min-h-11 px-4 py-2 rounded-md text-sm font-semibold whitespace-nowrap cursor-pointer ${
+                      selectedClass === lvl
+                        ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
+                        : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    Class {lvl}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="md:col-span-4 space-y-2">
+              <label
+                htmlFor="normal-board-select"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300"
+              >
+                Education Board
+              </label>
+              <select
+                id="normal-board-select"
+                value={selectedBoardId}
+                onChange={(e) => {
+                  onSelectBoard(e.target.value);
+                  onAnnounce('Education board updated.', 'navigation');
+                }}
+                className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {boards.map((board) => (
+                  <option key={board.id} value={board.id}>
+                    {board.code} — {board.region}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="md:col-span-4 space-y-2">
+              <label
+                htmlFor="normal-stream-select"
+                className="block text-xs font-medium text-slate-600 dark:text-slate-300"
+              >
+                Academic Stream / Category
+              </label>
+              <select
+                id="normal-stream-select"
+                value={selectedStream?.id ?? selectedStreamId}
+                onChange={(e) => {
+                  const chosen = streams.find((s) => s.id === e.target.value);
+                  onSelectStream(e.target.value);
+                  onAnnounce(`Selected stream ${chosen?.name ?? ''}.`, 'navigation');
+                }}
+                className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+              >
+                {streams.map((stream) => (
+                  <option key={stream.id} value={stream.id}>
+                    {stream.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            Stream scope: {selectedStream?.description ?? 'Configurable per board.'}
+          </p>
+        </SurfacePanel>
+      )}
+
+      {/* SUBJECTS */}
+      {activeSection === 'subjects' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-5">
+          {loading ? (
+            <div className="space-y-2 py-4" aria-busy="true">
+              <div className="h-10 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
+              <div className="h-10 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
+            </div>
+          ) : publishedSubjects.length === 0 ? (
+            <EmptyState
+              icon={<BookOpen className="w-5 h-5" />}
+              readinessLabel="Subjects Published: 0"
+              title="No subjects published for this stream yet"
+              description="Subjects, chapters, and topics are dynamically configured and published by administrators. Published subjects for your selected board and stream will appear here."
+              actionLabel="Change Class or Board"
+              onAction={() => onSelectSection('classes')}
+            />
+          ) : (
+            <div className="space-y-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+                  Published Subjects ({publishedSubjects.length})
+                </h2>
+                <Button variant="secondary" onClick={() => onSelectSection('notes')}>
+                  Open Notes
+                </Button>
+              </div>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
+                {publishedSubjects.map((sub) => {
+                  const subChapters = publishedChapters.filter((c) => c.subjectId === sub.id);
+                  const subAudio = publishedAudio.filter((a) => a.subjectId === sub.id);
+                  return (
+                    <div
+                      key={sub.id}
+                      className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
+                    >
+                      <div className="flex items-start justify-between gap-3">
+                        <div className="flex items-center gap-3">
+                          {sub.iconAssetId && (
+                            <img
+                              src={`/api/files/${encodeURIComponent(sub.iconAssetId)}`}
+                              alt={`${sub.name} icon`}
+                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
+                            />
+                          )}
+                          <div>
+                            <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
+                              {sub.code} · {sub.medium}
+                            </p>
+                            <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
+                              {sub.name}
+                            </h3>
+                          </div>
+                        </div>
+                      </div>
+                      {sub.description && (
+                        <p className="text-xs text-slate-600 dark:text-slate-300">{sub.description}</p>
+                      )}
+                      {subChapters.length > 0 && (
+                        <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-2">
+                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                            Chapters ({subChapters.length})
+                          </p>
+                          <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                            {subChapters.map((ch) => {
+                              const topicsCount = publishedTopics.filter(
+                                (t) => t.chapterId === ch.id
+                              ).length;
+                              return (
+                                <li key={ch.id}>
+                                  Ch {ch.chapterNumber}: {ch.title}
+                                  {topicsCount > 0 ? ` (${topicsCount} topics)` : ''}
+                                </li>
+                              );
+                            })}
+                          </ul>
+                        </div>
+                      )}
+                      {subAudio.length > 0 && (
+                        <div className="pt-2 flex flex-wrap gap-2">
+                          {subAudio.map((aud) => (
+                            <Button
+                              key={aud.id}
+                              variant="audio"
+                              onClick={() =>
+                                onStartAudio(
+                                  aud.id,
+                                  aud.title,
+                                  aud.transcriptText,
+                                  aud.audioAssetId ? `/api/files/${encodeURIComponent(aud.audioAssetId)}` : undefined
+                                )
+                              }
+                            >
+                              <Headphones className="w-4 h-4" aria-hidden="true" />
+                              <span>Listen: {aud.title}</span>
+                            </Button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
+      {/* NOTES */}
+      {activeSection === 'notes' && (
+        <NotesReader
+          highContrast={highContrast}
+          ttsEnabled={prefs.ttsEnabled}
+          audioStatus={audioState.status}
+          activeAudioId={audioState.activeTrackId}
+          publishedNotes={publishedNotes}
+          chapters={publishedChapters}
+          subjects={publishedSubjects}
+          bookmarkedNoteIds={bookmarks.filter((b) => b.resourceType === 'note').map((b) => b.resourceId)}
+          onToggleNoteBookmark={(note) =>
+            void handleToggleBookmark('note', note.id, note.title, note.subjectId, note.chapterId)
+          }
+          onPreviewPdf={handleOpenNotePdf}
+          onStartAudio={(id, title, text) => {
+            const matched = publishedNotes.find((n) => `note-${n.id}` === id);
+            handleListenWithProgress(id, title, text, matched?.subjectId ?? '', matched?.chapterId ?? '');
+          }}
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* PYQ */}
+      {activeSection === 'pyq' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-6">
+          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-5">
+            <div className="py-2 sm:py-0 sm:pr-4 space-y-1">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 01</p>
+              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Exact Repeats</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.exactRepeat.length ?? 0} verified clusters
+              </p>
+            </div>
+            <div className="py-2 sm:py-0 sm:px-4 space-y-1">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 02</p>
+              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Similar Wording</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.similarWording.length ?? 0} verified clusters
+              </p>
+            </div>
+            <div className="py-2 sm:py-0 sm:pl-4 space-y-1">
+              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 03</p>
+              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Repeated Concepts</p>
+              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.repeatedConcept.length ?? 0} verified clusters
+              </p>
+            </div>
+          </div>
+
+          {verifiedPapers.length > 0 && (
+            <div className="space-y-3">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Verified Board Question Papers ({verifiedPapers.length})
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {verifiedPapers.map((p) => (
+                  <div
+                    key={p.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div>
+                      <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">{p.title}</p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        Year: {p.examYear} · {p.language}
+                      </p>
+                    </div>
+                    <Button
+                      variant="secondary"
+                      onClick={() => setPreviewPdf({ assetId: p.pdfAssetId, title: p.title })}
+                    >
+                      <Eye className="w-4 h-4" aria-hidden="true" />
+                      <span>Open PDF</span>
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+
+          {verifiedPyqs.length > 0 ? (
+            <div className="space-y-3">
+              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+                Verified Previous Year Questions ({verifiedPyqs.length})
+              </h2>
+              <div className="space-y-2.5">
+                {verifiedPyqs.map((q) => (
+                  <div
+                    key={q.id}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-blue-700 dark:text-blue-400">
+                      <span>{q.examYear} · {q.marks} Marks · {q.difficulty}</span>
+                      <div className="flex items-center gap-3">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleToggleBookmark(
+                              'pyq',
+                              q.id,
+                              `PYQ (${q.examYear}): ${q.questionText.slice(0, 80)}`,
+                              q.subjectId,
+                              q.chapterId
+                            )
+                          }
+                          className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                        >
+                          <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                          <span>
+                            {bookmarks.some((b) => b.resourceType === 'pyq' && b.resourceId === q.id)
+                              ? 'Bookmarked'
+                              : 'Bookmark'}
+                          </span>
+                        </button>
+                        {prefs.ttsEnabled && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              handleListenWithProgress(
+                                `pyq-${q.id}`,
+                                `PYQ ${q.examYear}`,
+                                `Question (${q.examYear}, ${q.marks} marks): ${q.questionText}. Answer: ${q.answerText}`,
+                                q.subjectId,
+                                q.chapterId
+                              )
+                            }
+                            className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            Listen to Question
+                          </button>
+                        )}
+                      </div>
+                    </div>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
+                      {q.questionText}
+                    </p>
+                    {q.answerText && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        <strong>Answer:</strong> {q.answerText}
+                      </p>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
+              <EmptyState
+                icon={<History className="w-5 h-5" />}
+                readinessLabel={`Verified Papers: ${pyqState?.verifiedPaperCount ?? 0} · Window: 5 Years`}
+                title="5-Year Verified PYQ Archive Empty"
+                description="No fabricated exam papers or frequencies are shown. Verified previous year questions published by administrators appear here."
+              />
+              <EmptyState
+                icon={<Repeat className="w-5 h-5" />}
+                readinessLabel="Strict Repetition Separation Enforced"
+                title="Repeated Question Analysis Standby"
+                description="Exact repeats, similar-wording questions, and repeated concepts remain separated in dedicated records and require verified paper evidence."
+              />
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
+      {/* PRACTICE */}
+      {activeSection === 'practice' && (
+        <PracticeTestsSection
+          highContrast={highContrast}
+          mode="normal"
+          ttsEnabled={prefs.ttsEnabled}
+          tests={contentState?.mockTests ?? []}
+          subjects={publishedSubjects}
+          onStartAudio={(id, title, text) => onStartAudio(id, title, text)}
+          onOpenProfile={() => onSelectSection('profile')}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* PROFILE */}
+      {activeSection === 'profile' && (
+        <StudentProfilePanel
+          highContrast={highContrast}
+          currentMode="normal"
+          selectedClass={selectedClass}
+          selectedBoardId={selectedBoardId}
+          selectedStreamId={selectedStreamId}
+          onSyncClass={onSelectClass}
+          onSyncBoard={onSelectBoard}
+          onSyncStream={onSelectStream}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* SETTINGS */}
+      {activeSection === 'settings' && (
+        <SettingsPanel
+          prefs={prefs}
+          highContrast={highContrast}
+          onUpdatePrefs={onUpdatePrefs}
+          onAnnounce={onAnnounce}
+        />
+      )}
+    </div>
+  );
+}

@@ -1,0 +1,713 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // 1. Global Default-Deny Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Startup connection check document
+    match /test/connection {
+      allow get: if true;
+    }
+
+    // 2. Hardened Global Primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isBootstrappedAdmin() {
+      return isVerifiedUser() && request.auth.token.email == 'did78994@gmail.com';
+    }
+
+    function adminExists() {
+      return exists(/databases/$(database)/documents/admins/$(request.auth.uid));
+    }
+
+    function adminDoc() {
+      return get(/databases/$(database)/documents/admins/$(request.auth.uid)).data;
+    }
+
+    function isAdmin() {
+      return isBootstrappedAdmin() || (
+        isVerifiedUser() &&
+        adminExists() &&
+        adminDoc().status == 'active'
+      );
+    }
+
+    function isSuperAdmin() {
+      return isBootstrappedAdmin() || (isAdmin() && adminDoc().role == 'super_admin');
+    }
+
+    function isPlatformAdmin() {
+      return isBootstrappedAdmin() || (isAdmin() && adminDoc().role in ['super_admin', 'admin']);
+    }
+
+    function isContentEditor() {
+      return isBootstrappedAdmin() || (
+        isAdmin() && adminDoc().role in ['super_admin', 'admin', 'content_manager', 'content_admin']
+      );
+    }
+
+    function isReviewerOrAbove() {
+      return isBootstrappedAdmin() || (
+        isAdmin() && adminDoc().role in ['super_admin', 'admin', 'reviewer']
+      );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isPublishStatus(val) {
+      return val in ['draft', 'review', 'verified', 'published', 'archived'];
+    }
+
+    function isVerificationStatus(val) {
+      return val in ['pending_review', 'verified', 'rejected'];
+    }
+
+    function isClassLevel(val) {
+      return val in [10, 12];
+    }
+
+    // 3. Entity Validation Blueprints
+    function isValidAdminUser(data) {
+      return data.keys().hasAll(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'email', 'fullName', 'role', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
+        && data.role in ['super_admin', 'admin', 'content_manager', 'content_admin', 'reviewer']
+        && data.status in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidBoard(data) {
+      return data.keys().hasAll(['id', 'code', 'name', 'region', 'description', 'availableClasses', 'isActive', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'code', 'name', 'region', 'description', 'availableClasses', 'isActive', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 180
+        && data.region is string && data.region.size() >= 2 && data.region.size() <= 120
+        && data.description is string && data.description.size() <= 1000
+        && data.availableClasses is list && data.availableClasses.size() >= 1 && data.availableClasses.size() <= 2
+        && isClassLevel(data.availableClasses[0])
+        && (data.availableClasses.size() == 1 || isClassLevel(data.availableClasses[1]))
+        && data.isActive is bool
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidClassConfig(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'label', 'description', 'isActive', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'label', 'description', 'isActive', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && ((data.classLevel == 10 && data.label == 'Class 10') || (data.classLevel == 12 && data.label == 'Class 12'))
+        && data.description is string && data.description.size() <= 600
+        && data.isActive is bool
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStream(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'name', 'slug', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'name', 'slug', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 140
+        && data.slug is string && data.slug.size() >= 2 && data.slug.size() <= 140
+        && data.description is string && data.description.size() <= 800
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidSubject(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'code', 'name', 'medium', 'description', 'iconAssetId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'code', 'name', 'medium', 'description', 'iconAssetId', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && data.code is string && data.code.size() >= 2 && data.code.size() <= 32
+        && data.name is string && data.name.size() >= 2 && data.name.size() <= 160
+        && data.medium is string && data.medium.size() >= 2 && data.medium.size() <= 40
+        && data.description is string && data.description.size() <= 1000
+        && data.iconAssetId is string && data.iconAssetId.size() <= 128
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChapter(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterNumber', 'title', 'description', 'learningObjectives', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterNumber', 'title', 'description', 'learningObjectives', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && data.chapterNumber is int && data.chapterNumber >= 1 && data.chapterNumber <= 500
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1200
+        && data.learningObjectives is list && data.learningObjectives.size() <= 20
+        && (data.learningObjectives.size() == 0 || data.learningObjectives[0] is string)
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTopic(data) {
+      return data.keys().hasAll(['id', 'subjectId', 'chapterId', 'orderIndex', 'title', 'description', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'subjectId', 'chapterId', 'orderIndex', 'title', 'description', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.subjectId)
+        && isValidId(data.chapterId)
+        && data.orderIndex is int && data.orderIndex >= 1 && data.orderIndex <= 500
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1200
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudyNote(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'language', 'contentType', 'contentMarkdown', 'documentAssetId', 'audioContentId', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'language', 'contentType', 'contentMarkdown', 'documentAssetId', 'audioContentId', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && isValidId(data.chapterId)
+        && data.topicId is string && data.topicId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 32
+        && data.contentType in ['text_lesson', 'pdf_note', 'docx_note', 'mixed']
+        && data.contentMarkdown is string && data.contentMarkdown.size() <= 60000
+        && data.documentAssetId is string && data.documentAssetId.size() <= 128
+        && data.audioContentId is string && data.audioContentId.size() <= 128
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPyq(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'examYear', 'paperSetCode', 'questionText', 'questionFormat', 'marks', 'answerText', 'explanationText', 'difficulty', 'sourceType', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'examYear', 'paperSetCode', 'questionText', 'questionFormat', 'marks', 'answerText', 'explanationText', 'difficulty', 'sourceType', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && isValidId(data.chapterId)
+        && data.topicId is string && data.topicId.size() <= 128
+        && data.examYear is int && data.examYear >= 1990 && data.examYear <= 2100
+        && data.paperSetCode is string && data.paperSetCode.size() <= 64
+        && data.questionText is string && data.questionText.size() >= 5 && data.questionText.size() <= 8000
+        && data.questionFormat in ['mcq', 'short_answer', 'long_answer', 'numerical', 'descriptive', 'other']
+        && data.marks is int && data.marks >= 1 && data.marks <= 100
+        && data.answerText is string && data.answerText.size() <= 12000
+        && data.explanationText is string && data.explanationText.size() <= 12000
+        && data.difficulty in ['easy', 'medium', 'hard']
+        && data.sourceType in ['manual', 'document_import', 'ocr_extracted']
+        && isVerificationStatus(data.verificationStatus)
+        && isPublishStatus(data.status)
+        && (data.status != 'published' || data.verificationStatus == 'verified')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidQuestionPaper(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'examYear', 'title', 'language', 'pdfAssetId', 'fileName', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'examYear', 'title', 'language', 'pdfAssetId', 'fileName', 'verificationStatus', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && data.examYear is int && data.examYear >= 1990 && data.examYear <= 2100
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.language is string && data.language.size() >= 2 && data.language.size() <= 32
+        && data.pdfAssetId is string && data.pdfAssetId.size() <= 128
+        && data.fileName is string && data.fileName.size() <= 240
+        && isVerificationStatus(data.verificationStatus)
+        && isPublishStatus(data.status)
+        && (data.status != 'published' || data.verificationStatus == 'verified')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRepeatedCluster(data) {
+      return data.keys().hasAll(['id', 'subjectId', 'chapterId', 'category', 'canonicalConceptTitle', 'appearanceCount', 'examYears', 'linkedPyqIds', 'verificationStatus', 'reviewerNotes', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'subjectId', 'chapterId', 'category', 'canonicalConceptTitle', 'appearanceCount', 'examYears', 'linkedPyqIds', 'verificationStatus', 'reviewerNotes', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.subjectId)
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && data.category in ['exact_repeat', 'similar_wording', 'repeated_concept']
+        && data.canonicalConceptTitle is string && data.canonicalConceptTitle.size() >= 3 && data.canonicalConceptTitle.size() <= 300
+        && data.appearanceCount is int && data.appearanceCount >= 1 && data.appearanceCount <= 100
+        && data.examYears is list && data.examYears.size() >= 1 && data.examYears.size() <= 50
+        && data.examYears[0] is int
+        && data.linkedPyqIds is list && data.linkedPyqIds.size() >= 1 && data.linkedPyqIds.size() <= 100
+        && data.linkedPyqIds[0] is string
+        && isVerificationStatus(data.verificationStatus)
+        && data.reviewerNotes is string && data.reviewerNotes.size() <= 1000
+        && isPublishStatus(data.status)
+        && (data.status != 'published' || data.verificationStatus == 'verified')
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAudioContent(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'description', 'languageCode', 'audioAssetId', 'durationSeconds', 'transcriptText', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'title', 'description', 'languageCode', 'audioAssetId', 'durationSeconds', 'transcriptText', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && isValidId(data.chapterId)
+        && data.topicId is string && data.topicId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1200
+        && data.languageCode is string && data.languageCode.size() >= 2 && data.languageCode.size() <= 32
+        && data.audioAssetId is string && data.audioAssetId.size() <= 128
+        && data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 36000
+        && data.transcriptText is string && data.transcriptText.size() <= 40000
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidPracticeTest(data) {
+      return data.keys().hasAll(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'title', 'description', 'durationMinutes', 'totalMarks', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'title', 'description', 'durationMinutes', 'totalMarks', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.boardId)
+        && isClassLevel(data.classLevel)
+        && isValidId(data.streamId)
+        && isValidId(data.subjectId)
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1000
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300
+        && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 500
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestQuestion(data) {
+      return data.keys().hasAll(['id', 'testId', 'orderIndex', 'questionText', 'options', 'correctOptionIndex', 'explanation', 'marks', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'testId', 'orderIndex', 'questionText', 'options', 'correctOptionIndex', 'explanation', 'marks', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.testId)
+        && data.orderIndex is int && data.orderIndex >= 1 && data.orderIndex <= 200
+        && data.questionText is string && data.questionText.size() >= 3 && data.questionText.size() <= 4000
+        && data.options is list && data.options.size() >= 2 && data.options.size() <= 6
+        && data.options[0] is string
+        && data.correctOptionIndex is int && data.correctOptionIndex >= 0 && data.correctOptionIndex < data.options.size()
+        && data.explanation is string && data.explanation.size() <= 4000
+        && data.marks is int && data.marks >= 1 && data.marks <= 100
+        && isPublishStatus(data.status)
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestAttempt(data) {
+      return data.keys().hasAll(['id', 'testId', 'testTitle', 'studentId', 'score', 'totalMarks', 'percentage', 'answers', 'modeUsed', 'submittedAt'])
+        && data.keys().hasOnly(['id', 'testId', 'testTitle', 'studentId', 'score', 'totalMarks', 'percentage', 'answers', 'modeUsed', 'submittedAt'])
+        && isValidId(data.id)
+        && isValidId(data.testId)
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 240
+        && isValidId(data.studentId)
+        && data.score is int && data.score >= 0 && data.score <= 500
+        && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 500
+        && data.percentage is int && data.percentage >= 0 && data.percentage <= 100
+        && data.answers is list && data.answers.size() <= 200
+        && (data.answers.size() == 0 || data.answers[0] is int)
+        && data.modeUsed in ['normal', 'audio']
+        && data.submittedAt is timestamp;
+    }
+
+    function isValidBookmark(data) {
+      return data.keys().hasAll(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.resourceType in ['note', 'pyq', 'paper', 'audio']
+        && isValidId(data.resourceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && data.createdAt is timestamp;
+    }
+
+    function isValidStudyPlan(data) {
+      return data.keys().hasAll(['id', 'studentId', 'title', 'subjectId', 'targetDate', 'preferredMode', 'completed', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'title', 'subjectId', 'targetDate', 'preferredMode', 'completed', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && data.targetDate is string && data.targetDate.size() <= 32
+        && data.preferredMode in ['normal', 'audio']
+        && data.completed is bool
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAppSettings(data) {
+      return data.keys().hasAll(['id', 'platformBanner', 'pyqLookbackYears', 'maxUploadMegabytes', 'allowStudentSelfRegistration', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'platformBanner', 'pyqLookbackYears', 'maxUploadMegabytes', 'allowStudentSelfRegistration', 'updatedByUid', 'updatedAt'])
+        && isValidId(data.id)
+        && data.platformBanner is string && data.platformBanner.size() <= 400
+        && data.pyqLookbackYears is int && data.pyqLookbackYears >= 1 && data.pyqLookbackYears <= 25
+        && data.maxUploadMegabytes is int && data.maxUploadMegabytes >= 1 && data.maxUploadMegabytes <= 50
+        && data.allowStudentSelfRegistration is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudent(data) {
+      return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'accountStatus', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'fullName', 'email', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'accountStatus', 'createdAt', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
+        && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
+        && data.preferredMode in ['normal', 'audio']
+        && data.boardId is string && data.boardId.size() <= 128
+        && isClassLevel(data.classLevel)
+        && data.streamId is string && data.streamId.size() <= 128
+        && data.accountStatus in ['active', 'suspended']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentProgress(data) {
+      return data.keys().hasAll(['id', 'studentId', 'subjectId', 'chapterId', 'lastModeUsed', 'audioPositionSeconds', 'completedNotesCount', 'completedPyqCount', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'subjectId', 'chapterId', 'lastModeUsed', 'audioPositionSeconds', 'completedNotesCount', 'completedPyqCount', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && data.lastModeUsed in ['normal', 'audio']
+        && data.audioPositionSeconds is int && data.audioPositionSeconds >= 0 && data.audioPositionSeconds <= 36000
+        && data.completedNotesCount is int && data.completedNotesCount >= 0 && data.completedNotesCount <= 10000
+        && data.completedPyqCount is int && data.completedPyqCount >= 0 && data.completedPyqCount <= 50000
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAdminActivityLog(data) {
+      return data.keys().hasAll(['id', 'actorUid', 'actorEmail', 'action', 'resourceType', 'resourceId', 'summary', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorUid', 'actorEmail', 'action', 'resourceType', 'resourceId', 'summary', 'createdAt'])
+        && isValidId(data.id)
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 80
+        && data.resourceType is string && data.resourceType.size() >= 2 && data.resourceType.size() <= 64
+        && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 128
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 400
+        && data.createdAt is timestamp;
+    }
+
+    function isValidUploadedAsset(data) {
+      return data.keys().hasAll(['id', 'kind', 'fileName', 'mimeType', 'byteSize', 'chunkCount', 'uploadedByUid', 'status', 'createdAt'])
+        && data.keys().hasOnly(['id', 'kind', 'fileName', 'mimeType', 'byteSize', 'chunkCount', 'storageProvider', 'storagePath', 'uploadedByUid', 'status', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.kind in ['pdf', 'docx', 'audio', 'icon', 'image']
+        && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
+        && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 128
+        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 4194304
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 16
+        && (!data.keys().hasAny(['storageProvider']) || data.storageProvider in ['firebase_storage', 'firestore_chunked'])
+        && (!data.keys().hasAny(['storagePath']) || (data.storagePath is string && data.storagePath.size() <= 320))
+        && isValidId(data.uploadedByUid)
+        && data.status in ['draft', 'published', 'archived']
+        && data.createdAt is timestamp
+        && (!data.keys().hasAny(['updatedAt']) || data.updatedAt is timestamp);
+    }
+
+    function isValidUploadedAssetChunk(data) {
+      return data.keys().hasAll(['id', 'assetId', 'chunkIndex', 'dataBase64', 'status'])
+        && data.keys().hasOnly(['id', 'assetId', 'chunkIndex', 'dataBase64', 'status'])
+        && isValidId(data.id)
+        && isValidId(data.assetId)
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 15
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 550000
+        && data.status in ['draft', 'published', 'archived'];
+    }
+
+    // 4. Collection Access Policies
+
+    match /admins/{adminId} {
+      allow get: if isValidId(adminId) && (isAdmin() || (isVerifiedUser() && request.auth.uid == adminId));
+      allow list: if isAdmin();
+      allow create: if isValidId(adminId) && isSuperAdmin() && isValidAdminUser(incoming()) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(adminId) && isSuperAdmin() && isValidAdminUser(incoming()) && incoming().uid == existing().uid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(adminId) && isSuperAdmin() && adminId != request.auth.uid;
+    }
+
+    match /boards/{boardId} {
+      allow get: if isValidId(boardId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(boardId) && isContentEditor() && isValidBoard(incoming()) && incoming().id == boardId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(boardId) && isContentEditor() && isValidBoard(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(boardId) && isContentEditor();
+    }
+
+    match /classes/{classId} {
+      allow get: if isValidId(classId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(classId) && isContentEditor() && isValidClassConfig(incoming()) && incoming().id == classId && exists(/databases/$(database)/documents/boards/$(incoming().boardId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(classId) && isContentEditor() && isValidClassConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(classId) && isContentEditor();
+    }
+
+    match /streams/{streamId} {
+      allow get: if isValidId(streamId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(streamId) && isContentEditor() && isValidStream(incoming()) && incoming().id == streamId && exists(/databases/$(database)/documents/boards/$(incoming().boardId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(streamId) && isContentEditor() && isValidStream(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(streamId) && isContentEditor();
+    }
+
+    match /subjects/{subjectId} {
+      allow get: if isValidId(subjectId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(subjectId) && isContentEditor() && isValidSubject(incoming()) && incoming().id == subjectId && exists(/databases/$(database)/documents/streams/$(incoming().streamId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(subjectId) && isContentEditor() && isValidSubject(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(subjectId) && isContentEditor();
+    }
+
+    match /chapters/{chapterId} {
+      allow get: if isValidId(chapterId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(chapterId) && isContentEditor() && isValidChapter(incoming()) && incoming().id == chapterId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(chapterId) && isContentEditor() && isValidChapter(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(chapterId) && isContentEditor();
+    }
+
+    match /topics/{topicId} {
+      allow get: if isValidId(topicId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(topicId) && isContentEditor() && isValidTopic(incoming()) && incoming().id == topicId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(topicId) && isContentEditor() && isValidTopic(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(topicId) && isContentEditor();
+    }
+
+    match /notes/{noteId} {
+      allow get: if isValidId(noteId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(noteId) && isContentEditor() && isValidStudyNote(incoming()) && incoming().id == noteId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(noteId) && (
+        isContentEditor() ||
+        (isReviewerOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt']) && incoming().status in ['draft', 'review', 'verified'])
+      ) && isValidStudyNote(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(noteId) && isContentEditor();
+    }
+
+    match /pyqs/{pyqId} {
+      allow get: if isValidId(pyqId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
+      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow create: if isValidId(pyqId) && isContentEditor() && isValidPyq(incoming()) && incoming().id == pyqId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(pyqId) && (
+        isContentEditor() ||
+        (isReviewerOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'status', 'updatedAt']) && incoming().status in ['draft', 'review', 'verified'])
+      ) && isValidPyq(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(pyqId) && isContentEditor();
+    }
+
+    match /question_papers/{paperId} {
+      allow get: if isValidId(paperId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
+      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow create: if isValidId(paperId) && isContentEditor() && isValidQuestionPaper(incoming()) && incoming().id == paperId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(paperId) && (
+        isContentEditor() ||
+        (isReviewerOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'status', 'updatedAt']) && incoming().status in ['draft', 'review', 'verified'])
+      ) && isValidQuestionPaper(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(paperId) && isContentEditor();
+    }
+
+    match /repeated_questions/{clusterId} {
+      allow get: if isValidId(clusterId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
+      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow create: if isValidId(clusterId) && isContentEditor() && isValidRepeatedCluster(incoming()) && incoming().id == clusterId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(clusterId) && (
+        isContentEditor() ||
+        (isReviewerOrAbove() && incoming().diff(existing()).affectedKeys().hasOnly(['verificationStatus', 'reviewerNotes', 'status', 'updatedAt']) && incoming().status in ['draft', 'review', 'verified'])
+      ) && isValidRepeatedCluster(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(clusterId) && isContentEditor();
+    }
+
+    match /audio_content/{audioId} {
+      allow get: if isValidId(audioId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(audioId) && isContentEditor() && isValidAudioContent(incoming()) && incoming().id == audioId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(audioId) && isContentEditor() && isValidAudioContent(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(audioId) && isContentEditor();
+    }
+
+    match /tests/{testId} {
+      allow get: if isValidId(testId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(testId) && isContentEditor() && isValidPracticeTest(incoming()) && incoming().id == testId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(testId) && isContentEditor() && isValidPracticeTest(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(testId) && isContentEditor();
+    }
+
+    match /test_questions/{questionId} {
+      allow get: if isValidId(questionId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(questionId) && isContentEditor() && isValidTestQuestion(incoming()) && incoming().id == questionId && exists(/databases/$(database)/documents/tests/$(incoming().testId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(questionId) && isContentEditor() && isValidTestQuestion(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(questionId) && isContentEditor();
+    }
+
+    match /test_attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(attemptId)
+        && isSignedIn()
+        && isValidTestAttempt(incoming())
+        && incoming().id == attemptId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().submittedAt == request.time;
+      allow update, delete: if isValidId(attemptId) && isPlatformAdmin();
+    }
+
+    match /students/{studentId} {
+      allow get: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isAdmin());
+      allow list: if isAdmin();
+      allow create: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudent(incoming())
+        && (
+          isPlatformAdmin() ||
+          (request.auth.uid == studentId && incoming().uid == request.auth.uid && incoming().accountStatus == 'active')
+        )
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudent(incoming())
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isPlatformAdmin() ||
+          (
+            request.auth.uid == studentId
+            && existing().accountStatus == 'active'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(studentId) && isPlatformAdmin();
+    }
+
+    match /student_progress/{progressId} {
+      allow get: if isValidId(progressId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(progressId)
+        && isSignedIn()
+        && isValidStudentProgress(incoming())
+        && incoming().id == progressId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(progressId)
+        && isSignedIn()
+        && isValidStudentProgress(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && (isAdmin() || existing().studentId == request.auth.uid)
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(progressId) && isPlatformAdmin();
+    }
+
+    match /bookmarks/{bookmarkId} {
+      allow get: if isValidId(bookmarkId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(bookmarkId)
+        && isSignedIn()
+        && isValidBookmark(incoming())
+        && incoming().id == bookmarkId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().createdAt == request.time;
+      allow delete: if isValidId(bookmarkId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
+      allow update: if false;
+    }
+
+    match /study_plans/{planId} {
+      allow get: if isValidId(planId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
+      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow create: if isValidId(planId)
+        && isSignedIn()
+        && isValidStudyPlan(incoming())
+        && incoming().id == planId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(planId)
+        && isSignedIn()
+        && isValidStudyPlan(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && (isAdmin() || existing().studentId == request.auth.uid)
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time;
+      allow delete: if isValidId(planId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
+    }
+
+    match /app_settings/{settingId} {
+      allow get, list: if true;
+      allow create: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == settingId && incoming().updatedAt == request.time;
+      allow update: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /admin_activity_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAdminActivityLog(incoming()) && incoming().id == logId && incoming().actorUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /uploaded_assets/{assetId} {
+      allow get: if isValidId(assetId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == assetId && incoming().uploadedByUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(assetId) && isContentEditor();
+    }
+
+    match /uploaded_assets_chunks/{chunkId} {
+      allow get: if isValidId(chunkId) && (existing().status == 'published' || isAdmin());
+      allow list: if existing().status == 'published' || isAdmin();
+      allow create: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == chunkId;
+      allow update: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(chunkId) && isContentEditor();
+    }
+  }
+}
