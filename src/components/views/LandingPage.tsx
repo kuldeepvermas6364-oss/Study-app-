@@ -20,8 +20,10 @@ import {
   fetchBoards,
   fetchCurriculumContent,
   fetchPlatformHealth,
+  fetchPublicExamAlerts,
   fetchStreams,
   fetchStudentDashboard,
+  fetchStudentNotificationsBundle,
   fetchStudentStudyPlans,
   fetchStudentTestAttempts,
   updateStudentStudyPlan,
@@ -41,6 +43,7 @@ import type {
   StudyPlanItem,
 } from '../../shared/types/academic.ts';
 import type { StudentSectionId } from '../../shared/types/accessibility.ts';
+import type { ExamAlertView } from '../../shared/types/notifications.ts';
 import type { StudentDashboardMetrics } from '../../shared/types/student.ts';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import type { AppViewRoute } from '../layout/TopBar.tsx';
@@ -95,6 +98,8 @@ export function LandingPage({
   const [metrics, setMetrics] = useState<StudentDashboardMetrics | null>(null);
   const [testsFallbackCount, setTestsFallbackCount] = useState(0);
   const [studyPlans, setStudyPlans] = useState<StudyPlanItem[]>([]);
+  const [publicExamAlerts, setPublicExamAlerts] = useState<ExamAlertView[]>([]);
+  const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [loadingStudentData, setLoadingStudentData] = useState(false);
 
   const [health, setHealth] = useState<PlatformHealthResponse | null>(null);
@@ -131,6 +136,11 @@ export function LandingPage({
           setHealthError(err instanceof Error ? err.message : 'Backend unavailable');
         }
       });
+    fetchPublicExamAlerts()
+      .then((res) => {
+        if (active) setPublicExamAlerts(res.alerts);
+      })
+      .catch(() => {});
     return () => {
       active = false;
     };
@@ -165,14 +175,19 @@ export function LandingPage({
     if (!token) return;
     setLoadingStudentData(true);
     try {
-      const [dash, plansRes, attemptsRes] = await Promise.all([
+      const [dash, plansRes, attemptsRes, notifRes] = await Promise.all([
         fetchStudentDashboard(token).catch(() => null),
         fetchStudentStudyPlans(token).catch(() => ({ plans: [] as StudyPlanItem[] })),
         fetchStudentTestAttempts(token).catch(() => ({ attempts: [] })),
+        fetchStudentNotificationsBundle(token).catch(() => null),
       ]);
       if (dash) setMetrics(dash.metrics);
       setStudyPlans(plansRes.plans);
       setTestsFallbackCount(attemptsRes.attempts.length);
+      if (notifRes) {
+        setUnreadNotificationsCount(notifRes.unreadCount);
+        setPublicExamAlerts(notifRes.examAlerts);
+      }
     } finally {
       setLoadingStudentData(false);
     }
@@ -404,16 +419,16 @@ export function LandingPage({
               type="button"
               onClick={() => setRemindersOpen(true)}
               aria-label={
-                pendingCount > 0
-                  ? `Open study reminders (${pendingCount} upcoming)`
-                  : 'Open study reminders and planner'
+                unreadNotificationsCount + pendingCount > 0
+                  ? `Open notifications and study reminders (${unreadNotificationsCount + pendingCount} pending)`
+                  : 'Open notifications, exam alerts, and study planner'
               }
               className="relative w-11 h-11 rounded-full bg-white dark:bg-slate-800 border border-sky-200 dark:border-slate-700 shadow-sm hover:bg-sky-50 dark:hover:bg-slate-700 text-slate-800 dark:text-slate-100 inline-flex items-center justify-center cursor-pointer transition-colors"
             >
               <Bell className="w-5 h-5" aria-hidden="true" />
-              {pendingCount > 0 && (
+              {unreadNotificationsCount + pendingCount + publicExamAlerts.length > 0 && (
                 <span className="absolute -top-1 -right-1 min-w-5 h-5 px-1 rounded-full bg-red-600 text-white text-[11px] font-bold flex items-center justify-center tabular-nums shadow">
-                  {pendingCount}
+                  {unreadNotificationsCount + pendingCount || publicExamAlerts.length}
                 </span>
               )}
             </button>
@@ -1232,10 +1247,10 @@ export function LandingPage({
             <div className="flex items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
               <div>
                 <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-                  आगामी गतिविधियाँ और रिमाइंडर
+                  सूचनाएँ, परीक्षा तिथियाँ और रिमाइंडर
                 </h2>
                 <p className="text-xs text-slate-600 dark:text-slate-300">
-                  अपना वास्तविक स्टडी प्लान जोड़ें या पूर्ण करें।
+                  अपना स्टडी प्लान जोड़ें या पूर्ण करें, अथवा पूरा अलर्ट हब खोलें।
                 </p>
               </div>
               <button
@@ -1245,6 +1260,25 @@ export function LandingPage({
                 className="min-h-11 min-w-11 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-700 cursor-pointer"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
+              </button>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-blue-50 dark:bg-blue-950/40 border border-blue-200 dark:border-blue-800 px-3.5 py-2.5 text-xs">
+              <span className="text-slate-800 dark:text-slate-200 font-medium">
+                {publicExamAlerts.length > 0
+                  ? `${publicExamAlerts.length} published exam/board alert(s) available`
+                  : 'View Exam Alerts, Important Dates & Smart Reminders'}
+                {unreadNotificationsCount > 0 ? ` · ${unreadNotificationsCount} unread` : ''}
+              </span>
+              <button
+                type="button"
+                onClick={() => {
+                  setRemindersOpen(false);
+                  onOpenStudentWorkspace('normal', 'notifications');
+                }}
+                className="px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold cursor-pointer"
+              >
+                Open Alerts &amp; Dates Hub →
               </button>
             </div>
 

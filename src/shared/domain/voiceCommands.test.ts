@@ -100,5 +100,15 @@ test('parses playback speed, answer selection, and confirmation-gated actions', 
   assert.equal(scannerTab.intent, 'OPEN_SECTION');
   assert.equal(scannerTab.targetSection, 'scanner');
   assert.equal(scannerTab.targetAudioTab, 'scanner');
+
+  const notifTab = parseVoiceCommand('Open Notifications');
+  assert.equal(notifTab.intent, 'OPEN_SECTION');
+  assert.equal(notifTab.targetSection, 'notifications');
+  assert.equal(notifTab.targetAudioTab, 'notifications');
+
+  const examAlertsTab = parseVoiceCommand('Open Exam Alerts');
+  assert.equal(examAlertsTab.intent, 'OPEN_SECTION');
+  assert.equal(examAlertsTab.targetSection, 'notifications');
+  assert.equal(examAlertsTab.targetAudioTab, 'notifications');
 });
 

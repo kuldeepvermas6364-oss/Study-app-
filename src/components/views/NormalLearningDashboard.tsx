@@ -54,12 +54,14 @@ import { EmptyState } from '../design-system/EmptyState.tsx';
 import type { AppViewRoute } from '../layout/TopBar.tsx';
 import { AiStudyAssistant } from '../student/AiStudyAssistant.tsx';
 import { NotesReader } from '../student/NotesReader.tsx';
+import { NotificationCenterHub } from '../student/NotificationCenterHub.tsx';
 import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import { PracticeTestsSection, type TestsDashboardTab } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel, type ProfileWorkspaceTab } from '../student/StudentProfilePanel.tsx';
 import { StudentSectionNav } from '../student/StudentSectionNav.tsx';
+import type { NotificationActionTarget } from '../../shared/types/notifications.ts';
 
 interface NormalLearningDashboardProps {
   prefs: AccessibilityPreferences;
@@ -1425,6 +1427,46 @@ export function NormalLearningDashboard({
           }
           onOpenBookmarkTarget={handleOpenBookmarkTarget}
           onResumeActivity={handleResumeActivity}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* NOTIFICATIONS, EXAM ALERTS & SMART REMINDERS */}
+      {activeSection === 'notifications' && (
+        <NotificationCenterHub
+          highContrast={highContrast}
+          mode="normal"
+          language={prefs.speechLanguage}
+          onSelectSection={onSelectSection}
+          onOpenActionTarget={(target: NotificationActionTarget) => {
+            if (target.type === 'open_pdf' && target.resourceId) {
+              const matchedDoc = publishedPdfDocuments.find(
+                (d) => d.id === target.resourceId || d.pdfAssetId === target.resourceId
+              );
+              if (matchedDoc) {
+                setPreviewPdf({
+                  assetId: matchedDoc.pdfAssetId,
+                  title: matchedDoc.title,
+                  extractedOcrText: matchedDoc.extractedText,
+                  ocrPages: matchedDoc.ocrPages,
+                  ocrStatus: matchedDoc.ocrStatus,
+                  allowDownload: matchedDoc.allowDownload,
+                  subjectId: matchedDoc.subjectId,
+                  chapterId: matchedDoc.chapterId ?? undefined,
+                });
+                return;
+              }
+            }
+            if (target.subjectId) {
+              setAiSubjectId(target.subjectId);
+            }
+            if (target.chapterId) {
+              setAiChapterId(target.chapterId);
+            }
+            if (target.section) {
+              onSelectSection(target.section);
+            }
+          }}
           onAnnounce={onAnnounce}
         />
       )}

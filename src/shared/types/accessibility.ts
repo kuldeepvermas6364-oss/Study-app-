@@ -44,6 +44,7 @@ export type AudioDashboardTab =
   | 'bookmarks'
   | 'history'
   | 'ai_teacher'
+  | 'notifications'
   | 'settings';
 
 export type StudentSectionId =
@@ -55,6 +56,7 @@ export type StudentSectionId =
   | 'practice'
   | 'scanner'
   | 'ai_teacher'
+  | 'notifications'
   | 'profile'
   | 'settings';
 

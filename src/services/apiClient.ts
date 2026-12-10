@@ -1784,5 +1784,191 @@ export async function reviewAdminScannerSubmission(
   });
 }
 
+// ---------------------------------------------------------------------------
+// Prompt 13: Notifications, Exam Alerts, Smart Study Reminders & Admin CMS
+// ---------------------------------------------------------------------------
+
+import type {
+  AdminAnnouncementRecord,
+  AnnouncementLifecycleStatus,
+  ExamAlertView,
+  NotificationCategory,
+  NotificationPushStatus,
+  PushSubscriptionInput,
+  SmartStudyReminder,
+  StudentNotificationBundleResponse,
+  StudentNotificationPreferences,
+} from '../shared/types/notifications.ts';
+
+export async function fetchPublicExamAlerts(): Promise<{ alerts: ExamAlertView[] }> {
+  return apiJson('/api/notifications/public-alerts');
+}
+
+export async function fetchStudentNotificationsBundle(
+  token: string,
+  filters?: { status?: 'all' | 'unread' | 'read'; category?: NotificationCategory }
+): Promise<StudentNotificationBundleResponse & { totalInInbox: number }> {
+  const qs = new URLSearchParams();
+  if (filters?.status && filters.status !== 'all') qs.set('status', filters.status);
+  if (filters?.category) qs.set('category', filters.category);
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiJson(`/api/notifications${query}`, { headers: authHeaders(token) });
+}
+
+export async function markStudentNotificationAsRead(
+  token: string,
+  id: string
+): Promise<{ ok: boolean; id: string; isRead: boolean }> {
+  return apiJson(`/api/notifications/${encodeURIComponent(id)}/read`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+  });
+}
+
+export async function markAllStudentNotificationsAsRead(
+  token: string
+): Promise<{ ok: boolean; markedCount: number }> {
+  return apiJson('/api/notifications/read-all', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function deleteStudentNotificationItem(token: string, id: string): Promise<void> {
+  await apiJson(`/api/notifications/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function clearStudentNotificationsInbox(token: string): Promise<void> {
+  await apiJson('/api/notifications?confirm=true', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    body: JSON.stringify({ confirmed: true }),
+  });
+}
+
+export async function createStudentStudyReminder(
+  token: string,
+  payload: Partial<SmartStudyReminder> & {
+    title: string;
+    scheduledTime: string;
+  }
+): Promise<{ reminder: SmartStudyReminder }> {
+  return apiJson('/api/notifications/reminders', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateStudentStudyReminder(
+  token: string,
+  id: string,
+  payload: Partial<SmartStudyReminder> & { markCompleted?: boolean }
+): Promise<{ reminder: SmartStudyReminder }> {
+  return apiJson(`/api/notifications/reminders/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteStudentStudyReminder(token: string, id: string): Promise<void> {
+  await apiJson(`/api/notifications/reminders/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchStudentNotificationPreferences(
+  token: string
+): Promise<{ preferences: StudentNotificationPreferences }> {
+  return apiJson('/api/notifications/preferences', { headers: authHeaders(token) });
+}
+
+export async function updateStudentNotificationPreferencesApi(
+  token: string,
+  patch: Partial<StudentNotificationPreferences>
+): Promise<{ preferences: StudentNotificationPreferences }> {
+  return apiJson('/api/notifications/preferences', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function saveStudentPushSubscriptionApi(
+  token: string,
+  subscription: PushSubscriptionInput
+): Promise<{ pushStatus: NotificationPushStatus }> {
+  return apiJson('/api/notifications/push-subscription', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(subscription),
+  });
+}
+
+export async function deleteStudentPushSubscriptionApi(
+  token: string,
+  endpoint?: string
+): Promise<{ pushStatus: NotificationPushStatus }> {
+  return apiJson('/api/notifications/push-subscription', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+    body: JSON.stringify({ endpoint }),
+  });
+}
+
+export async function fetchAdminAnnouncements(
+  token: string
+): Promise<{ announcements: AdminAnnouncementRecord[] }> {
+  return apiJson('/api/admin/announcements', { headers: authHeaders(token) });
+}
+
+export async function createAdminAnnouncement(
+  token: string,
+  payload: Partial<AdminAnnouncementRecord> & { title: string; message: string }
+): Promise<{ announcement: AdminAnnouncementRecord }> {
+  return apiJson('/api/admin/announcements', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateAdminAnnouncement(
+  token: string,
+  id: string,
+  payload: Partial<AdminAnnouncementRecord> & { dateChangeReason?: string }
+): Promise<{ announcement: AdminAnnouncementRecord }> {
+  return apiJson(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function transitionAdminAnnouncementStatus(
+  token: string,
+  id: string,
+  status: AnnouncementLifecycleStatus
+): Promise<{ announcement: AdminAnnouncementRecord }> {
+  return apiJson(`/api/admin/announcements/${encodeURIComponent(id)}/status`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ status }),
+  });
+}
+
+export async function deleteAdminAnnouncement(token: string, id: string): Promise<void> {
+  await apiJson(`/api/admin/announcements/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+
 
 

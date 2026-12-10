@@ -151,10 +151,26 @@ export default function App() {
   const [selectedClass, setSelectedClass] = useState<ClassLevel>(12);
   const [selectedBoardId, setSelectedBoardId] = useState<string>('board-cbse');
   const [selectedStreamId, setSelectedStreamId] = useState<string>('board-cbse-12-science');
-  const [activeStudentSection, setActiveStudentSection] = useState<StudentSectionId>('home');
+  const [activeStudentSection, setActiveStudentSection] = useState<StudentSectionId>(() => {
+    if (typeof window !== 'undefined') {
+      const qs = new URLSearchParams(window.location.search);
+      const target = qs.get('notifSection');
+      if (target === 'notifications') return 'notifications';
+    }
+    return 'home';
+  });
   const [initialProfileTab, setInitialProfileTab] = useState<ProfileWorkspaceTab | undefined>(undefined);
   const [initialPracticeTab, setInitialPracticeTab] = useState<TestsDashboardTab | undefined>(undefined);
   const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const qs = new URLSearchParams(window.location.search);
+    if (qs.get('notifSection') === 'notifications') {
+      setActiveStudentSection('notifications');
+      setCurrentView('normal');
+    }
+  }, []);
 
   useEffect(() => {
     if (studentProfile) {
@@ -221,6 +237,22 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
+    const handleSwMessage = (event: MessageEvent) => {
+      const data = event.data as { type?: string; section?: string } | null;
+      if (data?.type !== 'VIDYASETU_NOTIFICATION_CLICK') return;
+      // Audio protection: never pull a student away from an active playing lesson
+      if (audioState.status === 'playing') return;
+      if (data.section === 'notifications') {
+        setActiveStudentSection('notifications');
+        setCurrentView((prev) => (prev === 'audio' ? 'audio' : 'normal'));
+      }
+    };
+    navigator.serviceWorker.addEventListener('message', handleSwMessage);
+    return () => navigator.serviceWorker.removeEventListener('message', handleSwMessage);
+  }, [audioState.status]);
 
   const announce = useCallback(
     (message: string, priority: 'critical' | 'playback' | 'navigation' = 'navigation') => {

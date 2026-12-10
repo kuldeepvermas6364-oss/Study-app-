@@ -1,5 +1,6 @@
 import {
   Activity,
+  Bell,
   BookOpen,
   CheckSquare,
   ClipboardCheck,
@@ -27,6 +28,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   fetchAdminActivityLogs,
+  fetchAdminAnnouncements,
   fetchAdminAssets,
   fetchAdminAudioLessons,
   fetchAdminBoards,
@@ -58,6 +60,7 @@ import type {
   PracticeTest,
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
+import type { AdminAnnouncementRecord } from '../../shared/types/notifications.ts';
 import { Button } from '../design-system/Button.tsx';
 import { AdminAuthGate } from '../admin/AdminAuthGate.tsx';
 import {
@@ -90,6 +93,7 @@ import {
   TestsManager,
 } from '../admin/AdminTestsAndAssetsManagers.tsx';
 import { AdminAiManager } from '../admin/AdminAiManager.tsx';
+import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
 
 type AdminModuleId =
@@ -107,6 +111,7 @@ type AdminModuleId =
   | 'repeated'
   | 'audio'
   | 'tests'
+  | 'announcements'
   | 'assets'
   | 'publishing'
   | 'students'
@@ -138,6 +143,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   { id: 'repeated', label: 'Repeated Qs', group: 'content', icon: Repeat },
   { id: 'audio', label: 'Audio Lessons', group: 'content', icon: Headphones },
   { id: 'tests', label: 'Practice Tests', group: 'content', icon: ClipboardCheck },
+  { id: 'announcements', label: 'Alerts & Exam Dates', group: 'operations', icon: Bell },
   { id: 'assets', label: 'File Storage', group: 'operations', icon: HardDriveUpload },
   { id: 'publishing', label: 'Publishing & QC', group: 'operations', icon: CheckSquare },
   {
@@ -197,6 +203,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
     audioLessons: [],
   });
   const [tests, setTests] = useState<Array<PracticeTest & { questionCount?: number }>>([]);
+  const [announcements, setAnnouncements] = useState<AdminAnnouncementRecord[]>([]);
   const [assets, setAssets] = useState<UploadedAssetRecord[]>([]);
   const [students, setStudents] = useState<EnrichedStudentRecord[]>([]);
   const [team, setTeam] = useState<AdminUserProfile[]>([]);
@@ -237,6 +244,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         clustersRes,
         audioRes,
         testsRes,
+        announcementsRes,
         assetsRes,
         settingsRes,
         studentsRes,
@@ -257,6 +265,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         fetchAdminRepeatedClusters(token),
         fetchAdminAudioLessons(token),
         fetchAdminTests(token),
+        fetchAdminAnnouncements(token).catch(() => ({ announcements: [] as AdminAnnouncementRecord[] })),
         fetchAdminAssets(token),
         fetchAdminSettings(token),
         canManageStudents(adminProfile.role)
@@ -284,6 +293,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
         audioLessons: audioRes.audioLessons,
       });
       setTests(testsRes.tests);
+      setAnnouncements(announcementsRes.announcements);
       setAssets(assetsRes.assets);
       setSettings(settingsRes.settings);
       setStudents(studentsRes.students);
@@ -552,6 +562,17 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               adminRole={adminProfile.role}
               data={bundle}
               tests={tests}
+              onRefresh={refreshAllData}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'announcements' && (
+            <AdminAnnouncementsManager
+              highContrast={highContrast}
+              token={activeToken}
+              adminRole={adminProfile.role}
+              data={bundle}
+              announcements={announcements}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />

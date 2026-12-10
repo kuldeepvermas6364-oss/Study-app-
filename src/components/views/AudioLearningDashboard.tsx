@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Bell,
   Bookmark,
   BookOpen,
   Calendar,
@@ -109,6 +110,7 @@ import { NotesReader } from '../student/NotesReader.tsx';
 import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
+import { NotificationCenterHub } from '../student/NotificationCenterHub.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
 
@@ -132,6 +134,7 @@ const AUDIO_NAV_ITEMS: readonly AudioNavEntry[] = [
   { id: 'planner', label: 'Study Planner' },
   { id: 'bookmarks', label: 'Bookmarks' },
   { id: 'history', label: 'Learning History' },
+  { id: 'notifications', label: 'Notifications & Alerts' },
   { id: 'settings', label: 'Audio Settings' },
 ] as const;
 
@@ -149,6 +152,8 @@ function mapSectionToAudioTab(section: StudentSectionId): AudioDashboardTab {
       return 'scanner';
     case 'ai_teacher':
       return 'ai_teacher';
+    case 'notifications':
+      return 'notifications';
     case 'settings':
       return 'settings';
     default:
@@ -165,6 +170,7 @@ function mapAudioTabToVoiceContext(tab: AudioDashboardTab): VoiceCommandContext 
   if (tab === 'tests') return 'tests';
   if (tab === 'scanner') return 'scanner';
   if (tab === 'ai_teacher') return 'ai_teacher';
+  if (tab === 'notifications') return 'notifications';
   if (tab === 'subjects') return 'subjects';
   if (tab === 'audio_lessons') return 'audio_lessons';
   if (tab === 'planner') return 'planner';
@@ -2503,6 +2509,27 @@ export function AudioLearningDashboard({
             </div>
           )}
         </SurfacePanel>
+      ) : audioTab === 'notifications' ? (
+        <NotificationCenterHub
+          highContrast={highContrast}
+          mode="audio"
+          language={prefs.speechLanguage}
+          onSelectSection={(sec) => {
+            if (sec === 'settings') {
+              navigateAudioTab('settings');
+            } else {
+              navigateAudioTab(mapSectionToAudioTab(sec));
+            }
+          }}
+          onOpenActionTarget={(target) => {
+            if (target.audioTab) {
+              navigateAudioTab(target.audioTab);
+            } else if (target.section) {
+              navigateAudioTab(mapSectionToAudioTab(target.section));
+            }
+          }}
+          onAnnounce={onAnnounce}
+        />
       ) : (
         <SettingsPanel
           prefs={prefs}

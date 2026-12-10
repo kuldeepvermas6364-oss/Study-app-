@@ -124,6 +124,15 @@ import {
 import { isGeminiConfigured } from '../services/aiTeacherService.ts';
 import { getAllExtendedHistoryEventsForAdminAggregates } from '../services/studentProfileStore.ts';
 import type { AiContentReviewStatus } from '../../shared/types/ai.ts';
+import {
+  createAnnouncementAsAdmin,
+  deleteAnnouncementAsAdmin,
+  emitCurriculumPublicationNotification,
+  listAllAnnouncementsForAdmin,
+  transitionAnnouncementStatusAsAdmin,
+  updateAnnouncementAsAdmin,
+  validateAnnouncementInput,
+} from '../services/notificationsStore.ts';
 
 const requireContentWrite = requireAdminPermission(
   canWriteCurriculumAndContent,
@@ -1410,8 +1419,21 @@ adminRouter.post(
       bearerToken: token,
       data: { id, ...result.value },
     });
-    if (result.value.status === 'published' && result.value.documentAssetId) {
-      await syncLinkedAssetStatus(result.value.documentAssetId, 'published', token);
+    if (result.value.status === 'published') {
+      if (result.value.documentAssetId) {
+        await syncLinkedAssetStatus(result.value.documentAssetId, 'published', token);
+      }
+      emitCurriculumPublicationNotification({
+        resourceType: 'notes',
+        resourceId: id,
+        title: result.value.title,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        chapterId: result.value.chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -1454,6 +1476,19 @@ adminRouter.put(
     });
     if (result.value.documentAssetId) {
       await syncLinkedAssetStatus(result.value.documentAssetId, result.value.status, token);
+    }
+    if (result.value.status === 'published' && current.status !== 'published') {
+      emitCurriculumPublicationNotification({
+        resourceType: 'notes',
+        resourceId: id,
+        title: result.value.title,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        chapterId: result.value.chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -1557,8 +1592,21 @@ adminRouter.post(
         ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : [],
       },
     });
-    if (result.value.status === 'published' && result.value.pdfAssetId) {
-      await syncLinkedAssetStatus(result.value.pdfAssetId, 'published', token);
+    if (result.value.status === 'published') {
+      if (result.value.pdfAssetId) {
+        await syncLinkedAssetStatus(result.value.pdfAssetId, 'published', token);
+      }
+      emitCurriculumPublicationNotification({
+        resourceType: 'pdf_documents',
+        resourceId: id,
+        title: result.value.title,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        chapterId: result.value.chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -1611,6 +1659,19 @@ adminRouter.put(
     });
     if (result.value.pdfAssetId) {
       await syncLinkedAssetStatus(result.value.pdfAssetId, result.value.status, token);
+    }
+    if (result.value.status === 'published' && current.status !== 'published') {
+      emitCurriculumPublicationNotification({
+        resourceType: 'pdf_documents',
+        resourceId: id,
+        title: result.value.title,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        chapterId: result.value.chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -1744,8 +1805,21 @@ adminRouter.post(
       bearerToken: token,
       data: { id, ...result.value },
     });
-    if (result.value.status === 'published' && result.value.questionImageAssetId) {
-      await syncLinkedAssetStatus(result.value.questionImageAssetId, 'published', token);
+    if (result.value.status === 'published') {
+      if (result.value.questionImageAssetId) {
+        await syncLinkedAssetStatus(result.value.questionImageAssetId, 'published', token);
+      }
+      emitCurriculumPublicationNotification({
+        resourceType: 'pyqs',
+        resourceId: id,
+        title: `${result.value.examYear} PYQ: ${result.value.questionText.slice(0, 90)}`,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        chapterId: result.value.chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -2161,6 +2235,16 @@ adminRouter.post(
     });
     if (result.value.status === 'published') {
       await syncLinkedAssetStatus(result.value.pdfAssetId, 'published', token);
+      emitCurriculumPublicationNotification({
+        resourceType: 'question_papers',
+        resourceId: id,
+        title: `${result.value.title} (${result.value.examYear})`,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
     await logAdminActivity({
       req,
@@ -2205,6 +2289,18 @@ adminRouter.put(
       data: { id, ...result.value, createdAt: current.createdAt },
     });
     await syncLinkedAssetStatus(result.value.pdfAssetId, result.value.status, token);
+    if (result.value.status === 'published' && current.status !== 'published') {
+      emitCurriculumPublicationNotification({
+        resourceType: 'question_papers',
+        resourceId: id,
+        title: `${result.value.title} (${result.value.examYear})`,
+        boardId: result.value.boardId,
+        classLevel: result.value.classLevel,
+        streamId: result.value.streamId,
+        subjectId: result.value.subjectId,
+        publishedByUid: req.adminContext!.uid,
+      });
+    }
     await logAdminActivity({
       req,
       action: 'UPDATE_QUESTION_PAPER',
@@ -2555,8 +2651,21 @@ adminRouter.post(
         status,
       },
     });
-    if (status === 'published' && audioAssetId) {
-      await syncLinkedAssetStatus(audioAssetId, 'published', token);
+    if (status === 'published') {
+      if (audioAssetId) {
+        await syncLinkedAssetStatus(audioAssetId, 'published', token);
+      }
+      emitCurriculumPublicationNotification({
+        resourceType: 'audio_content',
+        resourceId: id,
+        title,
+        boardId,
+        classLevel,
+        streamId,
+        subjectId,
+        chapterId,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
 
     await logAdminActivity({
@@ -2775,6 +2884,34 @@ adminRouter.post(
       if (typeof val === 'string' && val) {
         await syncLinkedAssetStatus(val, nextStatus, token);
       }
+    }
+
+    if (
+      nextStatus === 'published' &&
+      current.status !== 'published' &&
+      (resourceType === 'notes' ||
+        resourceType === 'question_papers' ||
+        resourceType === 'pyqs' ||
+        resourceType === 'audio_content' ||
+        resourceType === 'tests')
+    ) {
+      const titleText =
+        typeof updatedData.title === 'string'
+          ? updatedData.title
+          : typeof updatedData.questionText === 'string'
+          ? updatedData.questionText.slice(0, 90)
+          : `${resourceType} item`;
+      emitCurriculumPublicationNotification({
+        resourceType,
+        resourceId: id,
+        title: titleText,
+        boardId: typeof updatedData.boardId === 'string' ? updatedData.boardId : undefined,
+        classLevel: typeof updatedData.classLevel === 'number' ? updatedData.classLevel : undefined,
+        streamId: typeof updatedData.streamId === 'string' ? updatedData.streamId : undefined,
+        subjectId: typeof updatedData.subjectId === 'string' ? updatedData.subjectId : undefined,
+        chapterId: typeof updatedData.chapterId === 'string' ? updatedData.chapterId : undefined,
+        publishedByUid: req.adminContext!.uid,
+      });
     }
 
     await logAdminActivity({
@@ -3304,6 +3441,20 @@ adminRouter.post(
         status,
       },
     });
+
+    if (status === 'published') {
+      emitCurriculumPublicationNotification({
+        resourceType: 'tests',
+        resourceId: id,
+        title: `${title} (${durationMinutes} min)`,
+        boardId,
+        classLevel,
+        streamId,
+        subjectId,
+        chapterId: chapterId || undefined,
+        publishedByUid: req.adminContext!.uid,
+      });
+    }
 
     await logAdminActivity({
       req,
@@ -4324,3 +4475,173 @@ adminRouter.patch(
     res.json({ submission: updated });
   })
 );
+
+// ---------------------------------------------------------------------------
+// 22. Admin Announcements, Exam Alerts & Important Dates CMS (Prompt 13)
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/announcements',
+  asyncHandler(async (_req, res) => {
+    res.json({
+      announcements: listAllAnnouncementsForAdmin(),
+    });
+  })
+);
+
+adminRouter.post(
+  '/announcements',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const validation = validateAnnouncementInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validation.ok || !validation.value) {
+      res.status(400).json({ error: validation.errors.join(' ') });
+      return;
+    }
+
+    if (
+      (validation.value.status === 'published' || validation.value.status === 'scheduled') &&
+      !canPublishContent(req.adminContext!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only Content Manager, Admin, or Super Admin can publish or schedule student alerts.',
+      });
+      return;
+    }
+
+    const record = createAnnouncementAsAdmin({
+      input: validation.value,
+      adminUid: req.adminContext!.uid,
+      adminEmail: req.adminContext!.email,
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'CREATE_ANNOUNCEMENT',
+      resourceType: 'announcements',
+      resourceId: record.id,
+      summary: `Created ${record.isExamAlert ? 'exam alert' : 'announcement'} "${record.title}" (${record.status}).`,
+    });
+
+    res.status(201).json({ announcement: record });
+  })
+);
+
+adminRouter.put(
+  '/announcements/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+
+    const validation = validateAnnouncementInput((req.body ?? {}) as Record<string, unknown>);
+    if (!validation.ok || !validation.value) {
+      res.status(400).json({ error: validation.errors.join(' ') });
+      return;
+    }
+
+    if (
+      (validation.value.status === 'published' || validation.value.status === 'scheduled') &&
+      !canPublishContent(req.adminContext!.role)
+    ) {
+      res.status(403).json({
+        error: 'Only Content Manager, Admin, or Super Admin can publish or schedule student alerts.',
+      });
+      return;
+    }
+
+    const updated = updateAnnouncementAsAdmin({
+      id,
+      input: validation.value,
+      adminUid: req.adminContext!.uid,
+      adminEmail: req.adminContext!.email,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Announcement not found.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_ANNOUNCEMENT',
+      resourceType: 'announcements',
+      resourceId: id,
+      summary: `Updated "${updated.title}" (${updated.status}${
+        updated.examDate ? `, date: ${updated.examDate} [${updated.verificationStatus}]` : ''
+      }).`,
+    });
+
+    res.json({ announcement: updated });
+  })
+);
+
+adminRouter.patch(
+  '/announcements/:id/status',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const status = req.body?.status;
+    if (!isValidEntityId(id) || !['draft', 'scheduled', 'published', 'archived'].includes(status)) {
+      res.status(400).json({ error: 'Valid announcement ID and lifecycle status are required.' });
+      return;
+    }
+
+    if ((status === 'published' || status === 'archived') && !canPublishContent(req.adminContext!.role)) {
+      res.status(403).json({
+        error: 'Only Content Manager, Admin, or Super Admin can publish or archive announcements.',
+      });
+      return;
+    }
+
+    const updated = transitionAnnouncementStatusAsAdmin({
+      id,
+      status,
+      adminUid: req.adminContext!.uid,
+    });
+    if (!updated) {
+      res.status(404).json({ error: 'Announcement not found.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'TRANSITION_ANNOUNCEMENT_STATUS',
+      resourceType: 'announcements',
+      resourceId: id,
+      summary: `Transitioned announcement "${updated.title}" to ${status}.`,
+    });
+
+    res.json({ announcement: updated });
+  })
+);
+
+adminRouter.delete(
+  '/announcements/:id',
+  requireContentDelete,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    if (!isValidEntityId(id)) {
+      res.status(400).json({ error: 'Invalid announcement ID.' });
+      return;
+    }
+    const deleted = deleteAnnouncementAsAdmin(id);
+    if (!deleted) {
+      res.status(404).json({ error: 'Announcement not found.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'DELETE_ANNOUNCEMENT',
+      resourceType: 'announcements',
+      resourceId: id,
+      summary: `Deleted announcement ${id}.`,
+    });
+
+    res.json({ deleted: true, id });
+  })
+);
+

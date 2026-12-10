@@ -10,6 +10,7 @@ import { aiRouter } from './routes/ai.ts';
 import { curriculumRouter } from './routes/curriculum.ts';
 import { filesRouter } from './routes/files.ts';
 import { healthRouter } from './routes/health.ts';
+import { notificationsRouter } from './routes/notifications.ts';
 import { pyqRouter } from './routes/pyq.ts';
 import { scannerRouter } from './routes/scanner.ts';
 import { studentRouter } from './routes/student.ts';
@@ -33,6 +34,7 @@ export function createApiApp() {
   app.use('/api/pyq', pyqRouter);
   app.use('/api/files', filesRouter);
   app.use('/api/student', studentRouter);
+  app.use('/api/notifications', notificationsRouter);
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
   app.use('/api/admin', adminRouter);

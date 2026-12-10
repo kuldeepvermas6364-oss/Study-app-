@@ -27,6 +27,7 @@ export type VoiceCommandContext =
   | 'bookmarks'
   | 'history'
   | 'ai_teacher'
+  | 'notifications'
   | 'settings';
 
 export const SUPPORTED_VOICE_COMMAND_EXAMPLES: readonly string[] = [
@@ -44,6 +45,7 @@ export const SUPPORTED_VOICE_COMMAND_EXAMPLES: readonly string[] = [
   'Open Bookmarks',
   'Open Learning History',
   'Open AI Teacher',
+  'Open Notifications',
   'Open Audio Settings',
   'Open Class 10',
   'Open Class 12',
@@ -79,6 +81,9 @@ const SECTION_KEYWORDS: Record<string, StudentSectionId> = {
   scan: 'scanner',
   camera: 'scanner',
   profile: 'profile',
+  notifications: 'notifications',
+  alerts: 'notifications',
+  reminders: 'notifications',
   settings: 'settings',
 };
 
@@ -159,6 +164,12 @@ const AUDIO_TAB_ALIASES: Array<{ patterns: RegExp[]; tab: AudioDashboardTab; sec
     tab: 'ai_teacher',
     section: 'ai_teacher',
     label: 'AI Study Assistant',
+  },
+  {
+    patterns: [/^notifications?$/, /exam\s+alerts?/, /^alerts?$/, /important\s+dates?/, /^reminders?$/],
+    tab: 'notifications',
+    section: 'notifications',
+    label: 'Notifications & Exam Alerts',
   },
   {
     patterns: [/audio\s+settings/, /^settings$/],
