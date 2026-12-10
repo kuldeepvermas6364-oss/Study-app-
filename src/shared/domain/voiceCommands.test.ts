@@ -44,3 +44,56 @@ test('parses subject, chapter, and PYQ navigation commands', () => {
   assert.equal(parseVoiceCommand('Go back').intent, 'GO_BACK');
   assert.equal(parseVoiceCommand('Stop reading').intent, 'STOP_READING');
 });
+
+test('parses all Audio Learning dashboard tabs and context-aware Next/Previous commands', () => {
+  const pdfTab = parseVoiceCommand('Open PDF');
+  assert.equal(pdfTab.intent, 'OPEN_AUDIO_TAB');
+  assert.equal(pdfTab.targetAudioTab, 'pdfs');
+
+  const plannerTab = parseVoiceCommand('Open Study Planner');
+  assert.equal(plannerTab.intent, 'OPEN_AUDIO_TAB');
+  assert.equal(plannerTab.targetAudioTab, 'planner');
+
+  const bookmarksTab = parseVoiceCommand('Open Bookmarks');
+  assert.equal(bookmarksTab.intent, 'OPEN_AUDIO_TAB');
+  assert.equal(bookmarksTab.targetAudioTab, 'bookmarks');
+
+  const historyTab = parseVoiceCommand('Open Learning History');
+  assert.equal(historyTab.intent, 'OPEN_AUDIO_TAB');
+  assert.equal(historyTab.targetAudioTab, 'history');
+
+  assert.equal(parseVoiceCommand('next', 'pdf').intent, 'NEXT_PAGE');
+  assert.equal(parseVoiceCommand('previous', 'pdf').intent, 'PREVIOUS_PAGE');
+  assert.equal(parseVoiceCommand('next', 'chapters').intent, 'NEXT_CHAPTER');
+  assert.equal(parseVoiceCommand('previous', 'chapters').intent, 'PREVIOUS_CHAPTER');
+  assert.equal(parseVoiceCommand('next', 'practice').intent, 'NEXT_QUESTION');
+});
+
+test('parses playback speed, answer selection, and confirmation-gated actions', () => {
+  const faster = parseVoiceCommand('Increase speed');
+  assert.equal(faster.intent, 'CHANGE_SPEED');
+  assert.equal(faster.speedDelta, 'faster');
+
+  const exactSpeed = parseVoiceCommand('Set speed to 1.5x');
+  assert.equal(exactSpeed.intent, 'CHANGE_SPEED');
+  assert.equal(exactSpeed.targetSpeed, 1.5);
+
+  const optionB = parseVoiceCommand('Option B', 'practice');
+  assert.equal(optionB.intent, 'SELECT_ANSWER');
+  assert.equal(optionB.targetOptionIndex, 1);
+
+  const submitGate = parseVoiceCommand('Submit test', 'tests');
+  assert.equal(submitGate.intent, 'CONFIRM_ACTION');
+  assert.equal(submitGate.requiresConfirmation, true);
+  assert.equal(submitGate.pendingActionKey, 'submit_test');
+
+  const deleteGate = parseVoiceCommand('Delete bookmark', 'bookmarks');
+  assert.equal(deleteGate.requiresConfirmation, true);
+  assert.equal(deleteGate.pendingActionKey, 'delete_saved_item');
+
+  const aiTeacherTab = parseVoiceCommand('Open AI Teacher');
+  assert.equal(aiTeacherTab.intent, 'OPEN_SECTION');
+  assert.equal(aiTeacherTab.targetSection, 'ai_teacher');
+  assert.equal(aiTeacherTab.targetAudioTab, 'ai_teacher');
+});
+

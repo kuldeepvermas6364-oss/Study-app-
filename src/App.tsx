@@ -9,7 +9,10 @@ import { AudioLearningDashboard } from './components/views/AudioLearningDashboar
 import { LandingPage } from './components/views/LandingPage.tsx';
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
 import { useAuth } from './context/AuthContext.tsx';
-import { coordinatedSpeechBridge } from './services/audioPlaybackController.ts';
+import {
+  cacheOfflineStudyText,
+  coordinatedSpeechBridge,
+} from './services/audioPlaybackController.ts';
 import {
   createDefaultAccessibilityPreferences,
   setTextScale,
@@ -31,8 +34,10 @@ import {
   type AudioTrackDescriptor,
   type CoordinatedAudioState,
 } from './shared/domain/audioManager.ts';
+import type { SpeechSegment } from './shared/domain/speechPreparation.ts';
 import type {
   AccessibilityPreferences,
+  AudioSourceType,
   StudentSectionId,
   TextScaleOption,
   ThemeMode,
@@ -45,6 +50,7 @@ const BUILT_IN_ORIENTATION_TRACKS: AudioTrackDescriptor[] = [
   {
     id: 'reading-guide-page-1',
     title: 'Accessibility Reading Guide — Page 1',
+    sourceType: 'audio_lesson',
     subjectLabel: 'Platform Orientation',
     chapterLabel: 'Chapter 1: Reading & Formulas',
     topicLabel: 'Structured Headings & Linear Math',
@@ -55,6 +61,7 @@ const BUILT_IN_ORIENTATION_TRACKS: AudioTrackDescriptor[] = [
   {
     id: 'reading-guide-page-2',
     title: 'Accessibility Reading Guide — Page 2',
+    sourceType: 'audio_lesson',
     subjectLabel: 'Platform Orientation',
     chapterLabel: 'Chapter 1: Reading & Formulas',
     topicLabel: 'Pagination, Bookmarks & Distraction-Free Audio',
@@ -101,6 +108,19 @@ function loadStoredUiPrefs(): AccessibilityPreferences {
           ? parsed.preferredVoiceLabel
           : defaults.preferredVoiceLabel,
       autoNextLesson: Boolean(parsed.autoNextLesson),
+      quietLearningMode:
+        typeof parsed.quietLearningMode === 'boolean'
+          ? parsed.quietLearningMode
+          : defaults.quietLearningMode,
+      audioFeedbackEnabled:
+        typeof parsed.audioFeedbackEnabled === 'boolean'
+          ? parsed.audioFeedbackEnabled
+          : defaults.audioFeedbackEnabled,
+      readingPreference:
+        parsed.readingPreference === 'continuous_document' ||
+        parsed.readingPreference === 'structured_sections'
+          ? parsed.readingPreference
+          : defaults.readingPreference,
       audioInterruptionPolicy:
         parsed.audioInterruptionPolicy === 'pause_for_voice_command'
           ? 'pause_for_voice_command'
@@ -136,16 +156,17 @@ export default function App() {
     }
   }, [studentProfile]);
 
-  const [audioState, setAudioState] = useState<CoordinatedAudioState>(() =>
-    createInitialAudioState({
+  const [audioState, setAudioState] = useState<CoordinatedAudioState>(() => {
+    const initialPrefs = loadStoredUiPrefs();
+    return createInitialAudioState({
       queue: BUILT_IN_ORIENTATION_TRACKS,
-      playbackRate: loadStoredUiPrefs().readingSpeed,
-      autoNextLesson: loadStoredUiPrefs().autoNextLesson,
-      interruptionPolicy: loadStoredUiPrefs().audioInterruptionPolicy,
+      playbackRate: initialPrefs.readingSpeed,
+      autoNextLesson: initialPrefs.autoNextLesson,
+      interruptionPolicy: initialPrefs.audioInterruptionPolicy,
       suppressNonCriticalAnnouncements:
-        loadStoredUiPrefs().suppressNonCriticalAnnouncementsDuringAudio,
-    })
-  );
+        initialPrefs.quietLearningMode || initialPrefs.suppressNonCriticalAnnouncementsDuringAudio,
+    });
+  });
 
   useEffect(() => {
     setAudioState((prev) => ({
@@ -153,7 +174,8 @@ export default function App() {
       playbackRate: prefs.readingSpeed,
       autoNextLesson: prefs.autoNextLesson,
       interruptionPolicy: prefs.audioInterruptionPolicy,
-      suppressNonCriticalAnnouncements: prefs.suppressNonCriticalAnnouncementsDuringAudio,
+      suppressNonCriticalAnnouncements:
+        prefs.quietLearningMode || prefs.suppressNonCriticalAnnouncementsDuringAudio,
       voiceListeningState: prefs.voiceNavigationEnabled
         ? prev.voiceListeningState === 'off'
           ? 'standby'
@@ -164,6 +186,7 @@ export default function App() {
     prefs.readingSpeed,
     prefs.autoNextLesson,
     prefs.audioInterruptionPolicy,
+    prefs.quietLearningMode,
     prefs.suppressNonCriticalAnnouncementsDuringAudio,
     prefs.voiceNavigationEnabled,
   ]);
@@ -207,18 +230,102 @@ export default function App() {
     const timer = window.setInterval(() => {
       setAudioState((prev) => {
         if (prev.status !== 'playing') return prev;
-        const active = prev.queue[prev.activeIndex];
-        if (!active) return prev;
-        const nextPos = prev.positionSeconds + 1;
-        if (nextPos >= active.estimatedDurationSeconds) {
-          coordinatedSpeechBridge.stopAll();
-          return handleTrackEnded(prev);
-        }
-        return { ...prev, positionSeconds: nextPos };
+        return { ...prev, positionSeconds: prev.positionSeconds + 1 };
       });
     }, 1000);
     return () => window.clearInterval(timer);
   }, [audioState.status]);
+
+  const speakTrackContent = useCallback(
+    (
+      spokenText: string,
+      audioUrl?: string,
+      segments?: SpeechSegment[],
+      startSegmentIndex = 0
+    ) => {
+      const voiceName =
+        prefs.preferredVoiceLabel !== 'System Default (Academic)'
+          ? prefs.preferredVoiceLabel
+          : undefined;
+
+      const onSegmentChange = (segment: SpeechSegment, index: number, total: number) => {
+        setAudioState((curr) => ({
+          ...curr,
+          currentSegmentIndex: index,
+          totalSegments: total,
+          currentSegmentLabel: segment.label || `Segment ${index + 1}`,
+        }));
+      };
+
+      const onVoiceResolved = (resolution: { fallbackUsed: boolean; notice: string }) => {
+        setAudioState((curr) => ({
+          ...curr,
+          activeVoiceNotice: resolution.notice,
+        }));
+      };
+
+      const onError = (err: string) => {
+        setAudioState((curr) => ({
+          ...curr,
+          status: 'stopped',
+          lastError: err,
+        }));
+      };
+
+      const onEnd = () => {
+        setAudioState((curr) => {
+          const next = handleTrackEnded(curr);
+          if (next.status === 'playing' && next.activeTrackId !== curr.activeTrackId) {
+            const nextTrack = next.queue[next.activeIndex];
+            if (nextTrack && (prefs.ttsEnabled || nextTrack.audioUrl)) {
+              queueMicrotask(() => {
+                speakTrackContent(nextTrack.textContent, nextTrack.audioUrl);
+              });
+            }
+          }
+          return next;
+        });
+      };
+
+      if (segments && segments.length > 0 && !audioUrl) {
+        coordinatedSpeechBridge.speakSegments({
+          segments,
+          startIndex: startSegmentIndex,
+          requestedLang: prefs.speechLanguage,
+          rate: prefs.readingSpeed,
+          voiceName,
+          readingPreference: prefs.readingPreference,
+          onSegmentChange,
+          onVoiceResolved,
+          onEnd,
+          onError,
+        });
+        return;
+      }
+
+      if (spokenText || audioUrl) {
+        coordinatedSpeechBridge.speak({
+          text: spokenText,
+          lang: prefs.speechLanguage,
+          rate: prefs.readingSpeed,
+          audioUrl,
+          voiceName,
+          readingPreference: prefs.readingPreference,
+          onSegmentChange,
+          onVoiceResolved,
+          onEnd,
+          onError,
+        });
+      }
+    },
+    [
+      prefs.preferredVoiceLabel,
+      prefs.speechLanguage,
+      prefs.readingSpeed,
+      prefs.readingPreference,
+      prefs.ttsEnabled,
+    ]
+  );
 
   const handleReplaceQueue = useCallback((tracks: AudioTrackDescriptor[]) => {
     if (tracks.length === 0) return;
@@ -229,93 +336,133 @@ export default function App() {
         queue: tracks,
         activeIndex: 0,
         activeTrackId: tracks[0].id,
+        activeSourceType: tracks[0].sourceType ?? prev.activeSourceType,
         positionSeconds: 0,
       };
     });
   }, []);
 
   const handleStartTrack = useCallback(
-    (trackId: string, title?: string, customText?: string, customAudioUrl?: string) => {
+    (
+      trackId: string,
+      title?: string,
+      customText?: string,
+      customAudioUrl?: string,
+      sourceType?: AudioSourceType,
+      segments?: SpeechSegment[],
+      startSegmentIndex = 0
+    ) => {
       if (!prefs.ttsEnabled && !customAudioUrl) {
         announce('Text-to-Speech is turned off in Settings.', 'playback');
         return;
       }
+
+      if (customText && customText.trim()) {
+        cacheOfflineStudyText({
+          id: trackId,
+          title: title ?? 'Study Audio Item',
+          textContent: customText,
+          languageHint: prefs.speechLanguage,
+        });
+      }
+
       setAudioState((prev) => {
         let targetQueue = prev.queue;
         if (!targetQueue.some((t) => t.id === trackId)) {
           const fallbackTrack: AudioTrackDescriptor = {
             id: trackId,
             title: title ?? 'Study Audio Item',
+            sourceType: sourceType ?? 'audio_lesson',
             subjectLabel: 'Curriculum',
             chapterLabel: 'Active Section',
             topicLabel: 'Audio Playback',
             textContent: customText ?? title ?? '',
             audioUrl: customAudioUrl,
-            estimatedDurationSeconds: 60,
+            estimatedDurationSeconds: Math.max(
+              30,
+              Math.ceil(((customText ?? title ?? '').split(/\s+/).length || 30) / 2.2)
+            ),
           };
           targetQueue = [fallbackTrack, ...targetQueue];
+        } else if (customText || sourceType) {
+          targetQueue = targetQueue.map((item) =>
+            item.id === trackId
+              ? {
+                  ...item,
+                  title: title ?? item.title,
+                  textContent: customText ?? item.textContent,
+                  audioUrl: customAudioUrl ?? item.audioUrl,
+                  sourceType: sourceType ?? item.sourceType,
+                }
+              : item
+          );
         }
+
         const next = startAudioTrack({ ...prev, queue: targetQueue }, trackId);
         const track = next.queue[next.activeIndex];
         const spokenText = customText ?? track?.textContent ?? '';
         const audioUrl = customAudioUrl ?? track?.audioUrl;
-        if (spokenText || audioUrl) {
-          coordinatedSpeechBridge.speak({
-            text: spokenText,
-            lang: prefs.speechLanguage,
-            rate: prefs.readingSpeed,
-            audioUrl,
-            voiceName:
-              prefs.preferredVoiceLabel !== 'System Default (Academic)'
-                ? prefs.preferredVoiceLabel
-                : undefined,
-            onEnd: () => {
-              setAudioState((curr) => handleTrackEnded(curr));
-            },
-          });
-        }
-        return next;
+
+        speakTrackContent(spokenText, audioUrl, segments, startSegmentIndex);
+
+        return {
+          ...next,
+          activeSourceType: sourceType ?? track?.sourceType ?? next.activeSourceType,
+          totalSegments: segments?.length ?? next.totalSegments,
+          currentSegmentIndex: startSegmentIndex,
+        };
       });
-      announce('Started audio playback.', 'playback');
+
+      if (prefs.audioFeedbackEnabled) {
+        announce(`Started ${title ?? 'audio playback'}.`, 'playback');
+      }
     },
-    [prefs.ttsEnabled, prefs.speechLanguage, prefs.readingSpeed, prefs.preferredVoiceLabel, announce]
+    [
+      prefs.ttsEnabled,
+      prefs.speechLanguage,
+      prefs.audioFeedbackEnabled,
+      speakTrackContent,
+      announce,
+    ]
   );
 
   const handlePauseAudio = useCallback(() => {
     coordinatedSpeechBridge.pause();
     setAudioState((prev) => pauseAudio(prev));
-    announce('Audio playback paused.', 'playback');
-  }, [announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Audio playback paused.', 'playback');
+    }
+  }, [announce, prefs.audioFeedbackEnabled]);
 
   const handleResumeAudio = useCallback(() => {
     coordinatedSpeechBridge.resume();
     setAudioState((prev) => resumeAudio(prev));
-    announce('Resumed audio playback.', 'playback');
-  }, [announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Resumed audio playback.', 'playback');
+    }
+  }, [announce, prefs.audioFeedbackEnabled]);
 
   const handleStopAudio = useCallback(() => {
     coordinatedSpeechBridge.stopAll();
     setAudioState((prev) => stopAudio(prev));
-    announce('Audio playback stopped.', 'playback');
-  }, [announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Audio playback stopped.', 'playback');
+    }
+  }, [announce, prefs.audioFeedbackEnabled]);
 
   const handleRepeatAudio = useCallback(() => {
     setAudioState((prev) => {
       const next = repeatCurrentAudio(prev);
       const track = next.queue[next.activeIndex];
       if (track && (prefs.ttsEnabled || track.audioUrl)) {
-        coordinatedSpeechBridge.speak({
-          text: track.textContent,
-          lang: prefs.speechLanguage,
-          rate: prefs.readingSpeed,
-          audioUrl: track.audioUrl,
-          onEnd: () => setAudioState((curr) => handleTrackEnded(curr)),
-        });
+        speakTrackContent(track.textContent, track.audioUrl);
       }
       return next;
     });
-    announce('Repeating current lesson item.', 'playback');
-  }, [prefs.ttsEnabled, prefs.speechLanguage, prefs.readingSpeed, announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Repeating current lesson item.', 'playback');
+    }
+  }, [prefs.ttsEnabled, prefs.audioFeedbackEnabled, speakTrackContent, announce]);
 
   const handleNextAudio = useCallback(() => {
     coordinatedSpeechBridge.stopAll();
@@ -323,18 +470,14 @@ export default function App() {
       const next = stepNextAudio(prev);
       const track = next.queue[next.activeIndex];
       if (next.status === 'playing' && track && (prefs.ttsEnabled || track.audioUrl)) {
-        coordinatedSpeechBridge.speak({
-          text: track.textContent,
-          lang: prefs.speechLanguage,
-          rate: prefs.readingSpeed,
-          audioUrl: track.audioUrl,
-          onEnd: () => setAudioState((curr) => handleTrackEnded(curr)),
-        });
+        speakTrackContent(track.textContent, track.audioUrl);
       }
       return next;
     });
-    announce('Moved to next audio item.', 'playback');
-  }, [prefs.ttsEnabled, prefs.speechLanguage, prefs.readingSpeed, announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Moved to next audio item.', 'playback');
+    }
+  }, [prefs.ttsEnabled, prefs.audioFeedbackEnabled, speakTrackContent, announce]);
 
   const handlePreviousAudio = useCallback(() => {
     coordinatedSpeechBridge.stopAll();
@@ -342,18 +485,41 @@ export default function App() {
       const next = stepPreviousAudio(prev);
       const track = next.queue[next.activeIndex];
       if (next.status === 'playing' && track && (prefs.ttsEnabled || track.audioUrl)) {
-        coordinatedSpeechBridge.speak({
-          text: track.textContent,
-          lang: prefs.speechLanguage,
-          rate: prefs.readingSpeed,
-          audioUrl: track.audioUrl,
-          onEnd: () => setAudioState((curr) => handleTrackEnded(curr)),
-        });
+        speakTrackContent(track.textContent, track.audioUrl);
       }
       return next;
     });
-    announce('Moved to previous audio item.', 'playback');
-  }, [prefs.ttsEnabled, prefs.speechLanguage, prefs.readingSpeed, announce]);
+    if (prefs.audioFeedbackEnabled) {
+      announce('Moved to previous audio item.', 'playback');
+    }
+  }, [prefs.ttsEnabled, prefs.audioFeedbackEnabled, speakTrackContent, announce]);
+
+  const handlePreviousParagraph = useCallback(() => {
+    const moved = coordinatedSpeechBridge.previousParagraph();
+    if (!moved) {
+      announce('At the beginning of the current reading.', 'playback');
+    } else {
+      setAudioState((prev) => ({ ...prev, status: 'playing' }));
+    }
+  }, [announce]);
+
+  const handleNextParagraph = useCallback(() => {
+    const moved = coordinatedSpeechBridge.nextParagraph();
+    if (!moved) {
+      announce('Reached the final paragraph of the current reading.', 'playback');
+    } else {
+      setAudioState((prev) => ({ ...prev, status: 'playing' }));
+    }
+  }, [announce]);
+
+  const handleRepeatParagraph = useCallback(() => {
+    const repeated = coordinatedSpeechBridge.repeatParagraph();
+    if (!repeated) {
+      handleRepeatAudio();
+    } else {
+      setAudioState((prev) => ({ ...prev, status: 'playing' }));
+    }
+  }, [handleRepeatAudio]);
 
   const handleStartVoiceCommandListening = useCallback(() => {
     coordinatedSpeechBridge.pause();
@@ -438,6 +604,9 @@ export default function App() {
             onStartAudio={handleStartTrack}
             onPauseAudio={handlePauseAudio}
             onStopAudio={handleStopAudio}
+            onRepeatParagraph={handleRepeatParagraph}
+            onPreviousParagraph={handlePreviousParagraph}
+            onNextParagraph={handleNextParagraph}
             onAnnounce={announce}
             onNavigate={handleNavigate}
           />
@@ -464,6 +633,9 @@ export default function App() {
             onRepeatAudio={handleRepeatAudio}
             onNextAudio={handleNextAudio}
             onPreviousAudio={handlePreviousAudio}
+            onPreviousParagraph={handlePreviousParagraph}
+            onNextParagraph={handleNextParagraph}
+            onRepeatParagraph={handleRepeatParagraph}
             onStartVoiceListening={handleStartVoiceCommandListening}
             onStopVoiceListening={handleStopVoiceCommandListening}
             onAnnounce={announce}

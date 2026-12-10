@@ -6,6 +6,7 @@
 import express from 'express';
 import { createRateLimiter } from './middleware/rateLimit.ts';
 import { adminRouter } from './routes/admin.ts';
+import { aiRouter } from './routes/ai.ts';
 import { curriculumRouter } from './routes/curriculum.ts';
 import { filesRouter } from './routes/files.ts';
 import { healthRouter } from './routes/health.ts';
@@ -31,6 +32,7 @@ export function createApiApp() {
   app.use('/api/pyq', pyqRouter);
   app.use('/api/files', filesRouter);
   app.use('/api/student', studentRouter);
+  app.use('/api/ai', aiRouter);
   app.use('/api/admin', adminRouter);
 
   app.use('/api', (_req, res) => {

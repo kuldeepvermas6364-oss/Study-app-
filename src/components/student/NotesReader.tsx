@@ -6,10 +6,16 @@ import {
   FileText,
   Pause,
   Play,
+  RotateCcw,
+  Sparkles,
   Square,
   Volume2,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useMemo, useState } from 'react';
+import {
+  prepareSpeechSegments,
+  type SpeechSegment,
+} from '../../shared/domain/speechPreparation.ts';
 import type { Chapter, StudyNote, Subject } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
@@ -20,15 +26,27 @@ interface NotesReaderProps {
   ttsEnabled: boolean;
   audioStatus: 'idle' | 'playing' | 'paused' | 'stopped';
   activeAudioId: string | null;
+  currentSegmentIndex?: number;
+  totalSegments?: number;
   publishedNotes?: StudyNote[];
   chapters?: Chapter[];
   subjects?: Subject[];
   bookmarkedNoteIds?: string[];
   onToggleNoteBookmark?: (note: StudyNote) => void;
   onPreviewPdf?: (note: StudyNote) => void;
-  onStartAudio: (id: string, title: string, text: string) => void;
+  onAskAi?: (note: StudyNote) => void;
+  onStartAudio: (
+    id: string,
+    title: string,
+    text: string,
+    segments?: SpeechSegment[],
+    startSegmentIndex?: number
+  ) => void;
   onPauseAudio: () => void;
   onStopAudio: () => void;
+  onRepeatParagraph?: () => void;
+  onPreviousParagraph?: () => void;
+  onNextParagraph?: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
 }
 
@@ -81,15 +99,21 @@ export function NotesReader({
   ttsEnabled,
   audioStatus,
   activeAudioId,
+  currentSegmentIndex = 0,
+  totalSegments = 0,
   publishedNotes = [],
   chapters = [],
   subjects = [],
   bookmarkedNoteIds = [],
   onToggleNoteBookmark,
   onPreviewPdf,
+  onAskAi,
   onStartAudio,
   onPauseAudio,
   onStopAudio,
+  onRepeatParagraph,
+  onPreviousParagraph,
+  onNextParagraph,
   onAnnounce,
 }: NotesReaderProps) {
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
@@ -100,6 +124,16 @@ export function NotesReader({
 
   const activePublishedNote =
     publishedNotes.find((n) => n.id === selectedNoteId) ?? publishedNotes[0] ?? null;
+
+  const activeNoteSegments = useMemo(() => {
+    if (!activePublishedNote?.contentMarkdown?.trim()) return [];
+    return prepareSpeechSegments(activePublishedNote.contentMarkdown, {
+      title: activePublishedNote.title,
+      preferredLang: activePublishedNote.language?.toLowerCase().includes('hindi')
+        ? 'hi-IN'
+        : undefined,
+    });
+  }, [activePublishedNote]);
 
   const currentPage = ACCESSIBILITY_READING_FORMAT_PAGES[pageIndex];
   const trackId = activePublishedNote
@@ -192,7 +226,11 @@ export function NotesReader({
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
               <div className="space-y-1">
                 <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                  {activePublishedNote.contentType ?? 'text_lesson'} · {activePublishedNote.language ?? 'English'}
+                  {activePublishedNote.contentType ?? 'text_lesson'} ·{' '}
+                  {activePublishedNote.language ?? 'English'}
+                  {activeNoteSegments.length > 0
+                    ? ` · ${activeNoteSegments.length} readable sections`
+                    : ''}
                 </p>
                 <h2
                   id="published-note-heading"
@@ -203,20 +241,64 @@ export function NotesReader({
               </div>
 
               {activePublishedNote.documentAssetId && onPreviewPdf && (
-                <Button
-                  variant="secondary"
-                  onClick={() => onPreviewPdf(activePublishedNote)}
-                >
+                <Button variant="secondary" onClick={() => onPreviewPdf(activePublishedNote)}>
                   <Eye className="w-4 h-4" aria-hidden="true" />
                   <span>Open Attached File</span>
                 </Button>
               )}
             </div>
 
-            <div className="max-w-3xl whitespace-pre-wrap text-base leading-[1.75] text-slate-800 dark:text-slate-200">
-              {activePublishedNote.contentMarkdown ||
-                'This note is an attached PDF document. Use Open Attached File above to read or download.'}
-            </div>
+            {activeNoteSegments.length > 0 ? (
+              <div className="max-w-3xl space-y-3">
+                {activeNoteSegments.map((seg, idx) => {
+                  const isActiveSeg =
+                    activeAudioId === trackId &&
+                    audioStatus === 'playing' &&
+                    currentSegmentIndex === idx;
+                  return (
+                    <div
+                      key={seg.id}
+                      className={`rounded-lg p-3 border transition-colors ${
+                        isActiveSeg
+                          ? 'border-teal-600 bg-teal-50/70 dark:bg-teal-950/40 dark:border-teal-400'
+                          : 'border-transparent'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          {seg.label} ({idx + 1}/{activeNoteSegments.length})
+                        </span>
+                        {ttsEnabled && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              onStartAudio(
+                                trackId,
+                                activePublishedNote.title,
+                                activePublishedNote.contentMarkdown,
+                                activeNoteSegments,
+                                idx
+                              )
+                            }
+                            className="text-xs font-medium text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
+                          >
+                            Listen From Here
+                          </button>
+                        )}
+                      </div>
+                      <p className="whitespace-pre-wrap text-base leading-[1.75] text-slate-800 dark:text-slate-200">
+                        {seg.displayText}
+                      </p>
+                    </div>
+                  );
+                })}
+              </div>
+            ) : (
+              <div className="max-w-3xl whitespace-pre-wrap text-base leading-[1.75] text-slate-800 dark:text-slate-200">
+                {activePublishedNote.contentMarkdown ||
+                  'This note is an attached PDF document. Use Open Attached File above to read or download.'}
+              </div>
+            )}
 
             <div className="flex flex-wrap items-center gap-2 border-t border-slate-200 dark:border-slate-800 pt-4">
               {onToggleNoteBookmark && (
@@ -227,8 +309,17 @@ export function NotesReader({
                 >
                   <Bookmark className="w-4 h-4" aria-hidden="true" />
                   <span>
-                    {bookmarkedNoteIds.includes(activePublishedNote.id) ? 'Bookmarked' : 'Bookmark Note'}
+                    {bookmarkedNoteIds.includes(activePublishedNote.id)
+                      ? 'Bookmarked'
+                      : 'Bookmark Note'}
                   </span>
+                </Button>
+              )}
+
+              {onAskAi && (
+                <Button variant="secondary" onClick={() => onAskAi(activePublishedNote)}>
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>Ask AI Teacher</span>
                 </Button>
               )}
 
@@ -246,7 +337,9 @@ export function NotesReader({
                         onStartAudio(
                           trackId,
                           activePublishedNote.title,
-                          `${activePublishedNote.title}. ${activePublishedNote.contentMarkdown}`
+                          `${activePublishedNote.title}. ${activePublishedNote.contentMarkdown}`,
+                          activeNoteSegments,
+                          0
                         )
                       }
                     >
@@ -254,6 +347,28 @@ export function NotesReader({
                       <span>Listen to This Note</span>
                     </Button>
                   )}
+
+                  {activeAudioId === trackId && totalSegments > 1 && (
+                    <>
+                      {onPreviousParagraph && (
+                        <Button variant="secondary" onClick={onPreviousParagraph}>
+                          <span>Prev Para</span>
+                        </Button>
+                      )}
+                      {onRepeatParagraph && (
+                        <Button variant="secondary" onClick={onRepeatParagraph}>
+                          <RotateCcw className="w-4 h-4" aria-hidden="true" />
+                          <span>Repeat Para</span>
+                        </Button>
+                      )}
+                      {onNextParagraph && (
+                        <Button variant="secondary" onClick={onNextParagraph}>
+                          <span>Next Para</span>
+                        </Button>
+                      )}
+                    </>
+                  )}
+
                   {(audioStatus === 'playing' || audioStatus === 'paused') && (
                     <Button variant="secondary" onClick={onStopAudio}>
                       <Square className="w-4 h-4" aria-hidden="true" />
@@ -378,7 +493,9 @@ export function NotesReader({
                         onStartAudio(
                           `reading-guide-page-${currentPage.pageNumber}`,
                           currentPage.heading,
-                          pageAudioScript
+                          pageAudioScript,
+                          prepareSpeechSegments(pageAudioScript, { title: currentPage.heading }),
+                          0
                         )
                       }
                     >

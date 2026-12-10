@@ -1,0 +1,134 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import {
+  clearStudentConversations,
+  countStudentRequestsToday,
+  createOrAppendConversation,
+  deleteStudentConversation,
+  getAggregatedAiUsageStats,
+  getAiFeatureConfig,
+  getStudentConversation,
+  listAiReportsForAdmin,
+  listGeneratedAiContentForAdmin,
+  listStudentConversations,
+  recordAiUsageEvent,
+  saveGeneratedAiContentForReview,
+  submitAiResponseReport,
+  updateAiFeatureConfig,
+  updateAiReportReview,
+  updateGeneratedAiContentReview,
+} from './aiStore.ts';
+import type { AiAcademicContext } from '../../shared/types/ai.ts';
+
+const CONTEXT_12: AiAcademicContext = {
+  boardId: 'board-cbse',
+  boardName: 'CBSE',
+  classLevel: 12,
+  subjectId: 'sub-phy-12',
+  subjectName: 'Physics',
+  chapterId: 'ch-1',
+  chapterTitle: 'Electric Charges',
+  language: 'en',
+  explanationLevel: 'standard',
+};
+
+test('AI conversation store strictly isolates chats by verified student UID', () => {
+  const uidA = `test-stu-a-${Date.now()}`;
+  const uidB = `test-stu-b-${Date.now()}`;
+
+  const convA = createOrAppendConversation({
+    studentId: uidA,
+    title: 'Gauss Law Question',
+    context: CONTEXT_12,
+    messagesToAdd: [
+      {
+        id: 'm1',
+        role: 'student',
+        toolMode: 'chat',
+        text: 'What is Gauss law?',
+        createdAt: new Date().toISOString(),
+      },
+    ],
+  });
+
+  // Student B cannot read or delete Student A's conversation
+  assert.equal(getStudentConversation(uidB, convA.id), null);
+  assert.equal(deleteStudentConversation(uidB, convA.id), false);
+  assert.equal(listStudentConversations(uidB).length, 0);
+
+  // Student A can read & delete
+  const fetched = getStudentConversation(uidA, convA.id);
+  assert.ok(fetched);
+  assert.equal(fetched.messages.length, 1);
+
+  assert.equal(deleteStudentConversation(uidA, convA.id), true);
+  assert.equal(listStudentConversations(uidA).length, 0);
+
+  clearStudentConversations(uidA);
+  clearStudentConversations(uidB);
+});
+
+test('AI governance workflow tracks config, daily quotas, generated content review, and reports', () => {
+  const prevConfig = getAiFeatureConfig();
+  const updated = updateAiFeatureConfig({ dailyStudentLimit: 42, allowImageDoubts: false }, 'admin-test');
+  assert.equal(updated.dailyStudentLimit, 42);
+  assert.equal(updated.allowImageDoubts, false);
+
+  const testStudent = `test-quota-${Date.now()}`;
+  const before = countStudentRequestsToday(testStudent);
+  recordAiUsageEvent({
+    studentId: testStudent,
+    toolMode: 'concept_explainer',
+    language: 'hi',
+    isOutOfSyllabus: false,
+  });
+  assert.equal(countStudentRequestsToday(testStudent), before + 1);
+
+  const gen = saveGeneratedAiContentForReview({
+    studentId: testStudent,
+    toolMode: 'notes_generator',
+    boardId: 'board-cbse',
+    classLevel: 12,
+    subjectName: 'Physics',
+    chapterTitle: 'Ch 1',
+    language: 'en',
+    title: 'AI Revision Notes',
+    contentMarkdown: 'Sample AI notes content',
+  });
+  assert.equal(gen.reviewStatus, 'ai_generated');
+
+  const verified = updateGeneratedAiContentReview({
+    id: gen.id,
+    reviewStatus: 'published',
+    reviewerNotes: 'Verified against NCERT.',
+    reviewedByUid: 'admin-test',
+  });
+  assert.equal(verified?.reviewStatus, 'published');
+  assert.ok(listGeneratedAiContentForAdmin().some((g) => g.id === gen.id));
+
+  const report = submitAiResponseReport({
+    studentId: testStudent,
+    conversationId: 'aiconv-test-1',
+    messageId: 'msg-test-1',
+    reason: 'Unit typo in formula',
+    questionExcerpt: 'Explain Gauss law',
+    responseExcerpt: 'Flux = q/e0',
+  });
+  assert.equal(report.status, 'open');
+
+  const resolved = updateAiReportReview({
+    id: report.id,
+    status: 'resolved',
+    adminNote: 'Confirmed wording.',
+    reviewedByUid: 'admin-test',
+  });
+  assert.equal(resolved?.status, 'resolved');
+  assert.ok(listAiReportsForAdmin().some((r) => r.id === report.id));
+
+  const stats = getAggregatedAiUsageStats();
+  assert.ok(stats.totalRequests >= 1);
+  assert.ok(stats.byLanguage.hi >= 1);
+
+  // Restore previous config
+  updateAiFeatureConfig(prevConfig, 'test-restore');
+});

@@ -19,6 +19,7 @@ import {
   ScrollText,
   ShieldCheck,
   Sliders,
+  Sparkles,
   Users,
   X,
 } from 'lucide-react';
@@ -88,6 +89,7 @@ import {
   AssetsManager,
   TestsManager,
 } from '../admin/AdminTestsAndAssetsManagers.tsx';
+import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
 
 type AdminModuleId =
@@ -109,6 +111,7 @@ type AdminModuleId =
   | 'publishing'
   | 'students'
   | 'team'
+  | 'ai_management'
   | 'settings'
   | 'logs';
 
@@ -150,6 +153,12 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     group: 'operations',
     icon: ShieldCheck,
     isAllowed: canManageAdmins,
+  },
+  {
+    id: 'ai_management',
+    label: 'AI Management',
+    group: 'operations',
+    icon: Sparkles,
   },
   {
     id: 'settings',
@@ -583,6 +592,14 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               currentAdminRole={adminProfile.role}
               admins={team}
               onRefresh={refreshAllData}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'ai_management' && (
+            <AdminAiManager
+              highContrast={highContrast}
+              token={activeToken}
+              adminRole={adminProfile.role}
               onFeedback={handleFeedback}
             />
           )}

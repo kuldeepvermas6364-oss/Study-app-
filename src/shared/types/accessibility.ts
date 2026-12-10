@@ -14,6 +14,37 @@ export type AudioInterruptionPolicy =
   | 'never_interrupt_lesson'
   | 'pause_for_voice_command';
 
+export type ReadingPreference = 'structured_sections' | 'continuous_document';
+
+export type AudioSourceType =
+  | 'audio_lesson'
+  | 'note'
+  | 'pdf'
+  | 'ocr'
+  | 'pyq'
+  | 'question'
+  | 'explanation'
+  | 'test_instruction'
+  | 'study_planner'
+  | 'progress_summary'
+  | 'voice_feedback';
+
+export type AudioDashboardTab =
+  | 'continue'
+  | 'subjects'
+  | 'chapters'
+  | 'notes'
+  | 'pdfs'
+  | 'audio_lessons'
+  | 'pyq'
+  | 'practice'
+  | 'tests'
+  | 'planner'
+  | 'bookmarks'
+  | 'history'
+  | 'ai_teacher'
+  | 'settings';
+
 export type StudentSectionId =
   | 'home'
   | 'classes'
@@ -21,6 +52,7 @@ export type StudentSectionId =
   | 'notes'
   | 'pyq'
   | 'practice'
+  | 'ai_teacher'
   | 'profile'
   | 'settings';
 
@@ -51,16 +83,41 @@ export interface AccessibilityPreferences {
   autoNextLesson: boolean;
   audioInterruptionPolicy: AudioInterruptionPolicy;
   suppressNonCriticalAnnouncementsDuringAudio: boolean;
+  /**
+   * Distraction-free Quiet Learning Mode (no background music, no chatter, respects TalkBack).
+   */
+  quietLearningMode: boolean;
+  /**
+   * Controls brief spoken feedback confirmations for voice commands when idle.
+   */
+  audioFeedbackEnabled: boolean;
+  /**
+   * Controls structured heading/section pausing vs continuous paragraph flow.
+   */
+  readingPreference: ReadingPreference;
 }
 
 export type VoiceIntentType =
   | 'OPEN_CLASS'
   | 'OPEN_SUBJECT'
   | 'OPEN_SECTION'
+  | 'OPEN_AUDIO_TAB'
   | 'READ_CHAPTER'
+  | 'NEXT_CHAPTER'
+  | 'PREVIOUS_CHAPTER'
+  | 'START_READING'
+  | 'PAUSE_READING'
+  | 'RESUME_READING'
   | 'NEXT_QUESTION'
+  | 'PREVIOUS_ITEM'
+  | 'NEXT_PAGE'
+  | 'PREVIOUS_PAGE'
   | 'REPEAT_QUESTION'
   | 'READ_ANSWER'
+  | 'CHANGE_SPEED'
+  | 'SELECT_ANSWER'
+  | 'CONFIRM_ACTION'
+  | 'CANCEL_ACTION'
   | 'GO_BACK'
   | 'STOP_READING'
   | 'TOGGLE_VOICE_NAV'
@@ -73,6 +130,13 @@ export interface ParsedVoiceCommand {
   targetClassLevel?: 10 | 12;
   targetSubjectName?: string;
   targetSection?: StudentSectionId;
+  targetAudioTab?: AudioDashboardTab;
   targetChapterNumber?: number;
+  targetSpeed?: PlaybackSpeed;
+  speedDelta?: 'faster' | 'slower';
+  targetOptionIndex?: number;
+  requiresConfirmation?: boolean;
+  confirmationPrompt?: string;
+  pendingActionKey?: 'submit_test' | 'delete_saved_item';
   spokenFeedback: string;
 }

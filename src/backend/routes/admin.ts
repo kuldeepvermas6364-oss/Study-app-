@@ -102,6 +102,17 @@ import {
   listRichAttemptsForTest,
   saveRichAttemptEvaluation,
 } from '../services/testSessionStore.ts';
+import {
+  getAggregatedAiUsageStats,
+  getAiFeatureConfig,
+  listAiReportsForAdmin,
+  listGeneratedAiContentForAdmin,
+  updateAiFeatureConfig,
+  updateAiReportReview,
+  updateGeneratedAiContentReview,
+} from '../services/aiStore.ts';
+import { isGeminiConfigured } from '../services/aiTeacherService.ts';
+import type { AiContentReviewStatus } from '../../shared/types/ai.ts';
 
 const requireContentWrite = requireAdminPermission(
   canWriteCurriculumAndContent,
@@ -122,6 +133,10 @@ const requireSuperAdminOnly = requireAdminPermission(
 const requireSettingsManage = requireAdminPermission(
   canManageAppSettings,
   'Only Admin or Super Admin can update platform settings.'
+);
+const requireVerify = requireAdminPermission(
+  canVerifyContent,
+  'Only Reviewer, Content Manager, Admin, or Super Admin can verify AI content or reports.'
 );
 
 const DEFAULT_APP_SETTINGS: Omit<AppSettingsRecord, 'updatedByUid' | 'updatedAt'> = {
@@ -3714,5 +3729,136 @@ adminRouter.put(
     });
 
     res.json({ settings: await firestoreGetDocument('app_settings', 'global', ctx.bearerToken) });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 20. Admin AI Governance, Content Review, Reports & Aggregated Usage
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/ai/overview',
+  asyncHandler(async (_req, res) => {
+    res.json({
+      configured: isGeminiConfigured(),
+      config: getAiFeatureConfig(),
+      stats: getAggregatedAiUsageStats(),
+      generatedContent: listGeneratedAiContentForAdmin(),
+      reports: listAiReportsForAdmin(),
+    });
+  })
+);
+
+adminRouter.put(
+  '/ai/config',
+  requireSettingsManage,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const updated = updateAiFeatureConfig(
+      {
+        aiEnabled: typeof req.body?.aiEnabled === 'boolean' ? req.body.aiEnabled : undefined,
+        allowImageDoubts:
+          typeof req.body?.allowImageDoubts === 'boolean' ? req.body.allowImageDoubts : undefined,
+        dailyStudentLimit:
+          typeof req.body?.dailyStudentLimit === 'number'
+            ? req.body.dailyStudentLimit
+            : undefined,
+        maxPromptChars:
+          typeof req.body?.maxPromptChars === 'number' ? req.body.maxPromptChars : undefined,
+        enabledTools:
+          req.body?.enabledTools && typeof req.body.enabledTools === 'object'
+            ? req.body.enabledTools
+            : undefined,
+      },
+      ctx.uid
+    );
+
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_AI_CONFIG',
+      resourceType: 'ai_config',
+      resourceId: 'global',
+      summary: `Updated AI Study Assistant config (enabled=${updated.aiEnabled}, dailyLimit=${updated.dailyStudentLimit}).`,
+    });
+
+    res.json({ config: updated });
+  })
+);
+
+adminRouter.patch(
+  '/ai/generated/:id/review',
+  requireVerify,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const status = req.body?.reviewStatus as AiContentReviewStatus;
+    const allowed: AiContentReviewStatus[] = [
+      'ai_generated',
+      'pending_review',
+      'verified',
+      'published',
+      'rejected',
+    ];
+    if (!isValidEntityId(id) || !allowed.includes(status)) {
+      res.status(400).json({ error: 'Valid generated item ID and review status are required.' });
+      return;
+    }
+
+    const updated = updateGeneratedAiContentReview({
+      id,
+      reviewStatus: status,
+      reviewerNotes:
+        typeof req.body?.reviewerNotes === 'string' ? req.body.reviewerNotes : undefined,
+      reviewedByUid: req.adminContext!.uid,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'AI-generated review item not found.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'REVIEW_AI_CONTENT',
+      resourceType: 'ai_generated',
+      resourceId: id,
+      summary: `Marked AI-generated item "${updated.title}" as ${status}.`,
+    });
+
+    res.json({ item: updated });
+  })
+);
+
+adminRouter.patch(
+  '/ai/reports/:id',
+  requireVerify,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const status = req.body?.status as 'reviewed' | 'resolved' | 'dismissed';
+    if (!isValidEntityId(id) || !['reviewed', 'resolved', 'dismissed'].includes(status)) {
+      res.status(400).json({ error: 'Valid report ID and status are required.' });
+      return;
+    }
+
+    const updated = updateAiReportReview({
+      id,
+      status,
+      adminNote: typeof req.body?.adminNote === 'string' ? req.body.adminNote : undefined,
+      reviewedByUid: req.adminContext!.uid,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'AI response report not found.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'REVIEW_AI_REPORT',
+      resourceType: 'ai_report',
+      resourceId: id,
+      summary: `Updated AI response report ${id} to ${status}.`,
+    });
+
+    res.json({ report: updated });
   })
 );

@@ -6,15 +6,25 @@ import {
   FileSearch,
   Maximize2,
   Minimize2,
+  Pause,
+  Play,
+  RotateCcw,
   ScanText,
+  Square,
   Volume2,
   X,
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
-import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import {
+  prepareOcrPagesSpeechSegments,
+  prepareSpeechSegments,
+  type SpeechSegment,
+} from '../../shared/domain/speechPreparation.ts';
 import { clampPdfPage, computeReadingProgressPercent } from '../../shared/domain/studyMaterials.ts';
+import type { OcrPageExtraction, OcrProcessingStatus } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -27,13 +37,28 @@ export interface PdfReaderModalProps {
   title: string;
   allowDownload?: boolean;
   extractedOcrText?: string;
+  ocrPages?: OcrPageExtraction[];
+  ocrStatus?: OcrProcessingStatus;
   initialPage?: number;
   token?: string | null;
   bookmarkedPages?: number[];
   ttsEnabled?: boolean;
+  audioStatus?: 'idle' | 'playing' | 'paused' | 'stopped';
+  activeAudioId?: string | null;
   onPageChange?: (pageNumber: number, totalPages: number) => void;
   onBookmarkPage?: (pageNumber: number) => void;
-  onStartAudio?: (id: string, title: string, text: string) => void;
+  onStartAudio?: (
+    id: string,
+    title: string,
+    text: string,
+    audioUrl?: string,
+    segments?: SpeechSegment[]
+  ) => void;
+  onPauseAudio?: () => void;
+  onStopAudio?: () => void;
+  onRepeatParagraph?: () => void;
+  onPreviousParagraph?: () => void;
+  onNextParagraph?: () => void;
   onClose: () => void;
 }
 
@@ -47,13 +72,22 @@ export function PdfReaderModal({
   title,
   allowDownload = true,
   extractedOcrText = '',
+  ocrPages = [],
+  ocrStatus = 'none',
   initialPage = 1,
   token,
   bookmarkedPages = [],
   ttsEnabled = true,
+  audioStatus = 'idle',
+  activeAudioId = null,
   onPageChange,
   onBookmarkPage,
   onStartAudio,
+  onPauseAudio,
+  onStopAudio,
+  onRepeatParagraph,
+  onPreviousParagraph,
+  onNextParagraph,
   onClose,
 }: PdfReaderModalProps) {
   const modalRootRef = useRef<HTMLDivElement | null>(null);
@@ -81,8 +115,8 @@ export function PdfReaderModal({
 
   const [showTextView, setShowTextView] = useState(false);
   const [currentPageText, setCurrentPageText] = useState('');
+  const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
-  // Load PDF document bytes cleanly and clean up PDFDocumentProxy on unmount
   useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
@@ -154,7 +188,6 @@ export function PdfReaderModal({
     };
   }, [assetId, token, allowDownload, initialPage]);
 
-  // Render active page onto canvas
   useEffect(() => {
     const doc = pdfDocRef.current;
     const canvas = canvasRef.current;
@@ -203,7 +236,6 @@ export function PdfReaderModal({
         await task.promise;
         if (cancelled) return;
 
-        // Extract embedded text layer for current page (cached)
         if (!pageTextCacheRef.current.has(currentPage)) {
           const textContent = await page.getTextContent();
           const joined = textContent.items
@@ -235,7 +267,6 @@ export function PdfReaderModal({
     };
   }, [currentPage, zoomScale, fitToWidth, isExpanded, loading, error]);
 
-  // Notify parent when page changes cleanly
   useEffect(() => {
     if (!loading && !error && numPages >= 1) {
       onPageChange?.(currentPage, numPages);
@@ -247,11 +278,11 @@ export function PdfReaderModal({
       const clamped = clampPdfPage(target, numPages);
       setCurrentPage(clamped);
       setJumpInput(String(clamped));
+      setAudioNotice(null);
     },
     [numPages]
   );
 
-  // Keyboard navigation
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
@@ -285,7 +316,7 @@ export function PdfReaderModal({
         await document.exitFullscreen();
       }
     } catch {
-      // Safe CSS full-viewport fallback handles iframe environments cleanly
+      // Safe CSS fallback handles iframe environments cleanly
     }
   };
 
@@ -347,7 +378,7 @@ export function PdfReaderModal({
         }
       } else if (!embeddedTextFound) {
         setSearchNotice(
-          'This scanned PDF has no embedded text layer. Ask an Admin to run Gemini OCR for searchable text.'
+          'This scanned PDF has no embedded text layer. Ask an Admin to run OCR for searchable text.'
         );
       } else {
         setSearchNotice('No matching text found across document pages.');
@@ -357,9 +388,118 @@ export function PdfReaderModal({
     }
   };
 
+  const currentOcrPage = useMemo(
+    () => ocrPages.find((p) => Number(p.pageNumber) === currentPage) ?? null,
+    [ocrPages, currentPage]
+  );
+
+  const pageReadableText = useMemo(() => {
+    if (currentPageText.trim()) return currentPageText.trim();
+    if (currentOcrPage) {
+      return currentOcrPage.readable ? currentOcrPage.text.trim() : '';
+    }
+    if (numPages === 1 && extractedOcrText.trim()) {
+      return extractedOcrText.trim();
+    }
+    return '';
+  }, [currentPageText, currentOcrPage, numPages, extractedOcrText]);
+
+  const handleReadCurrentPage = () => {
+    if (!onStartAudio) return;
+    if (pageReadableText) {
+      setAudioNotice(null);
+      const segs = prepareSpeechSegments(`## Page ${currentPage}\n\n${pageReadableText}`, {
+        pageNumber: currentPage,
+      });
+      onStartAudio(
+        `pdf-${assetId}-p${currentPage}`,
+        `${title} (Page ${currentPage})`,
+        pageReadableText,
+        undefined,
+        segs
+      );
+      return;
+    }
+
+    if (currentOcrPage && !currentOcrPage.readable) {
+      setAudioNotice(
+        `Page ${currentPage} could not be converted to readable text (${currentOcrPage.note || 'unreadable scan'}). Use visual zoom or ask an Admin to update OCR notes.`
+      );
+      return;
+    }
+
+    if (extractedOcrText.trim()) {
+      setAudioNotice('Using verified full-document OCR transcript because embedded page text is unavailable.');
+      const segs = prepareOcrPagesSpeechSegments(ocrPages, extractedOcrText, { title });
+      onStartAudio(`pdf-${assetId}-ocr`, `${title} (OCR Transcript)`, extractedOcrText, undefined, segs);
+      return;
+    }
+
+    setAudioNotice(
+      `Readable text is unavailable for Page ${currentPage} (status: ${ocrStatus}). This appears to be a scanned PDF without OCR text.`
+    );
+  };
+
+  const handleReadCompleteDocument = async () => {
+    if (!onStartAudio) return;
+    const doc = pdfDocRef.current;
+    const collectedPages: OcrPageExtraction[] = [];
+
+    if (doc) {
+      const limit = Math.min(doc.numPages, 60);
+      for (let p = 1; p <= limit; p += 1) {
+        let text = pageTextCacheRef.current.get(p);
+        if (text === undefined) {
+          try {
+            const page = await doc.getPage(p);
+            const tc = await page.getTextContent();
+            text = tc.items
+              .map((item) => ('str' in item ? item.str : ''))
+              .join(' ')
+              .replace(/\s+/g, ' ')
+              .trim();
+            pageTextCacheRef.current.set(p, text);
+          } catch {
+            text = '';
+          }
+        }
+        const ocrFallback = ocrPages.find((op) => Number(op.pageNumber) === p);
+        const resolvedText = text || (ocrFallback?.readable ? ocrFallback.text : '');
+        collectedPages.push({
+          pageNumber: p,
+          text: resolvedText,
+          language: ocrFallback?.language ?? 'English',
+          readable: Boolean(resolvedText.trim()),
+          note: ocrFallback?.note,
+        });
+      }
+    }
+
+    const hasEmbeddedOrOcrPages = collectedPages.some((p) => p.readable);
+    const segments = hasEmbeddedOrOcrPages
+      ? prepareOcrPagesSpeechSegments(collectedPages, extractedOcrText, { title })
+      : prepareOcrPagesSpeechSegments(ocrPages, extractedOcrText, { title });
+
+    if (segments.length === 0) {
+      setAudioNotice(
+        'Readable text is unavailable for this document. An Administrator can run Gemini OCR to extract readable pages.'
+      );
+      return;
+    }
+
+    setAudioNotice(null);
+    onStartAudio(
+      `pdf-${assetId}-full`,
+      `${title} (Complete Document)`,
+      segments.map((s) => s.displayText).join('\n\n'),
+      undefined,
+      segments
+    );
+  };
+
   const progressPct = computeReadingProgressPercent(currentPage, numPages);
   const pageIsBookmarked = bookmarkedPages.includes(currentPage);
-  const speakablePageText = currentPageText || extractedOcrText || '';
+  const isPdfAudioActive = Boolean(activeAudioId?.startsWith(`pdf-${assetId}`));
 
   return (
     <div
@@ -376,7 +516,6 @@ export function PdfReaderModal({
           isExpanded ? 'rounded-none' : 'rounded-2xl max-w-6xl w-full mx-auto'
         }`}
       >
-        {/* Top Toolbar */}
         <header className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
           <div className="min-w-0 flex-1">
             <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
@@ -398,17 +537,15 @@ export function PdfReaderModal({
               <span className="hidden sm:inline">Search</span>
             </Button>
 
-            {(extractedOcrText.trim() || currentPageText.trim()) && (
-              <Button
-                variant={showTextView ? 'primary' : 'secondary'}
-                onClick={() => setShowTextView((v) => !v)}
-                aria-pressed={showTextView}
-                className="px-2.5 text-xs"
-              >
-                <ScanText className="w-4 h-4" aria-hidden="true" />
-                <span className="hidden sm:inline">{showTextView ? 'Page View' : 'Text / OCR'}</span>
-              </Button>
-            )}
+            <Button
+              variant={showTextView ? 'primary' : 'secondary'}
+              onClick={() => setShowTextView((v) => !v)}
+              aria-pressed={showTextView}
+              className="px-2.5 text-xs"
+            >
+              <ScanText className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">{showTextView ? 'Page View' : 'Text / OCR'}</span>
+            </Button>
 
             {onBookmarkPage && (
               <Button
@@ -425,22 +562,27 @@ export function PdfReaderModal({
               </Button>
             )}
 
-            {ttsEnabled && onStartAudio && speakablePageText && (
-              <Button
-                variant="audio"
-                onClick={() =>
-                  onStartAudio(
-                    `pdf-${assetId}-p${currentPage}`,
-                    `${title} (Page ${currentPage})`,
-                    currentPageText || extractedOcrText
-                  )
-                }
-                className="px-2.5 text-xs"
-                aria-label={`Read page ${currentPage} aloud`}
-              >
-                <Volume2 className="w-4 h-4" aria-hidden="true" />
-                <span className="hidden md:inline">Listen</span>
-              </Button>
+            {ttsEnabled && onStartAudio && (
+              <>
+                <Button
+                  variant="audio"
+                  onClick={handleReadCurrentPage}
+                  className="px-2.5 text-xs"
+                  aria-label={`Read PDF page ${currentPage} aloud`}
+                >
+                  <Volume2 className="w-4 h-4" aria-hidden="true" />
+                  <span>Listen Page</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  onClick={() => void handleReadCompleteDocument()}
+                  className="px-2.5 text-xs"
+                  aria-label="Read complete PDF document aloud"
+                >
+                  <Play className="w-4 h-4" aria-hidden="true" />
+                  <span className="hidden md:inline">Read All</span>
+                </Button>
+              </>
             )}
 
             {allowDownload && downloadUrl && (
@@ -473,7 +615,7 @@ export function PdfReaderModal({
           </div>
         </header>
 
-        {/* Secondary Navigation & Zoom Bar */}
+        {/* Secondary Navigation, Audio Paragraph Controls & Zoom Bar */}
         <div className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2 border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs">
           <div className="flex items-center gap-1.5">
             <Button
@@ -484,7 +626,7 @@ export function PdfReaderModal({
               className="px-2.5 text-xs"
             >
               <ChevronLeft className="w-4 h-4" aria-hidden="true" />
-              <span>Prev</span>
+              <span>Prev Page</span>
             </Button>
 
             <form onSubmit={handleJumpSubmit} className="flex items-center gap-1">
@@ -511,10 +653,43 @@ export function PdfReaderModal({
               aria-label="Next PDF page"
               className="px-2.5 text-xs"
             >
-              <span>Next</span>
+              <span>Next Page</span>
               <ChevronRight className="w-4 h-4" aria-hidden="true" />
             </Button>
           </div>
+
+          {isPdfAudioActive && (audioStatus === 'playing' || audioStatus === 'paused') && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {onPreviousParagraph && (
+                <Button variant="secondary" onClick={onPreviousParagraph} className="px-2.5 text-xs">
+                  Prev Para
+                </Button>
+              )}
+              {onRepeatParagraph && (
+                <Button variant="secondary" onClick={onRepeatParagraph} className="px-2.5 text-xs">
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Repeat Para</span>
+                </Button>
+              )}
+              {onNextParagraph && (
+                <Button variant="secondary" onClick={onNextParagraph} className="px-2.5 text-xs">
+                  Next Para
+                </Button>
+              )}
+              {audioStatus === 'playing' && onPauseAudio && (
+                <Button variant="secondary" onClick={onPauseAudio} className="px-2.5 text-xs">
+                  <Pause className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pause</span>
+                </Button>
+              )}
+              {onStopAudio && (
+                <Button variant="secondary" onClick={onStopAudio} className="px-2.5 text-xs">
+                  <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Stop</span>
+                </Button>
+              )}
+            </div>
+          )}
 
           <div className="flex items-center gap-1.5">
             <Button
@@ -547,7 +722,15 @@ export function PdfReaderModal({
           </div>
         </div>
 
-        {/* In-PDF Search Drawer */}
+        {audioNotice && (
+          <div
+            role="status"
+            className="px-4 py-2 bg-amber-50 dark:bg-amber-950/50 border-b border-amber-200 dark:border-amber-800 text-xs text-amber-900 dark:text-amber-200"
+          >
+            {audioNotice}
+          </div>
+        )}
+
         {searchOpen && (
           <div className="px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 space-y-2">
             <form onSubmit={(e) => void handleInPdfSearch(e)} className="flex flex-wrap gap-2">
@@ -590,7 +773,6 @@ export function PdfReaderModal({
           </div>
         )}
 
-        {/* Main Viewport */}
         <div
           ref={canvasWrapRef}
           className="flex-1 min-h-0 overflow-auto bg-slate-100 dark:bg-slate-950 p-3 sm:p-5 flex flex-col items-center"
@@ -626,15 +808,31 @@ export function PdfReaderModal({
                     {currentPageText}
                   </p>
                 </div>
+              ) : currentOcrPage ? (
+                <div className="space-y-2">
+                  <p className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
+                    OCR Extracted Page {currentPage} ({currentOcrPage.language})
+                  </p>
+                  {currentOcrPage.readable && currentOcrPage.text.trim() ? (
+                    <p className="whitespace-pre-wrap text-sm sm:text-base leading-[1.85] text-slate-800 dark:text-slate-200">
+                      {currentOcrPage.text}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-amber-700 dark:text-amber-300">
+                      Page {currentPage} was unreadable during OCR ({currentOcrPage.note || 'no clear text detected'}).
+                    </p>
+                  )}
+                </div>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
                   Page {currentPage} appears to be a scanned image without an embedded text layer.
                 </p>
               )}
+
               {extractedOcrText.trim() && (
                 <div className="border-t border-slate-200 dark:border-slate-800 pt-4 space-y-2">
                   <p className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
-                    Verified Extracted OCR Notes (Full Document)
+                    Verified Extracted OCR Transcript (Full Document)
                   </p>
                   <div className="whitespace-pre-wrap text-sm sm:text-base leading-[1.85] text-slate-800 dark:text-slate-200">
                     {extractedOcrText}

@@ -8,6 +8,7 @@ import type {
   AccessibilityPreferences,
   AudioInterruptionPolicy,
   PlaybackSpeed,
+  ReadingPreference,
   ReducedMotionPreference,
   TextScaleOption,
   ThemeMode,
@@ -32,6 +33,9 @@ export function createDefaultAccessibilityPreferences(): AccessibilityPreference
     autoNextLesson: false,
     audioInterruptionPolicy: 'never_interrupt_lesson',
     suppressNonCriticalAnnouncementsDuringAudio: true,
+    quietLearningMode: true,
+    audioFeedbackEnabled: true,
+    readingPreference: 'structured_sections',
   };
 }
 
@@ -109,6 +113,40 @@ export function setAudioInterruptionPolicy(
   return {
     ...prefs,
     audioInterruptionPolicy,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setQuietLearningMode(
+  prefs: AccessibilityPreferences,
+  quietLearningMode: boolean
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    quietLearningMode,
+    suppressNonCriticalAnnouncementsDuringAudio: quietLearningMode,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setAudioFeedbackEnabled(
+  prefs: AccessibilityPreferences,
+  audioFeedbackEnabled: boolean
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    audioFeedbackEnabled,
+    osScreenReaderCompatibilityActive: true,
+  };
+}
+
+export function setReadingPreference(
+  prefs: AccessibilityPreferences,
+  readingPreference: ReadingPreference
+): AccessibilityPreferences {
+  return {
+    ...prefs,
+    readingPreference,
     osScreenReaderCompatibilityActive: true,
   };
 }

@@ -6,7 +6,11 @@
  * - Never interrupts lesson audio with non-critical announcements or unsolicited mic listening.
  */
 
-import type { AudioInterruptionPolicy, PlaybackSpeed } from '../types/accessibility.ts';
+import type {
+  AudioInterruptionPolicy,
+  AudioSourceType,
+  PlaybackSpeed,
+} from '../types/accessibility.ts';
 
 export type AudioPlaybackStatus = 'idle' | 'playing' | 'paused' | 'stopped';
 
@@ -15,20 +19,27 @@ export type VoiceListeningState = 'off' | 'standby' | 'listening';
 export interface AudioTrackDescriptor {
   id: string;
   title: string;
+  sourceType?: AudioSourceType;
   subjectLabel: string;
   chapterLabel: string;
   topicLabel: string;
   textContent: string;
   audioUrl?: string;
   estimatedDurationSeconds: number;
+  languageHint?: 'en-IN' | 'hi-IN';
 }
 
 export interface CoordinatedAudioState {
   status: AudioPlaybackStatus;
   activeTrackId: string | null;
+  activeSourceType: AudioSourceType;
   queue: AudioTrackDescriptor[];
   activeIndex: number;
   positionSeconds: number;
+  currentSegmentIndex: number;
+  totalSegments: number;
+  currentSegmentLabel: string;
+  activeVoiceNotice: string;
   playbackRate: PlaybackSpeed;
   autoNextLesson: boolean;
   voiceListeningState: VoiceListeningState;
@@ -48,9 +59,14 @@ export function createInitialAudioState(params?: {
   return {
     status: 'idle',
     activeTrackId: queue[0]?.id ?? null,
+    activeSourceType: queue[0]?.sourceType ?? 'audio_lesson',
     queue,
     activeIndex: queue.length > 0 ? 0 : -1,
     positionSeconds: 0,
+    currentSegmentIndex: 0,
+    totalSegments: 0,
+    currentSegmentLabel: '',
+    activeVoiceNotice: '',
     playbackRate: params?.playbackRate ?? 1,
     autoNextLesson: params?.autoNextLesson ?? false,
     voiceListeningState: 'off',
@@ -83,14 +99,18 @@ export function startAudioTrack(
     };
   }
 
+  const nextTrack = state.queue[idx];
   return {
     ...state,
     status: 'playing',
     activeTrackId: trackId,
+    activeSourceType: nextTrack.sourceType ?? 'audio_lesson',
     activeIndex: idx,
     positionSeconds: state.activeTrackId === trackId ? state.positionSeconds : 0,
+    currentSegmentIndex: state.activeTrackId === trackId ? state.currentSegmentIndex : 0,
     // Ensure microphone voice listening stands down whenever educational playback starts.
-    voiceListeningState: state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
+    voiceListeningState:
+      state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
     lastError: null,
   };
 }
@@ -105,7 +125,8 @@ export function resumeAudio(state: CoordinatedAudioState): CoordinatedAudioState
   return {
     ...state,
     status: 'playing',
-    voiceListeningState: state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
+    voiceListeningState:
+      state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
     lastError: null,
   };
 }
@@ -115,6 +136,7 @@ export function stopAudio(state: CoordinatedAudioState): CoordinatedAudioState {
     ...state,
     status: 'stopped',
     positionSeconds: 0,
+    currentSegmentIndex: 0,
   };
 }
 
@@ -124,7 +146,9 @@ export function repeatCurrentAudio(state: CoordinatedAudioState): CoordinatedAud
     ...state,
     status: 'playing',
     positionSeconds: 0,
-    voiceListeningState: state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
+    currentSegmentIndex: 0,
+    voiceListeningState:
+      state.voiceListeningState === 'listening' ? 'standby' : state.voiceListeningState,
     lastError: null,
   };
 }
@@ -137,7 +161,9 @@ export function stepNextAudio(state: CoordinatedAudioState): CoordinatedAudioSta
     ...state,
     activeIndex: nextIndex,
     activeTrackId: nextTrack.id,
+    activeSourceType: nextTrack.sourceType ?? 'audio_lesson',
     positionSeconds: 0,
+    currentSegmentIndex: 0,
     status: state.status === 'playing' ? 'playing' : 'paused',
     lastError: null,
   };
@@ -151,7 +177,9 @@ export function stepPreviousAudio(state: CoordinatedAudioState): CoordinatedAudi
     ...state,
     activeIndex: prevIndex,
     activeTrackId: prevTrack.id,
+    activeSourceType: prevTrack.sourceType ?? 'audio_lesson',
     positionSeconds: 0,
+    currentSegmentIndex: 0,
     status: state.status === 'playing' ? 'playing' : 'paused',
     lastError: null,
   };
@@ -165,11 +193,14 @@ export function handleTrackEnded(state: CoordinatedAudioState): CoordinatedAudio
   const hasNext = state.activeIndex >= 0 && state.activeIndex < state.queue.length - 1;
   if (state.autoNextLesson && hasNext) {
     const nextIndex = state.activeIndex + 1;
+    const nextTrack = state.queue[nextIndex];
     return {
       ...state,
       activeIndex: nextIndex,
-      activeTrackId: state.queue[nextIndex].id,
+      activeTrackId: nextTrack.id,
+      activeSourceType: nextTrack.sourceType ?? 'audio_lesson',
       positionSeconds: 0,
+      currentSegmentIndex: 0,
       status: 'playing',
     };
   }

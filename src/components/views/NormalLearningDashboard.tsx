@@ -6,6 +6,8 @@ import {
   Headphones,
   History,
   Repeat,
+  Sparkles,
+  X,
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
@@ -21,25 +23,32 @@ import {
   type CurriculumContentResponse,
   type PyqRecordsResponse,
 } from '../../services/apiClient.ts';
+import type { SpeechSegment } from '../../shared/domain/speechPreparation.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import { formatCurriculumBreadcrumb } from '../../shared/domain/curriculum.ts';
 import type {
   AccessibilityPreferences,
+  AudioSourceType,
   StudentSectionId,
 } from '../../shared/types/accessibility.ts';
 import type {
   AcademicStream,
   ClassLevel,
   EducationBoard,
+  OcrPageExtraction,
+  OcrProcessingStatus,
+  PdfDocument,
+  PyqQuestion,
   StudentBookmark,
   StudyNote,
 } from '../../shared/types/academic.ts';
-import { AssetPreviewModal } from '../admin/AdminSharedUi.tsx';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
 import type { AppViewRoute } from '../layout/TopBar.tsx';
+import { AiStudyAssistant } from '../student/AiStudyAssistant.tsx';
 import { NotesReader } from '../student/NotesReader.tsx';
+import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
@@ -58,9 +67,20 @@ interface NormalLearningDashboardProps {
   onSelectStream: (streamId: string) => void;
   onSelectSection: (section: StudentSectionId) => void;
   onUpdatePrefs: (next: AccessibilityPreferences) => void;
-  onStartAudio: (id: string, title?: string, text?: string, audioUrl?: string) => void;
+  onStartAudio: (
+    id: string,
+    title?: string,
+    text?: string,
+    audioUrl?: string,
+    sourceType?: AudioSourceType,
+    segments?: SpeechSegment[],
+    startSegmentIndex?: number
+  ) => void;
   onPauseAudio: () => void;
   onStopAudio: () => void;
+  onRepeatParagraph?: () => void;
+  onPreviousParagraph?: () => void;
+  onNextParagraph?: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
   onNavigate: (view: AppViewRoute) => void;
 }
@@ -81,6 +101,9 @@ export function NormalLearningDashboard({
   onStartAudio,
   onPauseAudio,
   onStopAudio,
+  onRepeatParagraph,
+  onPreviousParagraph,
+  onNextParagraph,
   onAnnounce,
   onNavigate,
 }: NormalLearningDashboardProps) {
@@ -92,7 +115,22 @@ export function NormalLearningDashboard({
   const [bookmarks, setBookmarks] = useState<StudentBookmark[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
-  const [previewPdf, setPreviewPdf] = useState<{ assetId: string; title: string } | null>(null);
+  const [previewPdf, setPreviewPdf] = useState<{
+    assetId: string;
+    title: string;
+    extractedOcrText?: string;
+    ocrPages?: OcrPageExtraction[];
+    ocrStatus?: OcrProcessingStatus;
+    allowDownload?: boolean;
+  } | null>(null);
+  const [quickAiOpen, setQuickAiOpen] = useState(false);
+  const [aiSubjectId, setAiSubjectId] = useState<string>('');
+  const [aiChapterId, setAiChapterId] = useState<string>('');
+  const [aiMaterialContext, setAiMaterialContext] = useState<{
+    title: string;
+    text: string;
+  } | null>(null);
+  const [aiQuestionContext, setAiQuestionContext] = useState<PyqQuestion | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -160,6 +198,7 @@ export function NormalLearningDashboard({
   const publishedChapters = contentState?.chapters ?? [];
   const publishedTopics = contentState?.topics ?? [];
   const publishedNotes = contentState?.notes ?? [];
+  const publishedPdfDocuments: PdfDocument[] = contentState?.pdfDocuments ?? [];
   const publishedAudio = contentState?.audioLessons ?? [];
   const verifiedPyqs = pyqState?.questions ?? [];
   const verifiedPapers = pyqState?.papers ?? [];
@@ -183,7 +222,12 @@ export function NormalLearningDashboard({
 
   const handleOpenNotePdf = (note: StudyNote) => {
     if (!note.documentAssetId) return;
-    setPreviewPdf({ assetId: note.documentAssetId, title: note.title });
+    setPreviewPdf({
+      assetId: note.documentAssetId,
+      title: note.title,
+      extractedOcrText: note.contentMarkdown,
+      allowDownload: true,
+    });
   };
 
   const handleToggleBookmark = async (
@@ -223,9 +267,12 @@ export function NormalLearningDashboard({
     text: string,
     subjectId: string,
     chapterId: string,
-    audioUrl?: string
+    audioUrl?: string,
+    sourceType: AudioSourceType = 'note',
+    segments?: SpeechSegment[],
+    startSegmentIndex?: number
   ) => {
-    onStartAudio(trackId, title, text, audioUrl);
+    onStartAudio(trackId, title, text, audioUrl, sourceType, segments, startSegmentIndex);
     if (user && subjectId && chapterId) {
       getFreshToken()
         .then((tok) =>
@@ -245,10 +292,24 @@ export function NormalLearningDashboard({
   return (
     <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
       {previewPdf && (
-        <AssetPreviewModal
+        <PdfReaderModal
           assetId={previewPdf.assetId}
           title={previewPdf.title}
-          kind="pdf"
+          extractedOcrText={previewPdf.extractedOcrText}
+          ocrPages={previewPdf.ocrPages}
+          ocrStatus={previewPdf.ocrStatus}
+          allowDownload={previewPdf.allowDownload}
+          ttsEnabled={prefs.ttsEnabled}
+          audioStatus={audioState.status}
+          activeAudioId={audioState.activeTrackId}
+          onStartAudio={(id, title, text, audioUrl, segs) =>
+            onStartAudio(id, title, text, audioUrl, 'pdf', segs)
+          }
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
+          onRepeatParagraph={onRepeatParagraph}
+          onPreviousParagraph={onPreviousParagraph}
+          onNextParagraph={onNextParagraph}
           onClose={() => setPreviewPdf(null)}
         />
       )}
@@ -627,29 +688,136 @@ export function NormalLearningDashboard({
         </SurfacePanel>
       )}
 
-      {/* NOTES */}
+      {/* NOTES & PDF DOCUMENTS */}
       {activeSection === 'notes' && (
-        <NotesReader
-          highContrast={highContrast}
-          ttsEnabled={prefs.ttsEnabled}
-          audioStatus={audioState.status}
-          activeAudioId={audioState.activeTrackId}
-          publishedNotes={publishedNotes}
-          chapters={publishedChapters}
-          subjects={publishedSubjects}
-          bookmarkedNoteIds={bookmarks.filter((b) => b.resourceType === 'note').map((b) => b.resourceId)}
-          onToggleNoteBookmark={(note) =>
-            void handleToggleBookmark('note', note.id, note.title, note.subjectId, note.chapterId)
-          }
-          onPreviewPdf={handleOpenNotePdf}
-          onStartAudio={(id, title, text) => {
-            const matched = publishedNotes.find((n) => `note-${n.id}` === id);
-            handleListenWithProgress(id, title, text, matched?.subjectId ?? '', matched?.chapterId ?? '');
-          }}
-          onPauseAudio={onPauseAudio}
-          onStopAudio={onStopAudio}
-          onAnnounce={onAnnounce}
-        />
+        <div className="space-y-6">
+          {publishedPdfDocuments.length > 0 && (
+            <SurfacePanel highContrast={highContrast} className="space-y-4">
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+                Published PDF Study Documents ({publishedPdfDocuments.length})
+              </h2>
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {publishedPdfDocuments.map((doc) => (
+                  <div
+                    key={doc.id}
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 flex flex-wrap items-center justify-between gap-3"
+                  >
+                    <div className="space-y-0.5">
+                      <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
+                        {doc.title}
+                      </p>
+                      <p className="text-xs text-slate-600 dark:text-slate-300">
+                        {doc.pageCount} page(s) · {doc.language} · OCR: {doc.ocrStatus}
+                      </p>
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          setPreviewPdf({
+                            assetId: doc.pdfAssetId,
+                            title: doc.title,
+                            extractedOcrText: doc.extractedText,
+                            ocrPages: doc.ocrPages,
+                            ocrStatus: doc.ocrStatus,
+                            allowDownload: doc.allowDownload,
+                          })
+                        }
+                      >
+                        <Eye className="w-4 h-4" aria-hidden="true" />
+                        <span>Open PDF</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => {
+                          setAiSubjectId(doc.subjectId);
+                          setAiChapterId(doc.chapterId ?? '');
+                          setAiMaterialContext({
+                            title: doc.title,
+                            text: doc.extractedText || doc.title,
+                          });
+                          setAiQuestionContext(null);
+                          setQuickAiOpen(true);
+                          onAnnounce(`Opened AI Teacher for ${doc.title} while keeping your PDF position.`, 'navigation');
+                        }}
+                      >
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        <span>Ask AI</span>
+                      </Button>
+                      {prefs.ttsEnabled && doc.extractedText?.trim() && (
+                        <Button
+                          variant="audio"
+                          onClick={() =>
+                            handleListenWithProgress(
+                              `pdf-doc-${doc.id}`,
+                              doc.title,
+                              doc.extractedText,
+                              doc.subjectId,
+                              doc.chapterId ?? '',
+                              undefined,
+                              'pdf'
+                            )
+                          }
+                        >
+                          <Headphones className="w-4 h-4" aria-hidden="true" />
+                          <span>Listen</span>
+                        </Button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </SurfacePanel>
+          )}
+
+          <NotesReader
+            highContrast={highContrast}
+            ttsEnabled={prefs.ttsEnabled}
+            audioStatus={audioState.status}
+            activeAudioId={audioState.activeTrackId}
+            currentSegmentIndex={audioState.currentSegmentIndex}
+            totalSegments={audioState.totalSegments}
+            publishedNotes={publishedNotes}
+            chapters={publishedChapters}
+            subjects={publishedSubjects}
+            bookmarkedNoteIds={bookmarks.filter((b) => b.resourceType === 'note').map((b) => b.resourceId)}
+            onToggleNoteBookmark={(note) =>
+              void handleToggleBookmark('note', note.id, note.title, note.subjectId, note.chapterId)
+            }
+            onPreviewPdf={handleOpenNotePdf}
+            onAskAi={(note) => {
+              setAiSubjectId(note.subjectId);
+              setAiChapterId(note.chapterId);
+              setAiMaterialContext({
+                title: note.title,
+                text: note.contentMarkdown || note.title,
+              });
+              setAiQuestionContext(null);
+              setQuickAiOpen(true);
+              onAnnounce(`Opened AI Teacher for note ${note.title}.`, 'navigation');
+            }}
+            onStartAudio={(id, title, text, segs, startIdx) => {
+              const matched = publishedNotes.find((n) => `note-${n.id}` === id);
+              handleListenWithProgress(
+                id,
+                title,
+                text,
+                matched?.subjectId ?? '',
+                matched?.chapterId ?? '',
+                undefined,
+                'note',
+                segs,
+                startIdx
+              );
+            }}
+            onPauseAudio={onPauseAudio}
+            onStopAudio={onStopAudio}
+            onRepeatParagraph={onRepeatParagraph}
+            onPreviousParagraph={onPreviousParagraph}
+            onNextParagraph={onNextParagraph}
+            onAnnounce={onAnnounce}
+          />
+        </div>
       )}
 
       {/* PYQ */}
@@ -743,6 +911,20 @@ export function NormalLearningDashboard({
                               : 'Bookmark'}
                           </span>
                         </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setAiSubjectId(q.subjectId);
+                            setAiChapterId(q.chapterId);
+                            setAiMaterialContext(null);
+                            setAiQuestionContext(q);
+                            setQuickAiOpen(true);
+                            onAnnounce(`Opened AI Teacher to explain ${q.examYear} PYQ.`, 'navigation');
+                          }}
+                          className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                        >
+                          Explain with AI
+                        </button>
                         {prefs.ttsEnabled && (
                           <button
                             type="button"
@@ -815,6 +997,120 @@ export function NormalLearningDashboard({
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
         />
+      )}
+
+      {/* AI TEACHER DEDICATED SECTION */}
+      {activeSection === 'ai_teacher' && (
+        <AiStudyAssistant
+          mode="normal"
+          prefs={prefs}
+          highContrast={highContrast}
+          boards={boards}
+          streams={streams}
+          subjects={publishedSubjects}
+          chapters={publishedChapters}
+          topics={publishedTopics}
+          notes={publishedNotes}
+          pdfDocuments={publishedPdfDocuments}
+          pyqs={verifiedPyqs}
+          selectedBoardId={selectedBoardId}
+          selectedClass={selectedClass}
+          selectedStreamId={selectedStreamId}
+          initialSubjectId={aiSubjectId}
+          initialChapterId={aiChapterId}
+          initialMaterialContext={aiMaterialContext}
+          initialQuestionContext={aiQuestionContext}
+          audioState={audioState}
+          onSelectBoard={onSelectBoard}
+          onSelectClass={onSelectClass}
+          onSelectStream={onSelectStream}
+          onStartAudio={(id, title, text, audioUrl, sourceType, segments) =>
+            onStartAudio(id, title, text, audioUrl, sourceType ?? 'explanation', segments)
+          }
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
+          onOpenProfile={() => onSelectSection('profile')}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* CONTEXT-PRESERVING QUICK AI TEACHER PANEL (keeps current note/PDF/PYQ position) */}
+      {quickAiOpen && activeSection !== 'ai_teacher' && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Contextual AI Study Assistant"
+          className="fixed inset-0 z-40 bg-black/50 flex justify-end"
+        >
+          <div className="w-full max-w-4xl h-full overflow-y-auto bg-slate-50 dark:bg-slate-950 p-4 sm:p-6 shadow-2xl space-y-4">
+            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
+              <div>
+                <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
+                  In-Context AI Teacher (Your current reading position is preserved)
+                </p>
+                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+                  {aiQuestionContext
+                    ? `Explain ${aiQuestionContext.examYear} PYQ`
+                    : aiMaterialContext?.title || 'AI Study Assistant'}
+                </h2>
+              </div>
+              <div className="flex items-center gap-2">
+                <Button
+                  variant="secondary"
+                  onClick={() => {
+                    setQuickAiOpen(false);
+                    onSelectSection('ai_teacher');
+                  }}
+                >
+                  Open Full Tab
+                </Button>
+                <button
+                  type="button"
+                  onClick={() => setQuickAiOpen(false)}
+                  aria-label="Close contextual AI Teacher and return to study position"
+                  className="min-h-11 min-w-11 inline-flex items-center justify-center rounded-lg border border-slate-300 dark:border-slate-700 cursor-pointer"
+                >
+                  <X className="w-5 h-5" aria-hidden="true" />
+                </button>
+              </div>
+            </div>
+
+            <AiStudyAssistant
+              mode="normal"
+              prefs={prefs}
+              highContrast={highContrast}
+              boards={boards}
+              streams={streams}
+              subjects={publishedSubjects}
+              chapters={publishedChapters}
+              topics={publishedTopics}
+              notes={publishedNotes}
+              pdfDocuments={publishedPdfDocuments}
+              pyqs={verifiedPyqs}
+              selectedBoardId={selectedBoardId}
+              selectedClass={selectedClass}
+              selectedStreamId={selectedStreamId}
+              initialSubjectId={aiSubjectId}
+              initialChapterId={aiChapterId}
+              initialMaterialContext={aiMaterialContext}
+              initialQuestionContext={aiQuestionContext}
+              audioState={audioState}
+              onSelectBoard={onSelectBoard}
+              onSelectClass={onSelectClass}
+              onSelectStream={onSelectStream}
+              onStartAudio={(id, title, text, audioUrl, sourceType, segments) =>
+                onStartAudio(id, title, text, audioUrl, sourceType ?? 'explanation', segments)
+              }
+              onPauseAudio={onPauseAudio}
+              onStopAudio={onStopAudio}
+              onOpenProfile={() => {
+                setQuickAiOpen(false);
+                onSelectSection('profile');
+              }}
+              onAnnounce={onAnnounce}
+            />
+          </div>
+        </div>
       )}
 
       {/* PROFILE */}

@@ -43,6 +43,19 @@ import type {
   UploadedAssetRecord,
   VerificationStatus,
 } from '../shared/types/academic.ts';
+import type {
+  AiAcademicContext,
+  AiContentReviewStatus,
+  AiConversationRecord,
+  AiFeatureConfig,
+  AiGeneratedContentReviewItem,
+  AiNotesFormat,
+  AiPracticeQuestionType,
+  AiReportedResponseItem,
+  AiTeacherResponsePayload,
+  AiToolMode,
+  AiUsageStatistics,
+} from '../shared/types/ai.ts';
 
 export interface PlatformHealthResponse {
   status: string;
@@ -65,6 +78,7 @@ export interface CurriculumContentResponse {
   topics: Topic[];
   notes: StudyNote[];
   pdfs: StudyNote[];
+  pdfDocuments?: PdfDocument[];
   audioLessons: AudioContentItem[];
   mockTests: PracticeTest[];
   message: string;
@@ -1300,6 +1314,145 @@ export async function searchCurriculumContent(
   if (language) params.set('language', language);
   if (type) params.set('type', type);
   return apiJson(`/api/curriculum/search?${params.toString()}`);
+}
+
+// ---------------------------------------------------------------------------
+// AI Study Assistant & Personalized AI Teacher Endpoints
+// ---------------------------------------------------------------------------
+
+export interface AiServiceStatusResponse {
+  aiEnabled: boolean;
+  configured: boolean;
+  enabledTools: Record<AiToolMode, boolean>;
+  allowImageDoubts: boolean;
+  dailyStudentLimit: number;
+  maxPromptChars: number;
+}
+
+export async function fetchAiServiceStatus(): Promise<AiServiceStatusResponse> {
+  return apiJson('/api/ai/status');
+}
+
+export async function fetchStudentAiConversations(
+  token: string
+): Promise<{ conversations: AiConversationRecord[] }> {
+  return apiJson('/api/ai/conversations', { headers: authHeaders(token) });
+}
+
+export async function createStudentAiConversation(
+  token: string,
+  payload: { title?: string; context: AiAcademicContext }
+): Promise<{ conversation: AiConversationRecord }> {
+  return apiJson('/api/ai/conversations', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteStudentAiConversation(token: string, id: string): Promise<void> {
+  await apiJson(`/api/ai/conversations/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function clearStudentAiConversations(token: string): Promise<void> {
+  await apiJson('/api/ai/conversations', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function requestAiTeacherAssist(
+  token: string,
+  payload: {
+    toolMode: AiToolMode;
+    prompt: string;
+    context: AiAcademicContext;
+    conversationId?: string;
+    notesFormat?: AiNotesFormat;
+    practiceType?: AiPracticeQuestionType;
+    difficulty?: 'easy' | 'medium' | 'hard';
+    selectedQuestion?: Record<string, unknown>;
+    selectedMaterialText?: string;
+    imageBase64?: string;
+    imageMimeType?: string;
+  },
+  signal?: AbortSignal
+): Promise<{
+  response: AiTeacherResponsePayload;
+  conversation: AiConversationRecord;
+  remainingQuotaToday: number;
+}> {
+  return apiJson('/api/ai/assist', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export async function reportAiResponseIssue(
+  token: string,
+  payload: {
+    conversationId?: string;
+    messageId: string;
+    reason: string;
+    questionExcerpt?: string;
+    responseExcerpt?: string;
+  }
+): Promise<{ report: AiReportedResponseItem }> {
+  return apiJson('/api/ai/report', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAdminAiOverview(token: string): Promise<{
+  configured: boolean;
+  config: AiFeatureConfig;
+  stats: AiUsageStatistics;
+  generatedContent: AiGeneratedContentReviewItem[];
+  reports: AiReportedResponseItem[];
+}> {
+  return apiJson('/api/admin/ai/overview', { headers: authHeaders(token) });
+}
+
+export async function updateAdminAiConfig(
+  token: string,
+  payload: Partial<AiFeatureConfig>
+): Promise<{ config: AiFeatureConfig }> {
+  return apiJson('/api/admin/ai/config', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reviewAdminAiGeneratedItem(
+  token: string,
+  id: string,
+  payload: { reviewStatus: AiContentReviewStatus; reviewerNotes?: string }
+): Promise<{ item: AiGeneratedContentReviewItem }> {
+  return apiJson(`/api/admin/ai/generated/${encodeURIComponent(id)}/review`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function reviewAdminAiReport(
+  token: string,
+  id: string,
+  payload: { status: 'reviewed' | 'resolved' | 'dismissed'; adminNote?: string }
+): Promise<{ report: AiReportedResponseItem }> {
+  return apiJson(`/api/admin/ai/reports/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
 }
 
 

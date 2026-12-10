@@ -149,12 +149,13 @@ curriculumRouter.get('/content', async (req, res) => {
   }
 
   try {
-    const [allSubjects, allChapters, allTopics, allNotes, allAudio, allTests, allTestQuestions] =
+    const [allSubjects, allChapters, allTopics, allNotes, allPdfs, allAudio, allTests, allTestQuestions] =
       await Promise.all([
         firestoreQueryPublished<Subject>('subjects'),
         firestoreQueryPublished<Chapter>('chapters'),
         firestoreQueryPublished<Topic>('topics'),
         firestoreQueryPublished<StudyNote>('notes'),
+        firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
         firestoreQueryPublished<AudioContentItem>('audio_content'),
         firestoreQueryPublished<PracticeTest>('tests'),
         firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
@@ -178,6 +179,12 @@ curriculumRouter.get('/content', async (req, res) => {
       .sort((a, b) => a.orderIndex - b.orderIndex);
 
     const notes = allNotes.filter((n) => chapterIds.has(n.chapterId));
+    const pdfDocuments = allPdfs.filter(
+      (doc) =>
+        doc.boardId === boardId &&
+        Number(doc.classLevel) === classLevel &&
+        (!streamId || doc.streamId === streamId)
+    );
     const audioLessons = allAudio.filter((a) => a.chapterId && chapterIds.has(a.chapterId));
     const qCounts = new Map<string, number>();
     for (const tq of allTestQuestions) {
@@ -201,6 +208,7 @@ curriculumRouter.get('/content', async (req, res) => {
       topics,
       notes,
       pdfs: notes.filter((n) => n.contentType === 'pdf_note' && n.documentAssetId),
+      pdfDocuments,
       audioLessons,
       mockTests,
       message:

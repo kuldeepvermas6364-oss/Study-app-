@@ -5,6 +5,7 @@ import {
   createDefaultAccessibilityPreferences,
   setAudioInterruptionPolicy,
   setAutoNextLesson,
+  setQuietLearningMode,
   setReducedMotion,
   setTextScale,
   setThemeMode,
@@ -23,7 +24,7 @@ test('turning off built-in voice navigation never disables OS screen reader comp
   assert.equal(disabledVoice.osScreenReaderCompatibilityActive, true);
 });
 
-test('all 11 accessibility settings update cleanly without mutating OS compatibility', () => {
+test('all accessibility settings update cleanly without mutating OS compatibility', () => {
   const initial = createDefaultAccessibilityPreferences();
   const dark = setThemeMode(initial, 'dark');
   assert.equal(dark.theme, 'dark');
@@ -44,7 +45,13 @@ test('all 11 accessibility settings update cleanly without mutating OS compatibi
   assert.equal(policy.audioInterruptionPolicy, 'pause_for_voice_command');
   assert.equal(policy.osScreenReaderCompatibilityActive, true);
 
+  const quiet = setQuietLearningMode(policy, true);
+  assert.equal(quiet.quietLearningMode, true);
+  assert.equal(quiet.suppressNonCriticalAnnouncementsDuringAudio, true);
+  assert.equal(quiet.osScreenReaderCompatibilityActive, true);
+
   assert.equal(clampPlaybackSpeed(0.2), 0.75);
   assert.equal(clampPlaybackSpeed(1.48), 1.5);
   assert.equal(clampPlaybackSpeed(3.0), 2);
 });
+
