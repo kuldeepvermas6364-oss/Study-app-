@@ -1,11 +1,13 @@
 import { CheckCircle2, Search, ShieldBan, ShieldCheck } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
+  fetchAdminStudentAggregateReport,
   transitionAdminPublishingStatus,
   updateAdminStudentStatus,
   type EnrichedStudentRecord,
 } from '../../services/apiClient.ts';
 import type { AdminActivityLog, PublishStatus, VerificationStatus } from '../../shared/types/academic.ts';
+import type { AdminAggregateStudentReport } from '../../shared/types/student.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import type { ContentDataBundle } from './AdminContentManagers.tsx';
@@ -256,6 +258,19 @@ export function StudentManager({
 }) {
   const [search, setSearch] = useState('');
   const [busyUid, setBusyUid] = useState<string | null>(null);
+  const [aggregateReport, setAggregateReport] = useState<AdminAggregateStudentReport | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchAdminStudentAggregateReport(token)
+      .then((res) => {
+        if (active) setAggregateReport(res.report);
+      })
+      .catch(() => {});
+    return () => {
+      active = false;
+    };
+  }, [token, students.length]);
 
   const filtered = students.filter((st) => {
     const q = search.trim().toLowerCase();
@@ -312,6 +327,63 @@ export function StudentManager({
           />
         </div>
       </SurfacePanel>
+
+      {aggregateReport && (
+        <SurfacePanel highContrast={highContrast} className="space-y-4">
+          <div className="space-y-1">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Aggregate Student Progress &amp; Mode Summary
+            </h3>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Computed strictly from registered accounts, test attempts, and students who permit aggregate activity visibility.
+            </p>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-xs">
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+              <p className="text-slate-500 dark:text-slate-400">Active / Suspended</p>
+              <p className="font-display text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                {aggregateReport.activeStudentsCount} / {aggregateReport.suspendedStudentsCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Class 10: {aggregateReport.class10StudentsCount} · Class 12: {aggregateReport.class12StudentsCount}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+              <p className="text-slate-500 dark:text-slate-400">Mode Preference</p>
+              <p className="font-display text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                {aggregateReport.normalPreferredCount} / {aggregateReport.audioPreferredCount}
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Normal vs Audio preferred
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+              <p className="text-slate-500 dark:text-slate-400">Test Attempts &amp; Avg %</p>
+              <p className="font-display text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                {aggregateReport.totalTestAttempts} attempts
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                {aggregateReport.averageTestPercentage !== null
+                  ? `Mean Score: ${aggregateReport.averageTestPercentage}%`
+                  : 'Mean Score: Unavailable'}
+              </p>
+            </div>
+
+            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
+              <p className="text-slate-500 dark:text-slate-400">Activity &amp; Materials</p>
+              <p className="font-display text-lg font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                {aggregateReport.totalLearningHistoryEvents} events
+              </p>
+              <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                Normal: {aggregateReport.normalModeEventsCount} · Audio: {aggregateReport.audioModeEventsCount}
+              </p>
+            </div>
+          </div>
+        </SurfacePanel>
+      )}
 
       <SurfacePanel highContrast={highContrast} className="space-y-3">
         <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">

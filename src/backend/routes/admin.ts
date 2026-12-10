@@ -39,6 +39,7 @@ import {
   normalizeAdminRole,
 } from '../../shared/domain/rbac.ts';
 import { CONFIGURED_BOARDS_SHELL, getStreamsForClassAndBoard, isAllowedClassLevel } from '../../shared/domain/curriculum.ts';
+import { computeAdminAggregateStudentReport } from '../../shared/domain/studentAnalytics.ts';
 import {
   buildSecureStoragePath,
   parsePyqImportCandidates,
@@ -107,11 +108,14 @@ import {
   getAiFeatureConfig,
   listAiReportsForAdmin,
   listGeneratedAiContentForAdmin,
+  listSubmittedScansForAdmin,
+  reviewStudentScanAsAdmin,
   updateAiFeatureConfig,
   updateAiReportReview,
   updateGeneratedAiContentReview,
 } from '../services/aiStore.ts';
 import { isGeminiConfigured } from '../services/aiTeacherService.ts';
+import { getAllExtendedHistoryEventsForAdminAggregates } from '../services/studentProfileStore.ts';
 import type { AiContentReviewStatus } from '../../shared/types/ai.ts';
 
 const requireContentWrite = requireAdminPermission(
@@ -2460,6 +2464,34 @@ adminRouter.get(
   })
 );
 
+adminRouter.get(
+  '/students/aggregate-progress',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [students, progress, attempts] = await Promise.all([
+      firestoreListCollection<StudentAccountRecord>('students', token).catch(
+        () => [] as StudentAccountRecord[]
+      ),
+      firestoreListCollection<StudentProgressRecord>('student_progress', token).catch(
+        () => [] as StudentProgressRecord[]
+      ),
+      firestoreListCollection<TestAttempt>('test_attempts', token).catch(
+        () => [] as TestAttempt[]
+      ),
+    ]);
+
+    const historyEvents = getAllExtendedHistoryEventsForAdminAggregates();
+    const report = computeAdminAggregateStudentReport({
+      students,
+      progressRecords: progress,
+      attempts,
+      historyEvents,
+    });
+
+    res.json({ report });
+  })
+);
+
 adminRouter.patch(
   '/students/:uid/status',
   requireStudentControl,
@@ -3860,5 +3892,70 @@ adminRouter.patch(
     });
 
     res.json({ report: updated });
+  })
+);
+
+// ---------------------------------------------------------------------------
+// 21. Admin Smart Scanner Submitted OCR & Content Review
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/scanner/submissions',
+  requireVerify,
+  asyncHandler(async (_req, res) => {
+    res.json({
+      submissions: listSubmittedScansForAdmin(),
+    });
+  })
+);
+
+adminRouter.patch(
+  '/scanner/submissions/:id',
+  requireVerify,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const reviewStatus = req.body?.reviewStatus as
+      | 'submitted_for_review'
+      | 'verified'
+      | 'rejected'
+      | 'published';
+    const allowed = ['submitted_for_review', 'verified', 'rejected', 'published'];
+    if (!isValidEntityId(id) || !allowed.includes(reviewStatus)) {
+      res.status(400).json({ error: 'Valid submission ID and review status are required.' });
+      return;
+    }
+
+    if (reviewStatus === 'published' && !canPublishContent(req.adminContext!.role)) {
+      res.status(403).json({
+        error: 'Only Content Manager, Admin, or Super Admin can publish verified scan content.',
+      });
+      return;
+    }
+
+    const updated = reviewStudentScanAsAdmin({
+      id,
+      reviewStatus,
+      correctedText:
+        typeof req.body?.correctedText === 'string' ? req.body.correctedText : undefined,
+      title: typeof req.body?.title === 'string' ? req.body.title : undefined,
+      reviewerNotes:
+        typeof req.body?.reviewerNotes === 'string' ? req.body.reviewerNotes : undefined,
+      reviewedByUid: req.adminContext!.uid,
+    });
+
+    if (!updated) {
+      res.status(404).json({ error: 'Submitted scan not found for review.' });
+      return;
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'REVIEW_SCAN_SUBMISSION',
+      resourceType: 'scanner_submission',
+      resourceId: id,
+      summary: `Marked submitted scan "${updated.title}" as ${reviewStatus}.`,
+    });
+
+    res.json({ submission: updated });
   })
 );

@@ -25,6 +25,11 @@ import type {
   AiToolMode,
   AiUsageStatistics,
 } from '../../shared/types/ai.ts';
+import type {
+  SavedScanDocument,
+  SavedScanPageRecord,
+  ScanReviewWorkflowStatus,
+} from '../../shared/types/scanner.ts';
 
 interface UsageEventRecord {
   dateKey: string;
@@ -40,6 +45,7 @@ interface PersistedAiStore {
   generatedContent: Record<string, AiGeneratedContentReviewItem>;
   reports: Record<string, AiReportedResponseItem>;
   usageEvents: UsageEventRecord[];
+  savedScans: Record<string, SavedScanDocument>;
 }
 
 const STORE_FILE_PATH = path.join(os.tmpdir(), 'vidyasetu-ai-store-v1.json');
@@ -50,6 +56,7 @@ const state: PersistedAiStore = {
   generatedContent: {},
   reports: {},
   usageEvents: [],
+  savedScans: {},
 };
 
 let loaded = false;
@@ -74,6 +81,7 @@ function ensureLoaded() {
       if (parsed.generatedContent) state.generatedContent = parsed.generatedContent;
       if (parsed.reports) state.reports = parsed.reports;
       if (Array.isArray(parsed.usageEvents)) state.usageEvents = parsed.usageEvents;
+      if (parsed.savedScans) state.savedScans = parsed.savedScans;
     }
   } catch {
     // Keep clean in-memory state if temp file is unreadable
@@ -368,3 +376,124 @@ export function getAggregatedAiUsageStats(): AiUsageStatistics {
     pendingReviewGeneratedCount,
   };
 }
+
+// ---------------------------------------------------------------------------
+// Saved Scans Library (Strict UID Isolation + Explicit Admin Review Queue)
+// ---------------------------------------------------------------------------
+
+export function listStudentSavedScans(studentId: string): SavedScanDocument[] {
+  ensureLoaded();
+  return Object.values(state.savedScans)
+    .filter((s) => s.studentId === studentId)
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function getStudentSavedScan(studentId: string, scanId: string): SavedScanDocument | null {
+  ensureLoaded();
+  const scan = state.savedScans[scanId];
+  if (!scan || scan.studentId !== studentId) return null;
+  return scan;
+}
+
+export function saveOrUpdateStudentScan(
+  input: Omit<SavedScanDocument, 'id' | 'createdAt' | 'updatedAt' | 'reviewStatus'> & {
+    id?: string;
+    reviewStatus?: ScanReviewWorkflowStatus;
+  }
+): SavedScanDocument {
+  ensureLoaded();
+  const nowIso = new Date().toISOString();
+  const existing =
+    input.id && state.savedScans[input.id]?.studentId === input.studentId
+      ? state.savedScans[input.id]
+      : null;
+
+  const id = existing ? existing.id : createSafeId('scan', input.studentId.slice(0, 8));
+  const pages: SavedScanPageRecord[] = input.pages.map((p, idx) => ({
+    ...p,
+    pageNumber: idx + 1,
+  }));
+
+  // Students can only keep a scan private or submit it for admin review (never self-verify/publish)
+  const studentSafeStatus: ScanReviewWorkflowStatus =
+    input.reviewStatus === 'submitted_for_review'
+      ? 'submitted_for_review'
+      : existing &&
+        (existing.reviewStatus === 'submitted_for_review' ||
+          existing.reviewStatus === 'verified' ||
+          existing.reviewStatus === 'published') &&
+        input.reviewStatus === undefined
+      ? existing.reviewStatus
+      : 'private';
+
+  const record: SavedScanDocument = {
+    ...input,
+    id,
+    title: input.title.trim().slice(0, 160) || 'Scanned Study Notes',
+    pages,
+    reviewStatus: studentSafeStatus,
+    reviewerNotes: existing?.reviewerNotes,
+    reviewedByUid: existing?.reviewedByUid,
+    reviewedAt: existing?.reviewedAt,
+    createdAt: existing?.createdAt ?? nowIso,
+    updatedAt: nowIso,
+  };
+
+  state.savedScans[id] = record;
+  flushToDisk();
+  return record;
+}
+
+export function deleteStudentScan(studentId: string, scanId: string): boolean {
+  ensureLoaded();
+  const existing = state.savedScans[scanId];
+  if (!existing || existing.studentId !== studentId) return false;
+  delete state.savedScans[scanId];
+  flushToDisk();
+  return true;
+}
+
+export function listSubmittedScansForAdmin(): SavedScanDocument[] {
+  ensureLoaded();
+  // Strictly expose ONLY scans where students opted into submission for admin verification
+  return Object.values(state.savedScans)
+    .filter((s) => s.reviewStatus !== 'private')
+    .sort((a, b) => b.updatedAt.localeCompare(a.updatedAt));
+}
+
+export function reviewStudentScanAsAdmin(params: {
+  id: string;
+  reviewStatus: 'submitted_for_review' | 'verified' | 'rejected' | 'published';
+  correctedText?: string;
+  title?: string;
+  reviewerNotes?: string;
+  reviewedByUid: string;
+}): SavedScanDocument | null {
+  ensureLoaded();
+  const existing = state.savedScans[params.id];
+  if (!existing || existing.reviewStatus === 'private') return null;
+
+  const updated: SavedScanDocument = {
+    ...existing,
+    title:
+      typeof params.title === 'string' && params.title.trim()
+        ? params.title.trim().slice(0, 160)
+        : existing.title,
+    combinedCorrectedText:
+      typeof params.correctedText === 'string'
+        ? params.correctedText.slice(0, 40000)
+        : existing.combinedCorrectedText,
+    reviewStatus: params.reviewStatus,
+    reviewerNotes:
+      typeof params.reviewerNotes === 'string'
+        ? params.reviewerNotes.slice(0, 600)
+        : existing.reviewerNotes,
+    reviewedByUid: params.reviewedByUid,
+    reviewedAt: new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
+  };
+  state.savedScans[params.id] = updated;
+  flushToDisk();
+  return updated;
+}
+

@@ -39,6 +39,7 @@ export type AudioDashboardTab =
   | 'pyq'
   | 'practice'
   | 'tests'
+  | 'scanner'
   | 'planner'
   | 'bookmarks'
   | 'history'
@@ -52,6 +53,7 @@ export type StudentSectionId =
   | 'notes'
   | 'pyq'
   | 'practice'
+  | 'scanner'
   | 'ai_teacher'
   | 'profile'
   | 'settings';

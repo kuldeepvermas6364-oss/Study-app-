@@ -1,5 +1,6 @@
 import {
   AlertTriangle,
+  Bookmark,
   BookOpen,
   CheckCircle2,
   Copy,
@@ -27,6 +28,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   clearStudentAiConversations,
+  createStudentBookmark,
   deleteStudentAiConversation,
   fetchAiServiceStatus,
   fetchStudentAiConversations,
@@ -94,6 +96,7 @@ interface AiStudyAssistantProps {
   initialMaterialContext?: {
     title: string;
     text: string;
+    toolMode?: AiToolMode;
   } | null;
   initialQuestionContext?: PyqQuestion | null;
   audioState: CoordinatedAudioState;
@@ -178,7 +181,9 @@ export function AiStudyAssistant({
   const [statusError, setStatusError] = useState<string | null>(null);
 
   const [toolMode, setToolMode] = useState<AiToolMode>(
-    initialQuestionContext ? 'question_explainer' : initialMaterialContext ? 'doubt_solver' : 'chat'
+    initialQuestionContext
+      ? 'question_explainer'
+      : initialMaterialContext?.toolMode ?? (initialMaterialContext ? 'doubt_solver' : 'chat')
   );
   const [subjectId, setSubjectId] = useState<string>(initialSubjectId || subjects[0]?.id || '');
   const [chapterId, setChapterId] = useState<string>(initialChapterId || '');
@@ -215,6 +220,7 @@ export function AiStudyAssistant({
     tool: AiToolMode;
   } | null>(null);
   const [copiedId, setCopiedId] = useState<string>('');
+  const [bookmarkedMsgIds, setBookmarkedMsgIds] = useState<Record<string, boolean>>({});
   const [reportingMsgId, setReportingMsgId] = useState<string>('');
   const [reportReason, setReportReason] = useState<string>('');
   const [reportNotice, setReportNotice] = useState<string>('');
@@ -237,7 +243,7 @@ export function AiStudyAssistant({
   useEffect(() => {
     if (initialMaterialContext?.text) {
       setPastedMaterial(initialMaterialContext.text);
-      setToolMode('doubt_solver');
+      setToolMode(initialMaterialContext.toolMode ?? 'doubt_solver');
     }
   }, [initialMaterialContext]);
 
@@ -523,6 +529,33 @@ export function AiStudyAssistant({
       window.setTimeout(() => setCopiedId(''), 2200);
     } catch {
       setRequestError('Clipboard copy failed in this browser.');
+    }
+  };
+
+  const handleBookmarkMessage = async (msg: AiChatMessage) => {
+    const token = await getFreshToken();
+    if (!token) {
+      onAnnounce('Sign in to bookmark AI explanations.', 'navigation');
+      onOpenProfile();
+      return;
+    }
+    try {
+      const firstLine = msg.text.split('\n').find((l) => l.trim()) || 'AI Teacher Explanation';
+      await createStudentBookmark(token, {
+        resourceType: 'ai_explanation',
+        resourceId: msg.id,
+        title: `AI Teacher: ${firstLine.replace(/^#+\s*/, '').slice(0, 80)}`,
+        subjectId: subjectId || undefined,
+        chapterId: chapterId || undefined,
+        topicId: topicId || undefined,
+        subjectName: activeSubject?.name,
+        chapterTitle: activeChapter ? `Ch ${activeChapter.chapterNumber}: ${activeChapter.title}` : undefined,
+        snippet: msg.text.slice(0, 220),
+      });
+      setBookmarkedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
+      onAnnounce('Saved AI Teacher explanation to your bookmarks.', 'navigation');
+    } catch (err: unknown) {
+      setRequestError(err instanceof Error ? err.message : 'Unable to bookmark AI explanation.');
     }
   };
 
@@ -1303,6 +1336,10 @@ export function AiStudyAssistant({
                           <Button variant="secondary" onClick={() => void handleCopyMessage(msg)}>
                             <Copy className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </Button>
+                          <Button variant="secondary" onClick={() => void handleBookmarkMessage(msg)}>
+                            <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>{bookmarkedMsgIds[msg.id] ? 'Bookmarked' : 'Bookmark'}</span>
                           </Button>
                           <button
                             type="button"

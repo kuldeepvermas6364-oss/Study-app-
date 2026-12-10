@@ -1,12 +1,14 @@
-import { AlertTriangle, CheckCircle2, RefreshCw, ShieldCheck, Sparkles, XCircle } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, RefreshCw, ShieldCheck, Sparkles, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   fetchAdminAiOverview,
+  fetchAdminScannerSubmissions,
   reviewAdminAiGeneratedItem,
   reviewAdminAiReport,
+  reviewAdminScannerSubmission,
   updateAdminAiConfig,
 } from '../../services/apiClient.ts';
-import { canManageAppSettings, canVerifyContent } from '../../shared/domain/rbac.ts';
+import { canManageAppSettings, canPublishContent, canVerifyContent } from '../../shared/domain/rbac.ts';
 import type { AdminRole } from '../../shared/types/academic.ts';
 import type {
   AiContentReviewStatus,
@@ -16,6 +18,7 @@ import type {
   AiToolMode,
   AiUsageStatistics,
 } from '../../shared/types/ai.ts';
+import type { SavedScanDocument } from '../../shared/types/scanner.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { StatusTag } from './AdminSharedUi.tsx';
@@ -49,17 +52,32 @@ export function AdminAiManager({
   const [stats, setStats] = useState<AiUsageStatistics | null>(null);
   const [generatedContent, setGeneratedContent] = useState<AiGeneratedContentReviewItem[]>([]);
   const [reports, setReports] = useState<AiReportedResponseItem[]>([]);
+  const [scanSubmissions, setScanSubmissions] = useState<SavedScanDocument[]>([]);
+  const [scanEdits, setScanEdits] = useState<Record<string, { title: string; correctedText: string; reviewerNotes: string }>>({});
 
   const loadOverview = useCallback(async () => {
     if (!token) return;
     setLoading(true);
     try {
-      const res = await fetchAdminAiOverview(token);
+      const [res, scansRes] = await Promise.all([
+        fetchAdminAiOverview(token),
+        fetchAdminScannerSubmissions(token).catch(() => ({ submissions: [] as SavedScanDocument[] })),
+      ]);
       setConfigured(res.configured);
       setConfig(res.config);
       setStats(res.stats);
       setGeneratedContent(res.generatedContent);
       setReports(res.reports);
+      setScanSubmissions(scansRes.submissions);
+      const nextEdits: Record<string, { title: string; correctedText: string; reviewerNotes: string }> = {};
+      for (const s of scansRes.submissions) {
+        nextEdits[s.id] = {
+          title: s.title,
+          correctedText: s.combinedCorrectedText || s.combinedOriginalText,
+          reviewerNotes: s.reviewerNotes || '',
+        };
+      }
+      setScanEdits(nextEdits);
     } catch (err: unknown) {
       onFeedback(
         err instanceof Error ? err.message : 'Unable to load AI governance overview.',
@@ -76,6 +94,7 @@ export function AdminAiManager({
 
   const canConfigure = canManageAppSettings(adminRole);
   const canReview = canVerifyContent(adminRole);
+  const canPublish = canPublishContent(adminRole);
 
   const handleSaveConfig = async () => {
     if (!config || !canConfigure) return;
@@ -116,6 +135,29 @@ export function AdminAiManager({
       onFeedback(`Marked AI response report as "${status}".`);
     } catch (err: unknown) {
       onFeedback(err instanceof Error ? err.message : 'Unable to update report.', true);
+    }
+  };
+
+  const handleReviewScanSubmission = async (
+    id: string,
+    reviewStatus: 'verified' | 'rejected' | 'published'
+  ) => {
+    if (!canReview) return;
+    const draft = scanEdits[id];
+    try {
+      const res = await reviewAdminScannerSubmission(token, id, {
+        reviewStatus,
+        title: draft?.title,
+        correctedText: draft?.correctedText,
+        reviewerNotes: draft?.reviewerNotes,
+      });
+      setScanSubmissions((prev) => prev.map((s) => (s.id === id ? res.submission : s)));
+      onFeedback(`Updated submitted scan "${res.submission.title}" to "${reviewStatus}".`);
+    } catch (err: unknown) {
+      onFeedback(
+        err instanceof Error ? err.message : 'Unable to update submitted scan.',
+        true
+      );
     }
   };
 
@@ -422,6 +464,132 @@ export function AdminAiManager({
                 )}
               </div>
             ))}
+          </div>
+        )}
+      </SurfacePanel>
+
+      {/* Submitted Student Scans & OCR Review */}
+      <SurfacePanel highContrast={highContrast} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+            <Camera className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            <span>Submitted Student Scans &amp; OCR Verification ({scanSubmissions.length})</span>
+          </h3>
+          <span className="text-xs text-slate-500 dark:text-slate-400">
+            Only scans explicitly submitted by students appear here; private scans remain hidden.
+          </span>
+        </div>
+
+        {scanSubmissions.length === 0 ? (
+          <p className="text-xs text-slate-500 dark:text-slate-400">
+            No student scans have been submitted for admin OCR verification yet.
+          </p>
+        ) : (
+          <div className="space-y-4">
+            {scanSubmissions.map((sub) => {
+              const draft = scanEdits[sub.id] ?? {
+                title: sub.title,
+                correctedText: sub.combinedCorrectedText || sub.combinedOriginalText,
+                reviewerNotes: sub.reviewerNotes || '',
+              };
+              return (
+                <div
+                  key={sub.id}
+                  className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3 text-xs"
+                >
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="font-bold text-sm text-slate-900 dark:text-slate-100">
+                        {sub.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                        Class {sub.classLevel} · {sub.subjectName || sub.inferredSubject || 'Subject'} ·{' '}
+                        {sub.pages.length} {sub.pages.length === 1 ? 'page' : 'pages'} · Language:{' '}
+                        {sub.language === 'hi' ? 'Hindi' : 'English'}
+                      </p>
+                    </div>
+                    <StatusTag status={sub.reviewStatus} />
+                  </div>
+
+                  {sub.pages.length > 0 && (
+                    <div className="flex flex-wrap gap-2">
+                      {sub.pages.map((pg) => (
+                        <img
+                          key={pg.pageNumber}
+                          src={pg.imageDataUrl}
+                          alt={`Submitted scan ${sub.title} page ${pg.pageNumber}`}
+                          className="h-32 w-auto rounded border border-slate-300 dark:border-slate-700 object-contain bg-slate-100 dark:bg-slate-950"
+                        />
+                      ))}
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-1 lg:grid-cols-2 gap-3">
+                    <div>
+                      <p className="font-semibold mb-1">Original Extracted OCR Text</p>
+                      <pre className="p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 whitespace-pre-wrap max-h-40 overflow-y-auto">
+                        {sub.combinedOriginalText || 'No original OCR text recorded.'}
+                      </pre>
+                    </div>
+                    <div>
+                      <label
+                        htmlFor={`admin-scan-edit-${sub.id}`}
+                        className="block font-semibold mb-1"
+                      >
+                        Corrected OCR Text (Admin Editable)
+                      </label>
+                      <textarea
+                        id={`admin-scan-edit-${sub.id}`}
+                        rows={5}
+                        disabled={!canReview}
+                        value={draft.correctedText}
+                        onChange={(e) =>
+                          setScanEdits((prev) => ({
+                            ...prev,
+                            [sub.id]: { ...draft, correctedText: e.target.value },
+                          }))
+                        }
+                        className="w-full p-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                      />
+                    </div>
+                  </div>
+
+                  {sub.aiExplanationMarkdown && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 bg-slate-50/60 dark:bg-slate-900/40">
+                      <p className="font-semibold mb-1">AI Visual Explanation Attached</p>
+                      <p className="line-clamp-3 whitespace-pre-wrap text-slate-700 dark:text-slate-300">
+                        {sub.aiExplanationMarkdown}
+                      </p>
+                    </div>
+                  )}
+
+                  {canReview && (
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button
+                        variant="secondary"
+                        onClick={() => void handleReviewScanSubmission(sub.id, 'verified')}
+                      >
+                        Verify &amp; Save OCR
+                      </Button>
+                      {canPublish && (
+                        <Button
+                          variant="primary"
+                          onClick={() => void handleReviewScanSubmission(sub.id, 'published')}
+                        >
+                          Approve &amp; Publish
+                        </Button>
+                      )}
+                      <Button
+                        variant="secondary"
+                        onClick={() => void handleReviewScanSubmission(sub.id, 'rejected')}
+                      >
+                        Reject
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
           </div>
         )}
       </SurfacePanel>

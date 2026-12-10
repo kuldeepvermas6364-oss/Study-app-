@@ -23,6 +23,7 @@ export interface VerifiedTokenIdentity {
   email: string;
   emailVerified: boolean;
   fullName: string;
+  photoUrl?: string | null;
   bearerToken: string;
 }
 
@@ -64,12 +65,16 @@ export async function verifyFirebaseIdToken(
     typeof payload.name === 'string' && payload.name.trim()
       ? payload.name.trim()
       : email.split('@')[0] || 'User';
+  const photoUrl =
+    typeof payload.picture === 'string' && /^https?:\/\//i.test(payload.picture)
+      ? payload.picture
+      : null;
 
   if (!uid || !email) {
     throw new Error('Token missing subject or email claim.');
   }
 
-  return { uid, email, emailVerified, fullName, bearerToken: token };
+  return { uid, email, emailVerified, fullName, photoUrl, bearerToken: token };
 }
 
 export async function resolveAdminRole(

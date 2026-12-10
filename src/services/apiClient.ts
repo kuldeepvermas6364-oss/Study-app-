@@ -29,7 +29,6 @@ import type {
   RichTestAttemptRecord,
   StudentAccountRecord,
   StudentAccountStatus,
-  StudentBookmark,
   StudentProgressRecord,
   StudentQuestionResponse,
   StudyNote,
@@ -56,6 +55,24 @@ import type {
   AiToolMode,
   AiUsageStatistics,
 } from '../shared/types/ai.ts';
+import type {
+  SavedScanDocument,
+  SavedScanPageRecord,
+  ScanCaptureCategory,
+  ScannedPageOcrResult,
+  ScanVisualSolveResponse,
+} from '../shared/types/scanner.ts';
+import type {
+  AdminAggregateStudentReport,
+  BookmarkResourceType,
+  ExtendedStudentProfile,
+  LearningActivityEvent,
+  LearningActivityType,
+  PreferredStudyLanguage,
+  RichStudentBookmark,
+  StudentDashboardPayload,
+  StudentPrivacySettings,
+} from '../shared/types/student.ts';
 
 export interface PlatformHealthResponse {
   status: string;
@@ -253,7 +270,7 @@ export async function probeAdminAuthGuard(): Promise<{
 
 export async function fetchStudentProfile(
   token: string
-): Promise<{ profile: StudentAccountRecord }> {
+): Promise<{ profile: ExtendedStudentProfile }> {
   return apiJson('/api/student/profile', { headers: authHeaders(token) });
 }
 
@@ -265,13 +282,71 @@ export async function updateStudentProfile(
     boardId?: string;
     classLevel?: ClassLevel;
     streamId?: string;
+    selectedSubjectIds?: string[];
+    preferredLanguage?: PreferredStudyLanguage;
+    privacySettings?: Partial<StudentPrivacySettings>;
   }
-): Promise<{ profile: StudentAccountRecord }> {
+): Promise<{ profile: ExtendedStudentProfile }> {
   return apiJson('/api/student/profile', {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
   });
+}
+
+export async function fetchStudentDashboard(token: string): Promise<StudentDashboardPayload> {
+  return apiJson('/api/student/dashboard', { headers: authHeaders(token) });
+}
+
+export async function fetchStudentHistory(
+  token: string,
+  filters?: {
+    mode?: 'all' | LearningMode;
+    subjectId?: string;
+    chapterId?: string;
+    dateFrom?: string;
+    dateTo?: string;
+  }
+): Promise<{ events: LearningActivityEvent[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.mode) qs.set('mode', filters.mode);
+  if (filters?.subjectId) qs.set('subjectId', filters.subjectId);
+  if (filters?.chapterId) qs.set('chapterId', filters.chapterId);
+  if (filters?.dateFrom) qs.set('dateFrom', filters.dateFrom);
+  if (filters?.dateTo) qs.set('dateTo', filters.dateTo);
+  const query = qs.toString();
+  return apiJson(`/api/student/history${query ? `?${query}` : ''}`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function recordStudentHistoryEvent(
+  token: string,
+  payload: {
+    mode: LearningMode;
+    activityType: LearningActivityType;
+    resourceId: string;
+    title: string;
+    subjectId?: string;
+    subjectName?: string;
+    chapterId?: string;
+    chapterTitle?: string;
+    durationSeconds?: number | null;
+    progressPercent?: number | null;
+    audioPositionSeconds?: number;
+    pageNumber?: number;
+    completed?: boolean;
+  }
+): Promise<{ event: LearningActivityEvent }> {
+  return apiJson('/api/student/history', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function exportStudentData(token: string): Promise<Record<string, unknown>> {
+  return apiJson('/api/student/export', { headers: authHeaders(token) });
 }
 
 export async function fetchStudentProgress(
@@ -299,21 +374,39 @@ export async function saveStudentProgress(
 }
 
 export async function fetchStudentBookmarks(
-  token: string
-): Promise<{ bookmarks: StudentBookmark[] }> {
-  return apiJson('/api/student/bookmarks', { headers: authHeaders(token) });
+  token: string,
+  filters?: {
+    search?: string;
+    resourceType?: 'all' | BookmarkResourceType;
+    subjectId?: string;
+  }
+): Promise<{ bookmarks: RichStudentBookmark[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.resourceType) qs.set('resourceType', filters.resourceType);
+  if (filters?.subjectId) qs.set('subjectId', filters.subjectId);
+  const query = qs.toString();
+  return apiJson(`/api/student/bookmarks${query ? `?${query}` : ''}`, {
+    headers: authHeaders(token),
+  });
 }
 
 export async function createStudentBookmark(
   token: string,
   payload: {
-    resourceType: 'note' | 'pyq' | 'paper' | 'audio';
+    resourceType: BookmarkResourceType;
     resourceId: string;
     title: string;
     subjectId?: string;
     chapterId?: string;
+    topicId?: string;
+    pageNumber?: number;
+    snippet?: string;
+    subjectName?: string;
+    chapterTitle?: string;
+    referenceUrl?: string;
   }
-): Promise<{ bookmark: StudentBookmark }> {
+): Promise<{ bookmark: RichStudentBookmark; duplicatePrevented?: boolean }> {
   return apiJson('/api/student/bookmarks', {
     method: 'POST',
     headers: authHeaders(token),
@@ -1025,6 +1118,12 @@ export async function fetchAdminStudents(
   return apiJson('/api/admin/students', { headers: authHeaders(token) });
 }
 
+export async function fetchAdminStudentAggregateReport(
+  token: string
+): Promise<{ report: AdminAggregateStudentReport }> {
+  return apiJson('/api/admin/students/aggregate-progress', { headers: authHeaders(token) });
+}
+
 export async function updateAdminStudentStatus(
   token: string,
   uid: string,
@@ -1454,5 +1553,157 @@ export async function reviewAdminAiReport(
     body: JSON.stringify(payload),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Smart Camera Scanner, Multilingual OCR & Saved Scans Library
+// ---------------------------------------------------------------------------
+
+export interface ScannerServiceStatusResponse {
+  scannerAiEnabled: boolean;
+  configured: boolean;
+  maxImageBytes: number;
+}
+
+export async function fetchScannerServiceStatus(): Promise<ScannerServiceStatusResponse> {
+  return apiJson('/api/scanner/status');
+}
+
+export async function runScannerPageOcr(
+  token: string,
+  payload: {
+    imageBase64: string;
+    mimeType: string;
+    pageNumber: number;
+    category: ScanCaptureCategory;
+    language: 'en' | 'hi';
+    boardName?: string;
+    classLevel?: ClassLevel;
+    subjectName?: string;
+    chapterTitle?: string;
+  },
+  signal?: AbortSignal
+): Promise<{ pageResult: ScannedPageOcrResult; remainingQuotaToday: number }> {
+  return apiJson('/api/scanner/ocr', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export async function solveScannedQuestion(
+  token: string,
+  payload: {
+    images: Array<{ imageBase64: string; mimeType: string; pageNumber: number }>;
+    correctedOcrText: string;
+    studentQuestion?: string;
+    language: 'en' | 'hi';
+    boardId?: string;
+    boardName?: string;
+    classLevel: ClassLevel;
+    subjectId?: string;
+    subjectName?: string;
+    chapterId?: string;
+    chapterTitle?: string;
+  },
+  signal?: AbortSignal
+): Promise<{ solution: ScanVisualSolveResponse; remainingQuotaToday: number }> {
+  return apiJson('/api/scanner/solve', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+    signal,
+  });
+}
+
+export async function fetchStudentSavedScans(
+  token: string
+): Promise<{ scans: SavedScanDocument[] }> {
+  return apiJson('/api/scanner/scans', { headers: authHeaders(token) });
+}
+
+export async function saveStudentScan(
+  token: string,
+  payload: {
+    id?: string;
+    title: string;
+    boardId: string;
+    boardName?: string;
+    classLevel: ClassLevel;
+    streamId?: string;
+    subjectId?: string;
+    subjectName?: string;
+    chapterId?: string;
+    chapterTitle?: string;
+    language: 'en' | 'hi';
+    combinedOriginalText?: string;
+    combinedCorrectedText?: string;
+    aiExplanationMarkdown?: string;
+    aiSpokenSummary?: string;
+    inferredSubject?: string;
+    inferredChapter?: string;
+    pages: SavedScanPageRecord[];
+    submitForReview?: boolean;
+  }
+): Promise<{ scan: SavedScanDocument }> {
+  return apiJson('/api/scanner/scans', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateStudentSavedScan(
+  token: string,
+  id: string,
+  payload: {
+    title?: string;
+    subjectId?: string;
+    subjectName?: string;
+    chapterId?: string;
+    chapterTitle?: string;
+    combinedCorrectedText?: string;
+    aiExplanationMarkdown?: string;
+    aiSpokenSummary?: string;
+    reviewStatus?: 'private' | 'submitted_for_review';
+  }
+): Promise<{ scan: SavedScanDocument }> {
+  return apiJson(`/api/scanner/scans/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteStudentSavedScan(token: string, id: string): Promise<void> {
+  await apiJson(`/api/scanner/scans/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAdminScannerSubmissions(
+  token: string
+): Promise<{ submissions: SavedScanDocument[] }> {
+  return apiJson('/api/admin/scanner/submissions', { headers: authHeaders(token) });
+}
+
+export async function reviewAdminScannerSubmission(
+  token: string,
+  id: string,
+  payload: {
+    reviewStatus: 'submitted_for_review' | 'verified' | 'rejected' | 'published';
+    correctedText?: string;
+    title?: string;
+    reviewerNotes?: string;
+  }
+): Promise<{ submission: SavedScanDocument }> {
+  return apiJson(`/api/admin/scanner/submissions/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 
 

@@ -19,6 +19,7 @@ import {
   fetchPyqRecords,
   fetchStreams,
   fetchStudentBookmarks,
+  recordStudentHistoryEvent,
   saveStudentProgress,
   type CurriculumContentResponse,
   type PyqRecordsResponse,
@@ -39,9 +40,14 @@ import type {
   OcrProcessingStatus,
   PdfDocument,
   PyqQuestion,
-  StudentBookmark,
   StudyNote,
 } from '../../shared/types/academic.ts';
+import type {
+  BookmarkResourceType,
+  LearningActivityEvent,
+  LearningActivityType,
+  RichStudentBookmark,
+} from '../../shared/types/student.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
@@ -51,6 +57,7 @@ import { NotesReader } from '../student/NotesReader.tsx';
 import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
+import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
 import { StudentSectionNav } from '../student/StudentSectionNav.tsx';
 
@@ -112,7 +119,7 @@ export function NormalLearningDashboard({
   const [streams, setStreams] = useState<AcademicStream[]>([]);
   const [contentState, setContentState] = useState<CurriculumContentResponse | null>(null);
   const [pyqState, setPyqState] = useState<PyqRecordsResponse | null>(null);
-  const [bookmarks, setBookmarks] = useState<StudentBookmark[]>([]);
+  const [bookmarks, setBookmarks] = useState<RichStudentBookmark[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [previewPdf, setPreviewPdf] = useState<{
@@ -122,6 +129,9 @@ export function NormalLearningDashboard({
     ocrPages?: OcrPageExtraction[];
     ocrStatus?: OcrProcessingStatus;
     allowDownload?: boolean;
+    initialPage?: number;
+    subjectId?: string;
+    chapterId?: string;
   } | null>(null);
   const [quickAiOpen, setQuickAiOpen] = useState(false);
   const [aiSubjectId, setAiSubjectId] = useState<string>('');
@@ -129,6 +139,7 @@ export function NormalLearningDashboard({
   const [aiMaterialContext, setAiMaterialContext] = useState<{
     title: string;
     text: string;
+    toolMode?: 'chat' | 'concept_explainer' | 'notes_generator' | 'question_explainer' | 'doubt_solver' | 'practice_generator';
   } | null>(null);
   const [aiQuestionContext, setAiQuestionContext] = useState<PyqQuestion | null>(null);
 
@@ -220,6 +231,40 @@ export function NormalLearningDashboard({
     };
   }, [user, getFreshToken]);
 
+  const logNormalActivity = (params: {
+    activityType: LearningActivityType;
+    resourceId: string;
+    title: string;
+    subjectId?: string;
+    chapterId?: string;
+    pageNumber?: number;
+    completed?: boolean;
+    progressPercent?: number | null;
+  }) => {
+    if (!user) return;
+    const subName = publishedSubjects.find((s) => s.id === params.subjectId)?.name;
+    const ch = publishedChapters.find((c) => c.id === params.chapterId);
+    getFreshToken()
+      .then((tok) =>
+        tok
+          ? recordStudentHistoryEvent(tok, {
+              mode: 'normal',
+              activityType: params.activityType,
+              resourceId: params.resourceId,
+              title: params.title,
+              subjectId: params.subjectId ?? '',
+              subjectName: subName,
+              chapterId: params.chapterId ?? '',
+              chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+              pageNumber: params.pageNumber,
+              completed: params.completed,
+              progressPercent: params.progressPercent,
+            })
+          : null
+      )
+      .catch(() => {});
+  };
+
   const handleOpenNotePdf = (note: StudyNote) => {
     if (!note.documentAssetId) return;
     setPreviewPdf({
@@ -227,15 +272,26 @@ export function NormalLearningDashboard({
       title: note.title,
       extractedOcrText: note.contentMarkdown,
       allowDownload: true,
+      subjectId: note.subjectId,
+      chapterId: note.chapterId,
+    });
+    logNormalActivity({
+      activityType: 'pdf_viewed',
+      resourceId: note.documentAssetId,
+      title: note.title,
+      subjectId: note.subjectId,
+      chapterId: note.chapterId,
+      pageNumber: 1,
     });
   };
 
   const handleToggleBookmark = async (
-    resourceType: 'note' | 'pyq',
+    resourceType: BookmarkResourceType,
     resourceId: string,
     title: string,
     subjectId: string,
-    chapterId: string
+    chapterId: string,
+    extra?: { pageNumber?: number; snippet?: string }
   ) => {
     const token = await getFreshToken();
     if (!token) {
@@ -243,22 +299,133 @@ export function NormalLearningDashboard({
       onSelectSection('profile');
       return;
     }
-    const existing = bookmarks.find((b) => b.resourceType === resourceType && b.resourceId === resourceId);
+    const existing = bookmarks.find(
+      (b) =>
+        b.resourceType === resourceType &&
+        b.resourceId === resourceId &&
+        (resourceType !== 'pdf_page' || b.pageNumber === extra?.pageNumber)
+    );
     if (existing) {
       await deleteStudentBookmark(token, existing.id);
       setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
       onAnnounce(`Removed bookmark for ${title}.`, 'navigation');
     } else {
+      const subName = publishedSubjects.find((s) => s.id === subjectId)?.name;
+      const ch = publishedChapters.find((c) => c.id === chapterId);
       const res = await createStudentBookmark(token, {
         resourceType,
         resourceId,
         title,
         subjectId,
         chapterId,
+        pageNumber: extra?.pageNumber,
+        snippet: extra?.snippet,
+        subjectName: subName,
+        chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
       });
       setBookmarks((prev) => [res.bookmark, ...prev.filter((b) => b.id !== res.bookmark.id)]);
-      onAnnounce(`Bookmarked ${title}.`, 'navigation');
+      onAnnounce(
+        res.duplicatePrevented ? `${title} is already bookmarked.` : `Bookmarked ${title}.`,
+        'navigation'
+      );
     }
+  };
+
+  const handleOpenBookmarkTarget = (bm: RichStudentBookmark) => {
+    if (bm.resourceType === 'pdf' || bm.resourceType === 'pdf_page' || bm.resourceType === 'paper') {
+      const matchedDoc = publishedPdfDocuments.find(
+        (d) => d.pdfAssetId === bm.resourceId || d.id === bm.resourceId
+      );
+      const matchedPaper = verifiedPapers.find(
+        (p) => p.pdfAssetId === bm.resourceId || p.id === bm.resourceId
+      );
+      if (matchedDoc) {
+        setPreviewPdf({
+          assetId: matchedDoc.pdfAssetId,
+          title: matchedDoc.title,
+          extractedOcrText: matchedDoc.extractedText,
+          ocrPages: matchedDoc.ocrPages,
+          ocrStatus: matchedDoc.ocrStatus,
+          allowDownload: matchedDoc.allowDownload,
+          initialPage: bm.pageNumber ?? 1,
+          subjectId: matchedDoc.subjectId,
+          chapterId: matchedDoc.chapterId ?? undefined,
+        });
+        return;
+      }
+      if (matchedPaper) {
+        setPreviewPdf({
+          assetId: matchedPaper.pdfAssetId,
+          title: matchedPaper.title,
+          initialPage: bm.pageNumber ?? 1,
+          subjectId: matchedPaper.subjectId,
+        });
+        return;
+      }
+      if (bm.resourceId) {
+        setPreviewPdf({
+          assetId: bm.resourceId,
+          title: bm.title,
+          initialPage: bm.pageNumber ?? 1,
+          subjectId: bm.subjectId,
+          chapterId: bm.chapterId,
+        });
+        return;
+      }
+    }
+    if (bm.resourceType === 'pyq') {
+      onSelectSection('pyq');
+      return;
+    }
+    if (bm.resourceType === 'chapter' || bm.resourceType === 'topic') {
+      onSelectSection('subjects');
+      return;
+    }
+    if (bm.resourceType === 'ai_explanation' || bm.resourceType === 'explanation') {
+      if (bm.snippet) {
+        setAiMaterialContext({ title: bm.title, text: bm.snippet });
+      }
+      onSelectSection('ai_teacher');
+      return;
+    }
+    onSelectSection('notes');
+  };
+
+  const handleResumeActivity = (ev: LearningActivityEvent) => {
+    if (ev.activityType === 'pdf_viewed') {
+      const matchedDoc = publishedPdfDocuments.find(
+        (d) => d.pdfAssetId === ev.resourceId || d.id === ev.resourceId
+      );
+      if (matchedDoc) {
+        setPreviewPdf({
+          assetId: matchedDoc.pdfAssetId,
+          title: matchedDoc.title,
+          extractedOcrText: matchedDoc.extractedText,
+          ocrPages: matchedDoc.ocrPages,
+          ocrStatus: matchedDoc.ocrStatus,
+          allowDownload: matchedDoc.allowDownload,
+          initialPage: ev.pageNumber ?? 1,
+          subjectId: matchedDoc.subjectId,
+          chapterId: matchedDoc.chapterId ?? undefined,
+        });
+        return;
+      }
+      onSelectSection('notes');
+      return;
+    }
+    if (ev.activityType === 'pyq_attempted') {
+      onSelectSection('pyq');
+      return;
+    }
+    if (ev.activityType === 'test_completed') {
+      onSelectSection('practice');
+      return;
+    }
+    if (ev.activityType === 'chapter_studied' || ev.activityType === 'chapter_completed') {
+      onSelectSection('subjects');
+      return;
+    }
+    onSelectSection('notes');
   };
 
   const handleListenWithProgress = (
@@ -273,6 +440,13 @@ export function NormalLearningDashboard({
     startSegmentIndex?: number
   ) => {
     onStartAudio(trackId, title, text, audioUrl, sourceType, segments, startSegmentIndex);
+    logNormalActivity({
+      activityType: sourceType === 'pyq' ? 'pyq_attempted' : 'audio_played',
+      resourceId: trackId,
+      title,
+      subjectId,
+      chapterId,
+    });
     if (user && subjectId && chapterId) {
       getFreshToken()
         .then((tok) =>
@@ -299,6 +473,25 @@ export function NormalLearningDashboard({
           ocrPages={previewPdf.ocrPages}
           ocrStatus={previewPdf.ocrStatus}
           allowDownload={previewPdf.allowDownload}
+          initialPage={previewPdf.initialPage}
+          bookmarkedPages={bookmarks
+            .filter(
+              (b) =>
+                b.resourceType === 'pdf_page' &&
+                b.resourceId === previewPdf.assetId &&
+                typeof b.pageNumber === 'number'
+            )
+            .map((b) => b.pageNumber!)}
+          onBookmarkPage={(pageNumber) =>
+            void handleToggleBookmark(
+              'pdf_page',
+              previewPdf.assetId,
+              `${previewPdf.title} (Page ${pageNumber})`,
+              previewPdf.subjectId ?? '',
+              previewPdf.chapterId ?? '',
+              { pageNumber }
+            )
+          }
           ttsEnabled={prefs.ttsEnabled}
           audioStatus={audioState.status}
           activeAudioId={audioState.activeTrackId}
@@ -643,15 +836,35 @@ export function NormalLearningDashboard({
                           <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
                             Chapters ({subChapters.length})
                           </p>
-                          <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300">
+                          <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
                             {subChapters.map((ch) => {
                               const topicsCount = publishedTopics.filter(
                                 (t) => t.chapterId === ch.id
                               ).length;
+                              const isBookmarked = bookmarks.some(
+                                (b) => b.resourceType === 'chapter' && b.resourceId === ch.id
+                              );
                               return (
-                                <li key={ch.id}>
-                                  Ch {ch.chapterNumber}: {ch.title}
-                                  {topicsCount > 0 ? ` (${topicsCount} topics)` : ''}
+                                <li key={ch.id} className="flex items-center justify-between gap-2">
+                                  <span>
+                                    Ch {ch.chapterNumber}: {ch.title}
+                                    {topicsCount > 0 ? ` (${topicsCount} topics)` : ''}
+                                  </span>
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      void handleToggleBookmark(
+                                        'chapter',
+                                        ch.id,
+                                        `Ch ${ch.chapterNumber}: ${ch.title}`,
+                                        sub.id,
+                                        ch.id
+                                      )
+                                    }
+                                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+                                  >
+                                    {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                                  </button>
                                 </li>
                               );
                             })}
@@ -713,7 +926,7 @@ export function NormalLearningDashboard({
                     <div className="flex flex-wrap items-center gap-2">
                       <Button
                         variant="secondary"
-                        onClick={() =>
+                        onClick={() => {
                           setPreviewPdf({
                             assetId: doc.pdfAssetId,
                             title: doc.title,
@@ -721,11 +934,42 @@ export function NormalLearningDashboard({
                             ocrPages: doc.ocrPages,
                             ocrStatus: doc.ocrStatus,
                             allowDownload: doc.allowDownload,
-                          })
-                        }
+                            subjectId: doc.subjectId,
+                            chapterId: doc.chapterId ?? undefined,
+                          });
+                          logNormalActivity({
+                            activityType: 'pdf_viewed',
+                            resourceId: doc.pdfAssetId,
+                            title: doc.title,
+                            subjectId: doc.subjectId,
+                            chapterId: doc.chapterId ?? undefined,
+                            pageNumber: 1,
+                          });
+                        }}
                       >
                         <Eye className="w-4 h-4" aria-hidden="true" />
                         <span>Open PDF</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          void handleToggleBookmark(
+                            'pdf',
+                            doc.pdfAssetId,
+                            doc.title,
+                            doc.subjectId,
+                            doc.chapterId ?? ''
+                          )
+                        }
+                      >
+                        <Bookmark className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {bookmarks.some(
+                            (b) => b.resourceType === 'pdf' && b.resourceId === doc.pdfAssetId
+                          )
+                            ? 'Bookmarked'
+                            : 'Bookmark'}
+                        </span>
                       </Button>
                       <Button
                         variant="secondary"
@@ -999,6 +1243,45 @@ export function NormalLearningDashboard({
         />
       )}
 
+      {/* SMART CAMERA SCANNER */}
+      {activeSection === 'scanner' && (
+        <SmartScannerWorkspace
+          mode="normal"
+          prefs={prefs}
+          highContrast={highContrast}
+          boards={boards}
+          subjects={publishedSubjects}
+          chapters={publishedChapters}
+          notes={publishedNotes}
+          selectedBoardId={selectedBoardId}
+          selectedClass={selectedClass}
+          selectedStreamId={selectedStreamId}
+          audioState={audioState}
+          onStartAudio={(id, title, text, audioUrl, sourceType, segments) =>
+            onStartAudio(id, title, text, audioUrl, sourceType ?? 'ocr', segments)
+          }
+          onPauseAudio={onPauseAudio}
+          onStopAudio={onStopAudio}
+          onPreviousParagraph={onPreviousParagraph}
+          onNextParagraph={onNextParagraph}
+          onRepeatParagraph={onRepeatParagraph}
+          onSendToAiAssistant={(payload) => {
+            setAiSubjectId(payload.subjectId ?? '');
+            setAiChapterId(payload.chapterId ?? '');
+            setAiQuestionContext(null);
+            setAiMaterialContext({
+              title: payload.title,
+              text: payload.materialText,
+              toolMode: payload.toolMode,
+            });
+            onSelectSection('ai_teacher');
+            onAnnounce('Opened AI Study Assistant with scanned material.', 'navigation');
+          }}
+          onOpenProfile={() => onSelectSection('profile')}
+          onAnnounce={onAnnounce}
+        />
+      )}
+
       {/* AI TEACHER DEDICATED SECTION */}
       {activeSection === 'ai_teacher' && (
         <AiStudyAssistant
@@ -1121,9 +1404,21 @@ export function NormalLearningDashboard({
           selectedClass={selectedClass}
           selectedBoardId={selectedBoardId}
           selectedStreamId={selectedStreamId}
+          boards={boards}
+          streams={streams}
+          subjects={publishedSubjects}
+          chapters={publishedChapters}
           onSyncClass={onSelectClass}
           onSyncBoard={onSelectBoard}
           onSyncStream={onSelectStream}
+          onSyncLanguage={(lang) =>
+            onUpdatePrefs({
+              ...prefs,
+              speechLanguage: lang === 'hi' ? 'hi-IN' : 'en-IN',
+            })
+          }
+          onOpenBookmarkTarget={handleOpenBookmarkTarget}
+          onResumeActivity={handleResumeActivity}
           onAnnounce={onAnnounce}
         />
       )}

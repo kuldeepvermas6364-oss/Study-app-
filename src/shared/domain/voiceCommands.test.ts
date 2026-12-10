@@ -95,5 +95,10 @@ test('parses playback speed, answer selection, and confirmation-gated actions', 
   assert.equal(aiTeacherTab.intent, 'OPEN_SECTION');
   assert.equal(aiTeacherTab.targetSection, 'ai_teacher');
   assert.equal(aiTeacherTab.targetAudioTab, 'ai_teacher');
+
+  const scannerTab = parseVoiceCommand('Open Scanner');
+  assert.equal(scannerTab.intent, 'OPEN_SECTION');
+  assert.equal(scannerTab.targetSection, 'scanner');
+  assert.equal(scannerTab.targetAudioTab, 'scanner');
 });
 

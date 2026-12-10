@@ -22,6 +22,7 @@ export type VoiceCommandContext =
   | 'pyq'
   | 'practice'
   | 'tests'
+  | 'scanner'
   | 'planner'
   | 'bookmarks'
   | 'history'
@@ -38,6 +39,7 @@ export const SUPPORTED_VOICE_COMMAND_EXAMPLES: readonly string[] = [
   'Open PYQs',
   'Open Practice Questions',
   'Open Tests',
+  'Open Scanner',
   'Open Study Planner',
   'Open Bookmarks',
   'Open Learning History',
@@ -73,6 +75,9 @@ const SECTION_KEYWORDS: Record<string, StudentSectionId> = {
   practice: 'practice',
   tests: 'practice',
   test: 'practice',
+  scanner: 'scanner',
+  scan: 'scanner',
+  camera: 'scanner',
   profile: 'profile',
   settings: 'settings',
 };
@@ -127,6 +132,12 @@ const AUDIO_TAB_ALIASES: Array<{ patterns: RegExp[]; tab: AudioDashboardTab; sec
     tab: 'tests',
     section: 'practice',
     label: 'Tests',
+  },
+  {
+    patterns: [/smart\s+scanner/, /camera\s+scanner/, /^scanner$/, /^scan$/, /scan\s+page/],
+    tab: 'scanner',
+    section: 'scanner',
+    label: 'Smart Scanner',
   },
   {
     patterns: [/study\s+planner/, /planner/, /study\s+plan/],

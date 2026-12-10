@@ -30,6 +30,7 @@ import {
 import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
+  createStudentBookmark,
   createStudentStudyPlan,
   deleteStudentBookmark,
   deleteStudentStudyPlan,
@@ -39,9 +40,11 @@ import {
   fetchPyqRecords,
   fetchStreams,
   fetchStudentBookmarks,
+  fetchStudentHistory,
   fetchStudentProgress,
   fetchStudentStudyPlans,
   fetchStudentTestAttempts,
+  recordStudentHistoryEvent,
   saveStudentProgress,
   updateStudentStudyPlan,
   type CurriculumContentResponse,
@@ -78,7 +81,6 @@ import type {
   EducationBoard,
   OcrPageExtraction,
   OcrProcessingStatus,
-  StudentBookmark,
   StudentProgressRecord,
   StudyPlanItem,
   TestAttempt,
@@ -92,6 +94,11 @@ import type {
   PlaybackSpeed,
   StudentSectionId,
 } from '../../shared/types/accessibility.ts';
+import type {
+  BookmarkResourceType,
+  LearningActivityEvent,
+  RichStudentBookmark,
+} from '../../shared/types/student.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
@@ -102,6 +109,7 @@ import { NotesReader } from '../student/NotesReader.tsx';
 import { PdfReaderModal } from '../student/PdfReaderModal.tsx';
 import { PracticeTestsSection } from '../student/PracticeTestsSection.tsx';
 import { SettingsPanel } from '../student/SettingsPanel.tsx';
+import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
 
 interface AudioNavEntry {
@@ -119,6 +127,7 @@ const AUDIO_NAV_ITEMS: readonly AudioNavEntry[] = [
   { id: 'pyq', label: 'Previous Year Questions' },
   { id: 'practice', label: 'Practice Questions' },
   { id: 'tests', label: 'Tests' },
+  { id: 'scanner', label: 'Smart Scanner' },
   { id: 'ai_teacher', label: 'AI Study Assistant' },
   { id: 'planner', label: 'Study Planner' },
   { id: 'bookmarks', label: 'Bookmarks' },
@@ -136,6 +145,8 @@ function mapSectionToAudioTab(section: StudentSectionId): AudioDashboardTab {
       return 'pyq';
     case 'practice':
       return 'tests';
+    case 'scanner':
+      return 'scanner';
     case 'ai_teacher':
       return 'ai_teacher';
     case 'settings':
@@ -152,6 +163,7 @@ function mapAudioTabToVoiceContext(tab: AudioDashboardTab): VoiceCommandContext 
   if (tab === 'pyq') return 'pyq';
   if (tab === 'practice') return 'practice';
   if (tab === 'tests') return 'tests';
+  if (tab === 'scanner') return 'scanner';
   if (tab === 'ai_teacher') return 'ai_teacher';
   if (tab === 'subjects') return 'subjects';
   if (tab === 'audio_lessons') return 'audio_lessons';
@@ -247,7 +259,8 @@ export function AudioLearningDashboard({
 
   // Student cloud data (unified single student account)
   const [progressRecords, setProgressRecords] = useState<StudentProgressRecord[]>([]);
-  const [bookmarks, setBookmarks] = useState<StudentBookmark[]>([]);
+  const [bookmarks, setBookmarks] = useState<RichStudentBookmark[]>([]);
+  const [historyEvents, setHistoryEvents] = useState<LearningActivityEvent[]>([]);
   const [studyPlans, setStudyPlans] = useState<StudyPlanItem[]>([]);
   const [attempts, setAttempts] = useState<TestAttempt[]>([]);
   const [newGoalTitle, setNewGoalTitle] = useState('');
@@ -272,6 +285,8 @@ export function AudioLearningDashboard({
     ocrStatus?: OcrProcessingStatus;
     allowDownload?: boolean;
     initialPage?: number;
+    subjectId?: string;
+    chapterId?: string;
   } | null>(null);
 
   // Voice commands & confirmation state
@@ -285,6 +300,11 @@ export function AudioLearningDashboard({
   const [micPermissionMessage, setMicPermissionMessage] = useState<string>(
     'Microphone is off. Listening starts ONLY when you press Start Listening.'
   );
+  const [scannerAiHandoff, setScannerAiHandoff] = useState<{
+    title: string;
+    text: string;
+    toolMode?: 'chat' | 'concept_explainer' | 'notes_generator' | 'question_explainer' | 'doubt_solver' | 'practice_generator';
+  } | null>(null);
 
   const navigateAudioTab = useCallback(
     (nextTab: AudioDashboardTab, pushHistory = true) => {
@@ -399,6 +419,7 @@ export function AudioLearningDashboard({
     if (!user) {
       setProgressRecords([]);
       setBookmarks([]);
+      setHistoryEvents([]);
       setStudyPlans([]);
       setAttempts([]);
       return;
@@ -408,9 +429,10 @@ export function AudioLearningDashboard({
         tok
           ? Promise.all([
               fetchStudentProgress(tok).catch(() => ({ progress: [] as StudentProgressRecord[] })),
-              fetchStudentBookmarks(tok).catch(() => ({ bookmarks: [] as StudentBookmark[] })),
+              fetchStudentBookmarks(tok).catch(() => ({ bookmarks: [] as RichStudentBookmark[] })),
               fetchStudentStudyPlans(tok).catch(() => ({ plans: [] as StudyPlanItem[] })),
               fetchStudentTestAttempts(tok).catch(() => ({ attempts: [] as TestAttempt[] })),
+              fetchStudentHistory(tok).catch(() => ({ events: [] as LearningActivityEvent[] })),
             ])
           : null
       )
@@ -420,6 +442,7 @@ export function AudioLearningDashboard({
         setBookmarks(res[1].bookmarks);
         setStudyPlans(res[2].plans);
         setAttempts(res[3].attempts);
+        setHistoryEvents(res[4].events);
       })
       .catch(() => {});
 
@@ -485,22 +508,161 @@ export function AudioLearningDashboard({
     ) => {
       onStartAudio(id, title, text, audioUrl, sourceType, segments, startSegmentIndex);
       setCachedTexts(listCachedOfflineStudyTexts());
-      if (user && subjectId && chapterId) {
+      if (user) {
+        const subName = subjects.find((s) => s.id === subjectId)?.name;
+        const ch = chapters.find((c) => c.id === chapterId);
         getFreshToken()
-          .then((tok) =>
-            tok
-              ? saveStudentProgress(tok, {
+          .then((tok) => {
+            if (!tok) return null;
+            const calls: Promise<unknown>[] = [
+              recordStudentHistoryEvent(tok, {
+                mode: 'audio',
+                activityType: sourceType === 'pdf' ? 'voice_reading' : 'audio_played',
+                resourceId: id,
+                title,
+                subjectId,
+                subjectName: subName,
+                chapterId,
+                chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+              }).then((r) => {
+                setHistoryEvents((prev) => [r.event, ...prev.filter((e) => e.id !== r.event.id)]);
+              }),
+            ];
+            if (subjectId && chapterId) {
+              calls.push(
+                saveStudentProgress(tok, {
                   subjectId,
                   chapterId,
                   lastModeUsed: 'audio',
                   completedNotesCount: 1,
                 })
-              : null
-          )
+              );
+            }
+            return Promise.all(calls);
+          })
           .catch(() => {});
       }
     },
-    [onStartAudio, user, getFreshToken]
+    [onStartAudio, user, getFreshToken, subjects, chapters]
+  );
+
+  const handleToggleAudioBookmark = useCallback(
+    async (
+      resourceType: BookmarkResourceType,
+      resourceId: string,
+      title: string,
+      subjectId = '',
+      chapterId = '',
+      extra?: { pageNumber?: number; snippet?: string }
+    ) => {
+      const tok = await getFreshToken().catch(() => null);
+      if (!tok) {
+        setShowProfileView(true);
+        onAnnounce('Sign in from Student Account to save bookmarks.', 'navigation');
+        return;
+      }
+      const existing = bookmarks.find(
+        (b) =>
+          b.resourceType === resourceType &&
+          b.resourceId === resourceId &&
+          (resourceType !== 'pdf_page' || b.pageNumber === extra?.pageNumber)
+      );
+      if (existing) {
+        await deleteStudentBookmark(tok, existing.id);
+        setBookmarks((prev) => prev.filter((b) => b.id !== existing.id));
+        onAnnounce(`Removed bookmark ${title}.`, 'navigation');
+      } else {
+        const subName = subjects.find((s) => s.id === subjectId)?.name;
+        const ch = chapters.find((c) => c.id === chapterId);
+        const res = await createStudentBookmark(tok, {
+          resourceType,
+          resourceId,
+          title,
+          subjectId,
+          chapterId,
+          pageNumber: extra?.pageNumber,
+          snippet: extra?.snippet,
+          subjectName: subName,
+          chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+        });
+        setBookmarks((prev) => [res.bookmark, ...prev.filter((b) => b.id !== res.bookmark.id)]);
+        onAnnounce(`Saved bookmark: ${title}.`, 'navigation');
+      }
+    },
+    [getFreshToken, bookmarks, subjects, chapters, onAnnounce]
+  );
+
+  const handleOpenBookmarkInAudioMode = useCallback(
+    (bm: RichStudentBookmark) => {
+      setShowProfileView(false);
+      if (bm.resourceType === 'pdf' || bm.resourceType === 'pdf_page' || bm.resourceType === 'paper') {
+        const doc = pdfDocuments.find((d) => d.pdfAssetId === bm.resourceId || d.id === bm.resourceId);
+        if (doc) {
+          setPdfModalTarget({
+            assetId: doc.pdfAssetId,
+            title: doc.title,
+            extractedOcrText: doc.extractedText,
+            ocrPages: doc.ocrPages,
+            ocrStatus: doc.ocrStatus,
+            allowDownload: doc.allowDownload,
+            initialPage: bm.pageNumber ?? 1,
+            subjectId: doc.subjectId,
+            chapterId: doc.chapterId ?? undefined,
+          });
+          onAnnounce(`Opened ${bm.title} in PDF reader.`, 'navigation');
+          return;
+        }
+        navigateAudioTab('pdfs');
+        return;
+      }
+      if (bm.resourceType === 'pyq') {
+        navigateAudioTab('pyq');
+        return;
+      }
+      if (bm.resourceType === 'audio') {
+        navigateAudioTab('audio_lessons');
+        return;
+      }
+      if (bm.resourceType === 'chapter' || bm.resourceType === 'topic') {
+        navigateAudioTab('chapters');
+        return;
+      }
+      if (bm.resourceType === 'ai_explanation' || bm.resourceType === 'explanation') {
+        navigateAudioTab('ai_teacher');
+        return;
+      }
+      navigateAudioTab('notes');
+    },
+    [pdfDocuments, navigateAudioTab, onAnnounce]
+  );
+
+  const handleResumeActivityInAudioMode = useCallback(
+    (ev: LearningActivityEvent) => {
+      setShowProfileView(false);
+      if (ev.activityType === 'pdf_viewed' || ev.activityType === 'voice_reading') {
+        navigateAudioTab('pdfs');
+        onAnnounce(`Opened PDFs to resume ${ev.title}. Press Play when ready.`, 'navigation');
+        return;
+      }
+      if (ev.activityType === 'pyq_attempted') {
+        navigateAudioTab('pyq');
+        return;
+      }
+      if (ev.activityType === 'test_completed') {
+        navigateAudioTab('tests');
+        return;
+      }
+      if (ev.activityType === 'chapter_studied' || ev.activityType === 'chapter_completed') {
+        navigateAudioTab('chapters');
+        return;
+      }
+      if (ev.activityType === 'audio_played' || ev.activityType === 'audio_completed') {
+        navigateAudioTab('audio_lessons');
+        return;
+      }
+      navigateAudioTab('notes');
+    },
+    [navigateAudioTab, onAnnounce]
   );
 
   const activeTrack = getActiveTrack(audioState);
@@ -657,6 +819,24 @@ export function AudioLearningDashboard({
     if (audioTab === 'history') {
       const summary = `Learning Progress Summary for Class ${selectedClass}. Completed chapter progress entries: ${progressRecords.length}. Saved bookmarks: ${bookmarks.length}. Completed tests: ${attempts.length}.`;
       onStartAudio('learning-history-summary', 'Learning Progress Summary', summary, undefined, 'progress_summary');
+      return;
+    }
+
+    if (audioTab === 'scanner') {
+      if (activeTrack && activeTrack.id.startsWith('scan-')) {
+        onStartAudio(
+          activeTrack.id,
+          activeTrack.title,
+          activeTrack.textContent,
+          activeTrack.audioUrl,
+          'ocr'
+        );
+      } else {
+        onAnnounce(
+          'Smart Scanner is open. Capture or upload a page and run OCR, then press Read Page & Diagram Aloud.',
+          'playback'
+        );
+      }
       return;
     }
 
@@ -996,12 +1176,30 @@ export function AudioLearningDashboard({
           ocrStatus={pdfModalTarget.ocrStatus}
           allowDownload={pdfModalTarget.allowDownload}
           initialPage={pdfModalTarget.initialPage}
+          bookmarkedPages={bookmarks
+            .filter(
+              (b) =>
+                b.resourceType === 'pdf_page' &&
+                b.resourceId === pdfModalTarget.assetId &&
+                typeof b.pageNumber === 'number'
+            )
+            .map((b) => b.pageNumber!)}
+          onBookmarkPage={(pageNum) =>
+            void handleToggleAudioBookmark(
+              'pdf_page',
+              pdfModalTarget.assetId,
+              `${pdfModalTarget.title} (Page ${pageNum})`,
+              pdfModalTarget.subjectId ?? '',
+              pdfModalTarget.chapterId ?? '',
+              { pageNumber: pageNum }
+            )
+          }
           ttsEnabled={prefs.ttsEnabled}
           audioStatus={audioState.status}
           activeAudioId={audioState.activeTrackId}
           onPageChange={(p) => setActivePdfPage(p)}
           onStartAudio={(id, title, text, audioUrl, segs) =>
-            trackAndStartAudio(id, title, text, audioUrl, 'pdf', '', '', segs)
+            trackAndStartAudio(id, title, text, audioUrl, 'pdf', pdfModalTarget.subjectId ?? '', pdfModalTarget.chapterId ?? '', segs)
           }
           onPauseAudio={onPauseAudio}
           onStopAudio={onStopAudio}
@@ -1136,6 +1334,7 @@ export function AudioLearningDashboard({
                   item.id === 'subjects' ||
                   item.id === 'notes' ||
                   item.id === 'pyq' ||
+                  item.id === 'scanner' ||
                   item.id === 'ai_teacher' ||
                   item.id === 'settings'
                 ) {
@@ -1313,9 +1512,21 @@ export function AudioLearningDashboard({
           selectedClass={selectedClass}
           selectedBoardId={selectedBoardId}
           selectedStreamId={selectedStreamId}
+          boards={boards}
+          streams={streams}
+          subjects={subjects}
+          chapters={chapters}
           onSyncClass={onSelectClass}
           onSyncBoard={onSelectBoard}
           onSyncStream={onSelectStream}
+          onSyncLanguage={(lang) =>
+            onUpdatePrefs({
+              ...prefs,
+              speechLanguage: lang === 'hi' ? 'hi-IN' : 'en-IN',
+            })
+          }
+          onOpenBookmarkTarget={handleOpenBookmarkInAudioMode}
+          onResumeActivity={handleResumeActivityInAudioMode}
           onAnnounce={onAnnounce}
         />
       ) : audioTab === 'continue' ? (
@@ -1969,6 +2180,49 @@ export function AudioLearningDashboard({
           onOpenProfile={() => setShowProfileView(true)}
           onAnnounce={onAnnounce}
         />
+      ) : audioTab === 'scanner' ? (
+        <SmartScannerWorkspace
+          mode="audio"
+          prefs={prefs}
+          highContrast={highContrast}
+          boards={boards}
+          subjects={subjects}
+          chapters={chapters}
+          notes={notes}
+          selectedBoardId={selectedBoardId}
+          selectedClass={selectedClass}
+          selectedStreamId={selectedStreamId}
+          audioState={audioState}
+          onStartAudio={(id, title, text, audioUrl, sourceType, segments) =>
+            trackAndStartAudio(
+              id,
+              title ?? 'Scanned Document',
+              text ?? '',
+              audioUrl,
+              sourceType ?? 'ocr',
+              selectedSubjectId,
+              activeChapter?.id ?? '',
+              segments
+            )
+          }
+          onPauseAudio={onPauseAudio}
+          onResumeAudio={onResumeAudio}
+          onStopAudio={onStopAudio}
+          onPreviousParagraph={onPreviousParagraph}
+          onNextParagraph={onNextParagraph}
+          onRepeatParagraph={onRepeatParagraph}
+          onSendToAiAssistant={(payload) => {
+            setScannerAiHandoff({
+              title: payload.title,
+              text: payload.materialText,
+              toolMode: payload.toolMode,
+            });
+            navigateAudioTab('ai_teacher');
+            onAnnounce('Sent scanned text to AI Study Assistant.', 'navigation');
+          }}
+          onOpenProfile={() => setShowProfileView(true)}
+          onAnnounce={onAnnounce}
+        />
       ) : audioTab === 'ai_teacher' ? (
         <AiStudyAssistant
           mode="audio"
@@ -1987,6 +2241,7 @@ export function AudioLearningDashboard({
           selectedStreamId={selectedStreamId}
           initialSubjectId={selectedSubjectId}
           initialChapterId={activeChapter?.id}
+          initialMaterialContext={scannerAiHandoff}
           audioState={audioState}
           onSelectBoard={onSelectBoard}
           onSelectClass={onSelectClass}
@@ -2115,7 +2370,7 @@ export function AudioLearningDashboard({
               icon={<Bookmark className="w-5 h-5" />}
               readinessLabel="Bookmarks Synced"
               title={user ? 'No Saved Bookmarks Yet' : 'Sign In to Access Saved Bookmarks'}
-              description="Bookmarks from Notes, PDFs, and PYQs sync automatically across Normal and Audio modes."
+              description="Bookmarks from Notes, PDFs, PDF pages, Chapters, PYQs, and AI explanations sync across Normal and Audio modes."
             />
           ) : (
             <ul className="space-y-2.5">
@@ -2128,13 +2383,28 @@ export function AudioLearningDashboard({
                     <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">
                       {bm.title}
                     </p>
-                    <p className="text-slate-500 dark:text-slate-400 uppercase">{bm.resourceType}</p>
+                    <p className="text-slate-500 dark:text-slate-400 uppercase">
+                      {bm.resourceType}
+                      {typeof bm.pageNumber === 'number' ? ` · Page ${bm.pageNumber}` : ''}
+                    </p>
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Button
+                      variant="secondary"
+                      onClick={() => handleOpenBookmarkInAudioMode(bm)}
+                    >
+                      <span>Open</span>
+                    </Button>
                     <Button
                       variant="secondary"
                       onClick={() =>
-                        onStartAudio(`bm-${bm.id}`, bm.title, bm.title, undefined, 'note')
+                        onStartAudio(
+                          `bm-${bm.id}`,
+                          bm.title,
+                          bm.snippet ? `${bm.title}. ${bm.snippet}` : bm.title,
+                          undefined,
+                          'note'
+                        )
                       }
                     >
                       <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -2184,10 +2454,35 @@ export function AudioLearningDashboard({
               <p className="font-display text-xl font-bold tabular-nums">{attempts.length}</p>
             </div>
             <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5">
-              <p className="text-xs text-slate-500 dark:text-slate-400">Saved Bookmarks</p>
-              <p className="font-display text-xl font-bold tabular-nums">{bookmarks.length}</p>
+              <p className="text-xs text-slate-500 dark:text-slate-400">Activity Events (Normal + Audio)</p>
+              <p className="font-display text-xl font-bold tabular-nums">{historyEvents.length}</p>
             </div>
           </div>
+
+          {historyEvents.length > 0 && (
+            <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-4">
+              <h3 className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                Recent Unified Activity (Normal + Audio)
+              </h3>
+              {historyEvents.slice(0, 8).map((ev) => (
+                <div
+                  key={ev.id}
+                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+                >
+                  <div>
+                    <p className="font-medium text-slate-900 dark:text-slate-100">{ev.title}</p>
+                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                      {ev.mode === 'audio' ? 'Audio Mode' : 'Normal Mode'} · {ev.activityType.replace(/_/g, ' ')} ·{' '}
+                      {new Date(ev.timestamp).toLocaleDateString()}
+                    </p>
+                  </div>
+                  <Button variant="secondary" onClick={() => handleResumeActivityInAudioMode(ev)}>
+                    Open
+                  </Button>
+                </div>
+              ))}
+            </div>
+          )}
 
           {attempts.length > 0 && (
             <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-4">

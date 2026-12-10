@@ -5,14 +5,20 @@ import {
   countStudentRequestsToday,
   createOrAppendConversation,
   deleteStudentConversation,
+  deleteStudentScan,
   getAggregatedAiUsageStats,
   getAiFeatureConfig,
   getStudentConversation,
+  getStudentSavedScan,
   listAiReportsForAdmin,
   listGeneratedAiContentForAdmin,
   listStudentConversations,
+  listStudentSavedScans,
+  listSubmittedScansForAdmin,
   recordAiUsageEvent,
+  reviewStudentScanAsAdmin,
   saveGeneratedAiContentForReview,
+  saveOrUpdateStudentScan,
   submitAiResponseReport,
   updateAiFeatureConfig,
   updateAiReportReview,
@@ -132,3 +138,60 @@ test('AI governance workflow tracks config, daily quotas, generated content revi
   // Restore previous config
   updateAiFeatureConfig(prevConfig, 'test-restore');
 });
+
+test('Saved scans isolate strictly by student UID and expose only explicit submissions to Admin review', () => {
+  const stuA = `scan-stu-a-${Date.now()}`;
+  const stuB = `scan-stu-b-${Date.now()}`;
+
+  const privateScan = saveOrUpdateStudentScan({
+    studentId: stuA,
+    title: 'Private Algebra Page',
+    boardId: 'board-cbse',
+    classLevel: 10,
+    language: 'en',
+    combinedOriginalText: 'x^2 - 5x + 6 = 0',
+    combinedCorrectedText: 'x^2 - 5x + 6 = 0 => (x-2)(x-3)=0',
+    pages: [],
+    reviewStatus: 'private',
+  });
+
+  // Strict student UID isolation
+  assert.equal(getStudentSavedScan(stuB, privateScan.id), null);
+  assert.equal(deleteStudentScan(stuB, privateScan.id), false);
+  assert.equal(listStudentSavedScans(stuB).length, 0);
+  assert.equal(listStudentSavedScans(stuA).length, 1);
+
+  // Private scan must NOT leak into admin review queue
+  assert.equal(listSubmittedScansForAdmin().some((s) => s.id === privateScan.id), false);
+  assert.equal(
+    reviewStudentScanAsAdmin({
+      id: privateScan.id,
+      reviewStatus: 'verified',
+      reviewedByUid: 'admin-1',
+    }),
+    null
+  );
+
+  // Student cannot self-publish; submitting enters admin review queue
+  const submitted = saveOrUpdateStudentScan({
+    ...privateScan,
+    id: privateScan.id,
+    studentId: stuA,
+    reviewStatus: 'submitted_for_review',
+  });
+  assert.equal(submitted.reviewStatus, 'submitted_for_review');
+  assert.equal(listSubmittedScansForAdmin().some((s) => s.id === submitted.id), true);
+
+  const reviewed = reviewStudentScanAsAdmin({
+    id: submitted.id,
+    reviewStatus: 'published',
+    correctedText: 'Verified Quadratic: (x-2)(x-3)=0 -> x=2,3',
+    reviewerNotes: 'Verified clear solution.',
+    reviewedByUid: 'admin-1',
+  });
+  assert.equal(reviewed?.reviewStatus, 'published');
+  assert.equal(reviewed?.combinedCorrectedText, 'Verified Quadratic: (x-2)(x-3)=0 -> x=2,3');
+
+  assert.equal(deleteStudentScan(stuA, privateScan.id), true);
+});
+

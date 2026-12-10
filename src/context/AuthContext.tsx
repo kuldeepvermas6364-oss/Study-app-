@@ -27,8 +27,8 @@ import type {
   AdminUserProfile,
   ClassLevel,
   LearningMode,
-  StudentAccountRecord,
 } from '../shared/types/academic.ts';
+import type { ExtendedStudentProfile } from '../shared/types/student.ts';
 
 export function formatFirebaseAuthError(err: unknown): string {
   const code =
@@ -76,7 +76,7 @@ interface AuthContextValue {
   adminProfile: AdminUserProfile | null;
   adminChecked: boolean;
   adminError: string | null;
-  studentProfile: StudentAccountRecord | null;
+  studentProfile: ExtendedStudentProfile | null;
   studentError: string | null;
   signInWithGoogle: (intent?: 'admin' | 'student') => Promise<void>;
   loginWithEmail: (email: string, password: string, intent?: 'admin' | 'student') => Promise<void>;
@@ -87,7 +87,7 @@ interface AuthContextValue {
   getFreshToken: () => Promise<string | null>;
   refreshAdminSession: () => Promise<void>;
   refreshStudentProfile: () => Promise<void>;
-  setStudentProfile: (profile: StudentAccountRecord | null) => void;
+  setStudentProfile: (profile: ExtendedStudentProfile | null) => void;
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
@@ -100,7 +100,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [adminProfile, setAdminProfile] = useState<AdminUserProfile | null>(null);
   const [adminChecked, setAdminChecked] = useState(false);
   const [adminError, setAdminError] = useState<string | null>(null);
-  const [studentProfile, setStudentProfile] = useState<StudentAccountRecord | null>(null);
+  const [studentProfile, setStudentProfile] = useState<ExtendedStudentProfile | null>(null);
   const [studentError, setStudentError] = useState<string | null>(null);
 
   const checkAdminRole = useCallback(async (token: string) => {

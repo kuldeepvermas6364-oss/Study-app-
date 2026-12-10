@@ -7,6 +7,16 @@ import { Router } from 'express';
 import { createSafeId, isValidEntityId } from '../../shared/domain/adminValidation.ts';
 import { isAllowedClassLevel } from '../../shared/domain/curriculum.ts';
 import {
+  ALLOWED_BOOKMARK_TYPES,
+  FIRESTORE_NATIVE_BOOKMARK_TYPES,
+  computeStudentDashboardMetrics,
+  evaluateStudentAchievements,
+  filterAndDeduplicateBookmarks,
+  filterLearningHistory,
+  makeBookmarkDedupeKey,
+  sanitizeStreamForClass,
+} from '../../shared/domain/studentAnalytics.ts';
+import {
   applyPlanToStudentQuestions,
   buildAttemptQuestionPlan,
   checkTestAvailability,
@@ -17,6 +27,7 @@ import {
 } from '../../shared/domain/testSystem.ts';
 import type {
   ActiveTestSession,
+  Chapter,
   PracticeTest,
   RichTestAttemptRecord,
   StudentAccountRecord,
@@ -24,9 +35,15 @@ import type {
   StudentProgressRecord,
   StudentQuestionResponse,
   StudyPlanItem,
+  Subject,
   TestAttempt,
   TestQuestion,
 } from '../../shared/types/academic.ts';
+import type {
+  BookmarkResourceType,
+  LearningActivityType,
+  RichStudentBookmark,
+} from '../../shared/types/student.ts';
 import { requireStudentAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
   firestoreCommitDocument,
@@ -35,6 +52,15 @@ import {
   firestoreListCollection,
   firestoreQueryPublished,
 } from '../services/firestoreRest.ts';
+import {
+  deleteExtendedBookmark,
+  listExtendedBookmarks,
+  listStudentHistoryEvents,
+  mergeStudentProfileWithExtension,
+  recordStudentHistoryEvent,
+  updateStudentExtension,
+  upsertExtendedBookmark,
+} from '../services/studentProfileStore.ts';
 import {
   getActiveSessionForStudentTest,
   getRichAttemptById,
@@ -45,6 +71,18 @@ import {
   saveTestSession,
   updateSessionProgress,
 } from '../services/testSessionStore.ts';
+
+const ALLOWED_ACTIVITY_TYPES: readonly LearningActivityType[] = [
+  'note_opened',
+  'pdf_viewed',
+  'chapter_studied',
+  'chapter_completed',
+  'pyq_attempted',
+  'test_completed',
+  'audio_played',
+  'audio_completed',
+  'voice_reading',
+];
 
 export const studentRouter = Router();
 
@@ -93,7 +131,9 @@ studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
-    res.json({ profile });
+    res.json({
+      profile: profile ? mergeStudentProfileWithExtension(profile, id.photoUrl) : null,
+    });
   } catch (err: unknown) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to load student profile.',
@@ -129,6 +169,10 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
         ? req.body.preferredMode
         : current.preferredMode;
 
+    const rawStreamId =
+      typeof req.body?.streamId === 'string' ? req.body.streamId.slice(0, 128) : current.streamId;
+    const sanitizedStreamId = sanitizeStreamForClass(classLevel, rawStreamId);
+
     await firestoreCommitDocument({
       collectionName: 'students',
       docId: id.uid,
@@ -148,13 +192,25 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
             ? req.body.boardId
             : current.boardId,
         classLevel,
-        streamId:
-          typeof req.body?.streamId === 'string'
-            ? req.body.streamId.slice(0, 128)
-            : current.streamId,
+        streamId: sanitizedStreamId,
         accountStatus: current.accountStatus,
         createdAt: current.createdAt,
       },
+    });
+
+    updateStudentExtension(id.uid, {
+      photoUrl: id.photoUrl,
+      selectedSubjectIds: Array.isArray(req.body?.selectedSubjectIds)
+        ? (req.body.selectedSubjectIds as string[])
+        : undefined,
+      preferredLanguage:
+        req.body?.preferredLanguage === 'hi' || req.body?.preferredLanguage === 'en'
+          ? req.body.preferredLanguage
+          : undefined,
+      privacySettings:
+        req.body?.privacySettings && typeof req.body.privacySettings === 'object'
+          ? req.body.privacySettings
+          : undefined,
     });
 
     const updated = await firestoreGetDocument<StudentAccountRecord>(
@@ -162,10 +218,245 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
       id.uid,
       id.bearerToken
     );
-    res.json({ profile: updated });
+    res.json({
+      profile: updated ? mergeStudentProfileWithExtension(updated, id.photoUrl) : null,
+    });
   } catch (err: unknown) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to update student profile.',
+    });
+  }
+});
+
+// Unified Student Dashboard (Real Analytics, Subject Progress, Achievements, History, Bookmarks)
+studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    let baseProfile = await firestoreGetDocument<StudentAccountRecord>(
+      'students',
+      id.uid,
+      id.bearerToken
+    );
+
+    if (!baseProfile) {
+      await firestoreCommitDocument({
+        collectionName: 'students',
+        docId: id.uid,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: id.bearerToken,
+        data: {
+          uid: id.uid,
+          fullName: id.fullName,
+          email: id.email,
+          preferredMode: 'normal',
+          boardId: 'board-cbse',
+          classLevel: 12,
+          streamId: 'board-cbse-12-science',
+          accountStatus: 'active',
+        },
+      });
+      baseProfile = await firestoreGetDocument<StudentAccountRecord>(
+        'students',
+        id.uid,
+        id.bearerToken
+      );
+    }
+
+    if (baseProfile?.accountStatus === 'suspended') {
+      res.status(403).json({
+        error: 'Account suspended',
+        message: 'This student account has been suspended by an administrator.',
+      });
+      return;
+    }
+
+    const [progressAll, bookmarksAll, attemptsAll, publishedSubjects, publishedChapters] =
+      await Promise.all([
+        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken).catch(
+          () => [] as StudentProgressRecord[]
+        ),
+        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken).catch(
+          () => [] as StudentBookmark[]
+        ),
+        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken).catch(
+          () => [] as TestAttempt[]
+        ),
+        firestoreQueryPublished<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
+          () => [] as Subject[]
+        ),
+        firestoreQueryPublished<Chapter>('chapters', { bearerToken: id.bearerToken }).catch(
+          () => [] as Chapter[]
+        ),
+      ]);
+
+    const profile = baseProfile
+      ? mergeStudentProfileWithExtension(baseProfile, id.photoUrl)
+      : mergeStudentProfileWithExtension(
+          {
+            uid: id.uid,
+            fullName: id.fullName,
+            email: id.email,
+            preferredMode: 'normal',
+            boardId: 'board-cbse',
+            classLevel: 12,
+            streamId: 'board-cbse-12-science',
+            accountStatus: 'active',
+            createdAt: new Date().toISOString(),
+            updatedAt: new Date().toISOString(),
+          },
+          id.photoUrl
+        );
+
+    const progress = progressAll.filter((p) => p.studentId === id.uid);
+    const attempts = attemptsAll
+      .filter((a) => a.studentId === id.uid)
+      .map((a) => {
+        const rich = getRichAttemptById(a.id);
+        return rich ? { ...a, richAttempt: rich } : a;
+      });
+    const history = listStudentHistoryEvents(id.uid);
+
+    const scopedSubjects = publishedSubjects.filter(
+      (s) =>
+        (!profile.boardId || s.boardId === profile.boardId) &&
+        Number(s.classLevel) === Number(profile.classLevel)
+    );
+    const scopedSubjectIds = new Set(scopedSubjects.map((s) => s.id));
+    const scopedChapters = publishedChapters.filter((c) => scopedSubjectIds.has(c.subjectId));
+
+    const metrics = computeStudentDashboardMetrics({
+      progressRecords: progress,
+      historyEvents: history,
+      attempts,
+      publishedSubjects: scopedSubjects,
+      publishedChapters: scopedChapters,
+    });
+
+    const achievements = evaluateStudentAchievements({
+      metrics,
+      historyEvents: history,
+      attempts,
+    });
+
+    const unifiedBookmarks = filterAndDeduplicateBookmarks([
+      ...bookmarksAll
+        .filter((b) => b.studentId === id.uid)
+        .map((b) => ({ ...b, resourceType: b.resourceType as BookmarkResourceType })),
+      ...listExtendedBookmarks(id.uid),
+    ]);
+
+    res.json({
+      profile,
+      metrics,
+      achievements,
+      history,
+      bookmarks: unifiedBookmarks,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to compute student dashboard.',
+    });
+  }
+});
+
+// Unified Learning History (Normal + Audio Modes)
+studentRouter.get('/history', (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const all = listStudentHistoryEvents(id.uid);
+  const modeParam =
+    req.query?.mode === 'normal' || req.query?.mode === 'audio' ? req.query.mode : 'all';
+  const filtered = filterLearningHistory(all, {
+    mode: modeParam,
+    subjectId: typeof req.query?.subjectId === 'string' ? req.query.subjectId : undefined,
+    chapterId: typeof req.query?.chapterId === 'string' ? req.query.chapterId : undefined,
+    dateFrom: typeof req.query?.dateFrom === 'string' ? req.query.dateFrom : undefined,
+    dateTo: typeof req.query?.dateTo === 'string' ? req.query.dateTo : undefined,
+  });
+  res.json({ history: filtered });
+});
+
+studentRouter.post('/history', (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const activityType = req.body?.activityType as LearningActivityType;
+  const resourceId = typeof req.body?.resourceId === 'string' ? req.body.resourceId.trim() : '';
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+
+  if (!ALLOWED_ACTIVITY_TYPES.includes(activityType) || !resourceId || !title) {
+    res.status(400).json({
+      error: 'Valid activityType, resourceId, and title are required.',
+    });
+    return;
+  }
+
+  const event = recordStudentHistoryEvent(id.uid, {
+    mode: req.body?.mode === 'audio' ? 'audio' : 'normal',
+    activityType,
+    resourceId,
+    title,
+    subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined,
+    subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+    chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : undefined,
+    chapterTitle: typeof req.body?.chapterTitle === 'string' ? req.body.chapterTitle : undefined,
+    durationSeconds:
+      typeof req.body?.durationSeconds === 'number' ? req.body.durationSeconds : null,
+    progressPercent:
+      typeof req.body?.progressPercent === 'number' ? req.body.progressPercent : null,
+    audioPositionSeconds:
+      typeof req.body?.audioPositionSeconds === 'number'
+        ? req.body.audioPositionSeconds
+        : undefined,
+    pageNumber: typeof req.body?.pageNumber === 'number' ? req.body.pageNumber : undefined,
+    completed: Boolean(req.body?.completed),
+  });
+
+  res.status(201).json({ event });
+});
+
+// Safe Private Student Data Export (Never exposes other students' records)
+studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const [baseProfile, progressAll, bookmarksAll, plansAll, attemptsAll] = await Promise.all([
+      firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken).catch(() => null),
+      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken).catch(() => []),
+      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken).catch(() => []),
+      firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken).catch(() => []),
+      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken).catch(() => []),
+    ]);
+
+    const profile = baseProfile
+      ? mergeStudentProfileWithExtension(baseProfile, id.photoUrl)
+      : null;
+
+    const bookmarks = filterAndDeduplicateBookmarks([
+      ...bookmarksAll
+        .filter((b) => b.studentId === id.uid)
+        .map((b) => ({ ...b, resourceType: b.resourceType as BookmarkResourceType })),
+      ...listExtendedBookmarks(id.uid),
+    ]);
+
+    res.json({
+      exportedAt: new Date().toISOString(),
+      studentUid: id.uid,
+      profile,
+      progress: progressAll.filter((p) => p.studentId === id.uid),
+      bookmarks,
+      studyPlans: plansAll.filter((p) => p.studentId === id.uid),
+      learningHistory: listStudentHistoryEvents(id.uid),
+      testAttempts: attemptsAll
+        .filter((a) => a.studentId === id.uid)
+        .map((a) => {
+          const rich = getRichAttemptById(a.id);
+          return rich ? { ...a, richAttempt: rich } : a;
+        }),
+      accountDeletionNote:
+        'Permanent deletion of your underlying Firebase Authentication identity cannot be performed automatically from the backend without direct Firebase Console or client re-authentication.',
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to export student data.',
     });
   }
 });
@@ -227,12 +518,35 @@ studentRouter.post('/progress', async (req: AuthenticatedRequest, res) => {
   }
 });
 
-// Bookmarks (Shared across Normal & Audio Modes)
+// Bookmarks (Shared across Normal & Audio Modes with duplicate prevention & rich reference support)
 studentRouter.get('/bookmarks', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken);
-    res.json({ bookmarks: all.filter((b) => b.studentId === id.uid) });
+    const firestoreAll = await firestoreListCollection<StudentBookmark>(
+      'bookmarks',
+      id.bearerToken
+    ).catch(() => [] as StudentBookmark[]);
+
+    const combined: RichStudentBookmark[] = [
+      ...firestoreAll
+        .filter((b) => b.studentId === id.uid)
+        .map((b) => ({ ...b, resourceType: b.resourceType as BookmarkResourceType })),
+      ...listExtendedBookmarks(id.uid),
+    ];
+
+    const typeParam =
+      typeof req.query?.resourceType === 'string' &&
+      ALLOWED_BOOKMARK_TYPES.includes(req.query.resourceType as BookmarkResourceType)
+        ? (req.query.resourceType as BookmarkResourceType)
+        : 'all';
+
+    const filtered = filterAndDeduplicateBookmarks(combined, {
+      search: typeof req.query?.search === 'string' ? req.query.search : undefined,
+      resourceType: typeParam,
+      subjectId: typeof req.query?.subjectId === 'string' ? req.query.subjectId : undefined,
+    });
+
+    res.json({ bookmarks: filtered });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load bookmarks.' });
   }
@@ -240,14 +554,18 @@ studentRouter.get('/bookmarks', async (req: AuthenticatedRequest, res) => {
 
 studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
-  const resourceType = req.body?.resourceType;
+  const resourceType = req.body?.resourceType as BookmarkResourceType;
   const resourceId = typeof req.body?.resourceId === 'string' ? req.body.resourceId.trim() : '';
   const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
   const subjectId = typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : '';
   const chapterId = typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim() : '';
+  const pageNumber =
+    typeof req.body?.pageNumber === 'number' && Number.isFinite(req.body.pageNumber)
+      ? Math.max(1, Math.round(req.body.pageNumber))
+      : undefined;
 
   if (
-    !['note', 'pyq', 'paper', 'audio'].includes(resourceType) ||
+    !ALLOWED_BOOKMARK_TYPES.includes(resourceType) ||
     !isValidEntityId(resourceId) ||
     !title
   ) {
@@ -256,9 +574,42 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
   }
 
   try {
-    const bookmarkId = createSafeId('bmk', `${id.uid.slice(0, 12)}-${resourceType}-${resourceId.slice(0, 24)}`);
-    const existing = await firestoreGetDocument<StudentBookmark>('bookmarks', bookmarkId, id.bearerToken);
-    if (!existing) {
+    const dedupeKey = makeBookmarkDedupeKey({ resourceType, resourceId, pageNumber });
+    const existingExtended = listExtendedBookmarks(id.uid).find(
+      (b) =>
+        makeBookmarkDedupeKey({
+          resourceType: b.resourceType,
+          resourceId: b.resourceId,
+          pageNumber: b.pageNumber,
+        }) === dedupeKey
+    );
+
+    if (existingExtended) {
+      res.status(200).json({ bookmark: existingExtended, duplicatePrevented: true });
+      return;
+    }
+
+    const useNativeFirestore =
+      FIRESTORE_NATIVE_BOOKMARK_TYPES.has(resourceType) &&
+      !pageNumber &&
+      !req.body?.snippet &&
+      !req.body?.topicId;
+
+    if (useNativeFirestore) {
+      const bookmarkId = createSafeId(
+        'bmk',
+        `${id.uid.slice(0, 12)}-${resourceType}-${resourceId.slice(0, 24)}`
+      );
+      const existingFs = await firestoreGetDocument<StudentBookmark>(
+        'bookmarks',
+        bookmarkId,
+        id.bearerToken
+      );
+      if (existingFs && existingFs.studentId === id.uid) {
+        res.status(200).json({ bookmark: existingFs, duplicatePrevented: true });
+        return;
+      }
+
       await firestoreCommitDocument({
         collectionName: 'bookmarks',
         docId: bookmarkId,
@@ -275,9 +626,30 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
           chapterId: chapterId.slice(0, 128),
         },
       });
+      const saved = await firestoreGetDocument<StudentBookmark>(
+        'bookmarks',
+        bookmarkId,
+        id.bearerToken
+      );
+      res.status(201).json({ bookmark: saved, duplicatePrevented: false });
+      return;
     }
-    const saved = await firestoreGetDocument<StudentBookmark>('bookmarks', bookmarkId, id.bearerToken);
-    res.status(201).json({ bookmark: saved });
+
+    const saved = upsertExtendedBookmark(id.uid, {
+      resourceType,
+      resourceId,
+      title,
+      subjectId,
+      chapterId,
+      topicId: typeof req.body?.topicId === 'string' ? req.body.topicId : undefined,
+      pageNumber,
+      snippet: typeof req.body?.snippet === 'string' ? req.body.snippet : undefined,
+      subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+      chapterTitle: typeof req.body?.chapterTitle === 'string' ? req.body.chapterTitle : undefined,
+      referenceUrl: typeof req.body?.referenceUrl === 'string' ? req.body.referenceUrl : undefined,
+    });
+
+    res.status(saved.duplicatePrevented ? 200 : 201).json(saved);
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to save bookmark.' });
   }
@@ -291,8 +663,29 @@ studentRouter.delete('/bookmarks/:id', async (req: AuthenticatedRequest, res) =>
     return;
   }
   try {
-    await firestoreDeleteDocument('bookmarks', bookmarkId, id.bearerToken);
-    res.json({ deleted: true, id: bookmarkId });
+    const removedExtended = deleteExtendedBookmark(id.uid, bookmarkId);
+    const existingFs = await firestoreGetDocument<StudentBookmark>(
+      'bookmarks',
+      bookmarkId,
+      id.bearerToken
+    ).catch(() => null);
+
+    if (existingFs) {
+      if (existingFs.studentId !== id.uid) {
+        res.status(403).json({ error: 'You cannot delete another student bookmark.' });
+        return;
+      }
+      await firestoreDeleteDocument('bookmarks', bookmarkId, id.bearerToken);
+      res.json({ deleted: true, id: bookmarkId });
+      return;
+    }
+
+    if (removedExtended) {
+      res.json({ deleted: true, id: bookmarkId });
+      return;
+    }
+
+    res.status(404).json({ error: 'Bookmark not found.' });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete bookmark.' });
   }
@@ -764,6 +1157,19 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
     markSessionSubmittedAndSaveRichAttempt({
       sessionId: validSession?.sessionId,
       richAttempt,
+    });
+
+    recordStudentHistoryEvent(id.uid, {
+      mode: modeUsed,
+      activityType: 'test_completed',
+      resourceId: testId,
+      title: `Completed Test: ${test.title} (${graded.percentage}%)`,
+      subjectId: test.subjectId,
+      chapterId: test.chapterId,
+      durationSeconds: computedElapsed,
+      progressPercent: graded.percentage,
+      completed: true,
+      timestamp: richAttempt.submittedAt,
     });
 
     const legacyCompatibleGrading = {
