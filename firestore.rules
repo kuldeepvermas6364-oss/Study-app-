@@ -30,7 +30,10 @@ service cloud.firestore {
     }
 
     function isBootstrappedAdmin() {
-      return isVerifiedUser() && request.auth.token.email == 'did78994@gmail.com';
+      return isVerifiedUser()
+        && ('email' in request.auth.token)
+        && request.auth.token.email is string
+        && request.auth.token.email.lower() == 'did78994@gmail.com';
     }
 
     function adminExists() {
@@ -533,56 +536,56 @@ service cloud.firestore {
     }
 
     match /boards/{boardId} {
-      allow get: if isValidId(boardId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(boardId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(boardId) && isContentEditor() && isValidBoard(incoming()) && incoming().id == boardId && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(boardId) && isContentEditor() && isValidBoard(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(boardId) && isContentEditor();
     }
 
     match /classes/{classId} {
-      allow get: if isValidId(classId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(classId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(classId) && isContentEditor() && isValidClassConfig(incoming()) && incoming().id == classId && exists(/databases/$(database)/documents/boards/$(incoming().boardId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(classId) && isContentEditor() && isValidClassConfig(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(classId) && isContentEditor();
     }
 
     match /streams/{streamId} {
-      allow get: if isValidId(streamId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(streamId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(streamId) && isContentEditor() && isValidStream(incoming()) && incoming().id == streamId && exists(/databases/$(database)/documents/boards/$(incoming().boardId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(streamId) && isContentEditor() && isValidStream(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(streamId) && isContentEditor();
     }
 
     match /subjects/{subjectId} {
-      allow get: if isValidId(subjectId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(subjectId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(subjectId) && isContentEditor() && isValidSubject(incoming()) && incoming().id == subjectId && exists(/databases/$(database)/documents/streams/$(incoming().streamId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(subjectId) && isContentEditor() && isValidSubject(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(subjectId) && isContentEditor();
     }
 
     match /chapters/{chapterId} {
-      allow get: if isValidId(chapterId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(chapterId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(chapterId) && isContentEditor() && isValidChapter(incoming()) && incoming().id == chapterId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(chapterId) && isContentEditor() && isValidChapter(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(chapterId) && isContentEditor();
     }
 
     match /topics/{topicId} {
-      allow get: if isValidId(topicId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(topicId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(topicId) && isContentEditor() && isValidTopic(incoming()) && incoming().id == topicId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(topicId) && isContentEditor() && isValidTopic(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(topicId) && isContentEditor();
     }
 
     match /notes/{noteId} {
-      allow get: if isValidId(noteId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(noteId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(noteId) && isContentEditor() && isValidStudyNote(incoming()) && incoming().id == noteId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(noteId) && (
         isContentEditor() ||
@@ -592,8 +595,8 @@ service cloud.firestore {
     }
 
     match /pdf_documents/{docId} {
-      allow get: if isValidId(docId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
-      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow get: if isValidId(docId) && (isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified'));
+      allow list: if isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified');
       allow create: if isValidId(docId) && isContentEditor() && isValidPdfDocument(incoming()) && incoming().id == docId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(docId) && (
         isContentEditor() ||
@@ -603,8 +606,8 @@ service cloud.firestore {
     }
 
     match /pyqs/{pyqId} {
-      allow get: if isValidId(pyqId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
-      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow get: if isValidId(pyqId) && (isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified'));
+      allow list: if isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified');
       allow create: if isValidId(pyqId) && isContentEditor() && isValidPyq(incoming()) && incoming().id == pyqId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(pyqId) && (
         isContentEditor() ||
@@ -614,8 +617,8 @@ service cloud.firestore {
     }
 
     match /question_papers/{paperId} {
-      allow get: if isValidId(paperId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
-      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow get: if isValidId(paperId) && (isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified'));
+      allow list: if isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified');
       allow create: if isValidId(paperId) && isContentEditor() && isValidQuestionPaper(incoming()) && incoming().id == paperId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(paperId) && (
         isContentEditor() ||
@@ -625,8 +628,8 @@ service cloud.firestore {
     }
 
     match /repeated_questions/{clusterId} {
-      allow get: if isValidId(clusterId) && ((existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin());
-      allow list: if (existing().status == 'published' && existing().verificationStatus == 'verified') || isAdmin();
+      allow get: if isValidId(clusterId) && (isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified'));
+      allow list: if isAdmin() || (existing().status == 'published' && existing().verificationStatus == 'verified');
       allow create: if isValidId(clusterId) && isContentEditor() && isValidRepeatedCluster(incoming()) && incoming().id == clusterId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(clusterId) && (
         isContentEditor() ||
@@ -636,32 +639,32 @@ service cloud.firestore {
     }
 
     match /audio_content/{audioId} {
-      allow get: if isValidId(audioId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(audioId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(audioId) && isContentEditor() && isValidAudioContent(incoming()) && incoming().id == audioId && exists(/databases/$(database)/documents/chapters/$(incoming().chapterId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(audioId) && isContentEditor() && isValidAudioContent(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(audioId) && isContentEditor();
     }
 
     match /tests/{testId} {
-      allow get: if isValidId(testId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(testId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(testId) && isContentEditor() && isValidPracticeTest(incoming()) && incoming().id == testId && exists(/databases/$(database)/documents/subjects/$(incoming().subjectId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(testId) && isContentEditor() && isValidPracticeTest(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(testId) && isContentEditor();
     }
 
     match /test_questions/{questionId} {
-      allow get: if isValidId(questionId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(questionId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(questionId) && isContentEditor() && isValidTestQuestion(incoming()) && incoming().id == questionId && exists(/databases/$(database)/documents/tests/$(incoming().testId)) && incoming().createdAt == request.time && incoming().updatedAt == request.time;
       allow update: if isValidId(questionId) && isContentEditor() && isValidTestQuestion(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
       allow delete: if isValidId(questionId) && isContentEditor();
     }
 
     match /test_attempts/{attemptId} {
-      allow get: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
-      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(attemptId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
       allow create: if isValidId(attemptId)
         && isSignedIn()
         && isValidTestAttempt(incoming())
@@ -672,8 +675,8 @@ service cloud.firestore {
     }
 
     match /pyq_attempts/{attemptId} {
-      allow get: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
-      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(attemptId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
       allow create: if isValidId(attemptId)
         && isSignedIn()
         && isValidPyqAttempt(incoming())
@@ -693,7 +696,7 @@ service cloud.firestore {
     }
 
     match /students/{studentId} {
-      allow get: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isAdmin());
+      allow get: if isValidId(studentId) && (isAdmin() || (isSignedIn() && request.auth.uid == studentId));
       allow list: if isAdmin();
       allow create: if isValidId(studentId)
         && isSignedIn()
@@ -722,8 +725,8 @@ service cloud.firestore {
     }
 
     match /student_progress/{progressId} {
-      allow get: if isValidId(progressId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
-      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(progressId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
       allow create: if isValidId(progressId)
         && isSignedIn()
         && isValidStudentProgress(incoming())
@@ -741,8 +744,8 @@ service cloud.firestore {
     }
 
     match /bookmarks/{bookmarkId} {
-      allow get: if isValidId(bookmarkId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
-      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(bookmarkId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
       allow create: if isValidId(bookmarkId)
         && isSignedIn()
         && isValidBookmark(incoming())
@@ -754,8 +757,8 @@ service cloud.firestore {
     }
 
     match /study_plans/{planId} {
-      allow get: if isValidId(planId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isAdmin());
-      allow list: if (isSignedIn() && existing().studentId == request.auth.uid) || isAdmin();
+      allow get: if isValidId(planId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
       allow create: if isValidId(planId)
         && isSignedIn()
         && isValidStudyPlan(incoming())
@@ -789,16 +792,16 @@ service cloud.firestore {
     }
 
     match /uploaded_assets/{assetId} {
-      allow get: if isValidId(assetId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(assetId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == assetId && incoming().uploadedByUid == request.auth.uid && incoming().createdAt == request.time;
       allow update: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
       allow delete: if isValidId(assetId) && isContentEditor();
     }
 
     match /uploaded_assets_chunks/{chunkId} {
-      allow get: if isValidId(chunkId) && (existing().status == 'published' || isAdmin());
-      allow list: if existing().status == 'published' || isAdmin();
+      allow get: if isValidId(chunkId) && (isAdmin() || existing().status == 'published');
+      allow list: if isAdmin() || existing().status == 'published';
       allow create: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == chunkId;
       allow update: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == existing().id;
       allow delete: if isValidId(chunkId) && isContentEditor();

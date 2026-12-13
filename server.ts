@@ -24,7 +24,7 @@ async function startServer() {
           transform(code, id) {
             if (
               id.includes('vite/dist/client/client.mjs') &&
-              code.includes('createWebSocketModuleRunnerTransport({')
+              code.includes('createWebSocketModuleRunnerTransport')
             ) {
               return {
                 code: code
@@ -33,8 +33,11 @@ async function startServer() {
                     'console.debug("[vite] HMR disabled.");'
                   )
                   .replace(
-                    /let wsTransport = createWebSocketModuleRunnerTransport\(\{[\s\S]*?\}\);/,
-                    'let wsTransport = { async connect() {}, async disconnect() {}, send() {} };'
+                    /(?:let\s+)?wsTransport\s*=\s*createWebSocketModuleRunnerTransport\(\{[\s\S]*?\}\);/g,
+                    (match) =>
+                      match.startsWith('let ')
+                        ? 'let wsTransport = { async connect() {}, async disconnect() {}, send() {} };'
+                        : 'wsTransport = { async connect() {}, async disconnect() {}, send() {} };'
                   ),
                 map: null,
               };

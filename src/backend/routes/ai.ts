@@ -376,12 +376,12 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
       firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }).catch(
         () => [] as PyqQuestion[]
       ),
-      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken).catch(
-        () => [] as StudentProgressRecord[]
-      ),
-      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken).catch(
-        () => [] as StudentBookmark[]
-      ),
+      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => [] as StudentProgressRecord[]),
+      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => [] as StudentBookmark[]),
     ]);
     boards = bRes;
     subjects = sRes;

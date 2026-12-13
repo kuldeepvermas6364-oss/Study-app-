@@ -179,7 +179,9 @@ filesRouter.get('/:assetId', async (req, res) => {
             assetId: string;
             chunkIndex: number;
             dataBase64: string;
-          }>('uploaded_assets_chunks', adminBearer)
+          }>('uploaded_assets_chunks', adminBearer, {
+            where: { fieldPath: 'assetId', value: assetId },
+          })
         : await firestoreQueryPublished<{
             assetId: string;
             chunkIndex: number;

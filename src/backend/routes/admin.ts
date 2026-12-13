@@ -198,7 +198,8 @@ async function tryUploadToFirebaseStorage(params: {
 async function deleteAssetChunks(assetId: string, bearerToken: string): Promise<number> {
   const allChunks = await firestoreListCollection<{ id: string; assetId: string }>(
     'uploaded_assets_chunks',
-    bearerToken
+    bearerToken,
+    { where: { fieldPath: 'assetId', value: assetId } }
   );
   const matching = allChunks.filter((c) => c.assetId === assetId);
   for (const ch of matching) {
@@ -288,7 +289,9 @@ async function syncLinkedAssetStatus(
     chunkIndex: number;
     dataBase64: string;
     status: string;
-  }>('uploaded_assets_chunks', bearerToken);
+  }>('uploaded_assets_chunks', bearerToken, {
+    where: { fieldPath: 'assetId', value: asset.id },
+  });
 
   for (const ch of chunks.filter((c) => c.assetId === asset.id)) {
     await firestoreCommitDocument({

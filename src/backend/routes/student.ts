@@ -277,15 +277,15 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
 
     const [progressAll, bookmarksAll, attemptsAll, publishedSubjects, publishedChapters] =
       await Promise.all([
-        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken).catch(
-          () => [] as StudentProgressRecord[]
-        ),
-        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken).catch(
-          () => [] as StudentBookmark[]
-        ),
-        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken).catch(
-          () => [] as TestAttempt[]
-        ),
+        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => [] as StudentProgressRecord[]),
+        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => [] as StudentBookmark[]),
+        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => [] as TestAttempt[]),
         firestoreQueryPublished<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
           () => [] as Subject[]
         ),
@@ -423,10 +423,18 @@ studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
   try {
     const [baseProfile, progressAll, bookmarksAll, plansAll, attemptsAll] = await Promise.all([
       firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken).catch(() => null),
-      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken).catch(() => []),
-      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken).catch(() => []),
-      firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken).catch(() => []),
-      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken).catch(() => []),
+      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => []),
+      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => []),
+      firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => []),
+      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => []),
     ]);
 
     const profile = baseProfile
@@ -469,7 +477,8 @@ studentRouter.get('/progress', async (req: AuthenticatedRequest, res) => {
   try {
     const all = await firestoreListCollection<StudentProgressRecord>(
       'student_progress',
-      id.bearerToken
+      id.bearerToken,
+      { where: { fieldPath: 'studentId', value: id.uid } }
     );
     res.json({ progress: all.filter((p) => p.studentId === id.uid) });
   } catch (err: unknown) {
@@ -527,7 +536,8 @@ studentRouter.get('/bookmarks', async (req: AuthenticatedRequest, res) => {
   try {
     const firestoreAll = await firestoreListCollection<StudentBookmark>(
       'bookmarks',
-      id.bearerToken
+      id.bearerToken,
+      { where: { fieldPath: 'studentId', value: id.uid } }
     ).catch(() => [] as StudentBookmark[]);
 
     const combined: RichStudentBookmark[] = [
@@ -698,7 +708,9 @@ studentRouter.delete('/bookmarks/:id', async (req: AuthenticatedRequest, res) =>
 studentRouter.get('/study-plans', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken);
+    const all = await firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
+      where: { fieldPath: 'studentId', value: id.uid },
+    });
     res.json({ plans: all.filter((p) => p.studentId === id.uid) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load study plans.' });
@@ -791,7 +803,9 @@ studentRouter.delete('/study-plans/:id', async (req: AuthenticatedRequest, res) 
 studentRouter.get('/attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken);
+    const all = await firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+      where: { fieldPath: 'studentId', value: id.uid },
+    });
     const mine = all
       .filter((a) => a.studentId === id.uid)
       .map((a) => {
@@ -866,7 +880,8 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
     if (testMeta.allowMultipleAttempts === false) {
       const priorAttempts = await firestoreListCollection<TestAttempt>(
         'test_attempts',
-        id.bearerToken
+        id.bearerToken,
+        { where: { fieldPath: 'studentId', value: id.uid } }
       );
       if (priorAttempts.some((a) => a.studentId === id.uid && a.testId === testId)) {
         res.status(409).json({
@@ -1218,7 +1233,9 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
 studentRouter.get('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<PyqAttemptRecord>('pyq_attempts', id.bearerToken);
+    const all = await firestoreListCollection<PyqAttemptRecord>('pyq_attempts', id.bearerToken, {
+      where: { fieldPath: 'studentId', value: id.uid },
+    });
     const mine = all
       .filter((a) => a.studentId === id.uid)
       .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));

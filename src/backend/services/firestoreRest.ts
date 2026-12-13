@@ -146,36 +146,124 @@ export function fromFirestoreDocument<T = Record<string, unknown>>(doc: {
   return out as T;
 }
 
+export interface FirestoreWhereFilter {
+  fieldPath: string;
+  op?: 'EQUAL' | 'NOT_EQUAL' | 'GREATER_THAN' | 'LESS_THAN';
+  value: string | number | boolean;
+}
+
+export interface FirestoreListOptions {
+  where?: FirestoreWhereFilter | FirestoreWhereFilter[];
+  limit?: number;
+  pageSize?: number;
+  maxPages?: number;
+}
+
+export function buildRunQueryBody(params: {
+  collectionName: string;
+  where?: FirestoreWhereFilter | FirestoreWhereFilter[];
+  limit?: number;
+  startAfterDocName?: string;
+}): Record<string, unknown> {
+  const filtersInput = params.where
+    ? Array.isArray(params.where)
+      ? params.where
+      : [params.where]
+    : [];
+
+  const fieldFilters = filtersInput.map((f) => ({
+    fieldFilter: {
+      field: { fieldPath: f.fieldPath },
+      op: f.op ?? 'EQUAL',
+      value: toFirestoreValue(f.value),
+    },
+  }));
+
+  const structuredQuery: Record<string, unknown> = {
+    from: [{ collectionId: params.collectionName }],
+    orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
+    limit: params.limit ?? 500,
+  };
+
+  if (fieldFilters.length === 1) {
+    structuredQuery.where = fieldFilters[0];
+  } else if (fieldFilters.length > 1) {
+    structuredQuery.where = {
+      compositeFilter: {
+        op: 'AND',
+        filters: fieldFilters,
+      },
+    };
+  }
+
+  if (params.startAfterDocName) {
+    structuredQuery.startAt = {
+      values: [{ referenceValue: params.startAfterDocName }],
+      before: false,
+    };
+  }
+
+  return { structuredQuery };
+}
+
 export async function firestoreListCollection<T = Record<string, unknown>>(
   collectionName: string,
-  bearerToken?: string
+  bearerToken?: string,
+  options?: FirestoreListOptions
 ): Promise<T[]> {
   const baseUrl = getFirestoreBaseUrl();
-  const headers: Record<string, string> = {};
+  const parentUrl = baseUrl.replace(/\/documents$/, '');
+  const headers: Record<string, string> = { 'Content-Type': 'application/json' };
   if (bearerToken) {
     headers.Authorization = `Bearer ${bearerToken}`;
   }
 
+  const maxTotal = options?.limit;
+  const defaultPageSize = Math.max(1, Math.min(1000, options?.pageSize ?? 500));
+  const maxPages = Math.max(1, Math.min(20, options?.maxPages ?? 5));
+
   const results: T[] = [];
-  let pageToken = '';
-  for (let page = 0; page < 5; page += 1) {
-    const qs = pageToken
-      ? `?pageSize=300&pageToken=${encodeURIComponent(pageToken)}`
-      : '?pageSize=300';
-    const res = await fetch(`${baseUrl}/${collectionName}${qs}`, { headers });
+  let startAfterDocName: string | undefined;
+
+  for (let page = 0; page < maxPages; page += 1) {
+    const remaining = maxTotal !== undefined ? Math.max(0, maxTotal - results.length) : defaultPageSize;
+    if (maxTotal !== undefined && remaining <= 0) break;
+    const pageLimit = Math.min(defaultPageSize, remaining);
+
+    const body = buildRunQueryBody({
+      collectionName,
+      where: options?.where,
+      limit: pageLimit,
+      startAfterDocName,
+    });
+
+    const res = await fetch(`${parentUrl}/documents:runQuery`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify(body),
+    });
     if (!res.ok) {
       const text = await res.text();
       throw new Error(`Firestore list ${collectionName} failed (${res.status}): ${text}`);
     }
-    const json = (await res.json()) as {
-      documents?: Array<{ name?: string; fields?: Record<string, FirestoreRestValue> }>;
-      nextPageToken?: string;
-    };
-    for (const doc of json.documents ?? []) {
+
+    const rows = (await res.json()) as Array<{
+      document?: { name?: string; fields?: Record<string, FirestoreRestValue> };
+    }>;
+    const docs = rows
+      .filter((r): r is { document: { name?: string; fields?: Record<string, FirestoreRestValue> } } =>
+        Boolean(r.document)
+      )
+      .map((r) => r.document);
+
+    for (const doc of docs) {
       results.push(fromFirestoreDocument<T>(doc));
     }
-    if (!json.nextPageToken) break;
-    pageToken = json.nextPageToken;
+
+    if (docs.length < pageLimit) break;
+    const lastName = docs[docs.length - 1]?.name;
+    if (!lastName) break;
+    startAfterDocName = lastName;
   }
   return results;
 }
