@@ -76,6 +76,13 @@ export interface AiVerifiedSourceRef {
   snippet?: string;
 }
 
+export interface AiWebSourceRef {
+  title: string;
+  url: string;
+  snippet: string;
+  source: 'duckduckgo_web' | 'duckduckgo_instant' | 'wikipedia_fallback';
+}
+
 export interface AiGeneratedPracticeItem {
   id: string;
   questionType: AiPracticeQuestionType;
@@ -114,6 +121,8 @@ export interface AiTeacherResponsePayload {
   generatedQuestions?: AiGeneratedPracticeItem[];
   sourceClassification: AiSourceClassification;
   verifiedSourcesUsed: AiVerifiedSourceRef[];
+  webSearchUsed?: boolean;
+  webSourcesUsed?: AiWebSourceRef[];
   isOutOfSyllabus: boolean;
   syllabusNotice?: string;
   imageReadable?: boolean;
@@ -197,6 +206,7 @@ export interface AiFeatureConfig {
   aiEnabled: boolean;
   enabledTools: Record<AiToolMode, boolean>;
   allowImageDoubts: boolean;
+  webSearchEnabled?: boolean;
   dailyStudentLimit: number;
   maxPromptChars: number;
   selectedModel?: string;

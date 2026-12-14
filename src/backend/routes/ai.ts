@@ -53,6 +53,12 @@ import {
   getPrimaryAiProvider,
   isAnyAiConfigured,
 } from '../services/aiTeacherService.ts';
+import {
+  formatDuckDuckGoGroundingBlock,
+  searchDuckDuckGo,
+  shouldTriggerAutoWebSearch,
+  type DuckDuckGoSearchResult,
+} from '../services/duckduckgoService.ts';
 import { getGroqStatus } from '../services/groqAiService.ts';
 import {
   firestoreListCollection,
@@ -122,6 +128,7 @@ aiRouter.get('/status', (_req, res) => {
     maxImagesPerMessage: provider === 'groq' ? 3 : 4,
     enabledTools: config.enabledTools,
     allowImageDoubts: config.allowImageDoubts,
+    webSearchEnabled: config.webSearchEnabled !== false,
     dailyStudentLimit: config.dailyStudentLimit,
     maxPromptChars: config.maxPromptChars,
   });
@@ -473,13 +480,53 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
   const practiceType = normalizePracticeType(req.body?.practiceType);
   const difficulty = normalizeDifficulty(req.body?.difficulty);
 
+  let combinedGroundingTextBlock = grounding.groundingTextBlock;
+  let webSourcesUsed: DuckDuckGoSearchResult[] = [];
+
+  const explicitUseWebSearch =
+    typeof req.body?.useWebSearch === 'boolean' ? req.body.useWebSearch : undefined;
+
+  if (
+    shouldTriggerAutoWebSearch({
+      prompt: effectivePrompt,
+      verifiedSourcesCount: grounding.sources.length,
+      explicitUseWebSearch,
+      configEnabled: config.webSearchEnabled !== false,
+    })
+  ) {
+    const webQuery = [
+      effectivePrompt.slice(0, 140),
+      context.subjectName,
+      context.chapterTitle,
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .trim();
+
+    try {
+      const ddg = await searchDuckDuckGo({ query: webQuery, maxResults: 5 });
+      if (ddg.ok && ddg.results.length > 0) {
+        webSourcesUsed = ddg.results;
+        const ddgBlock = formatDuckDuckGoGroundingBlock(ddg.effectiveQuery, ddg.results);
+        if (ddgBlock) {
+          combinedGroundingTextBlock = [combinedGroundingTextBlock, ddgBlock]
+            .filter(Boolean)
+            .join('\n\n');
+        }
+      }
+    } catch {
+      // Web search is strictly additive; continue gracefully if unreachable
+    }
+  }
+
   try {
     const aiResponse = await generateAiTeacherResponse({
       context,
       toolMode,
       prompt: effectivePrompt,
-      groundingTextBlock: grounding.groundingTextBlock,
+      groundingTextBlock: combinedGroundingTextBlock,
       verifiedSourcesUsed: grounding.sources,
+      webSourcesUsed: webSourcesUsed.length > 0 ? webSourcesUsed : undefined,
       notesFormat,
       practiceType,
       difficulty,

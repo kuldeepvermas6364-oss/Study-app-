@@ -135,7 +135,13 @@ import {
   updateAiReportReview,
   updateGeneratedAiContentReview,
 } from '../services/aiStore.ts';
-import { isGeminiConfigured } from '../services/aiTeacherService.ts';
+import {
+  AiConfigurationMissingError,
+  AiProviderRequestError,
+  isGeminiConfigured,
+} from '../services/aiTeacherService.ts';
+import { generateAdminMcqsWithSearch } from '../services/adminMcqGenerator.ts';
+import { getDuckDuckGoStatus, testDuckDuckGoConnection } from '../services/duckduckgoService.ts';
 import { getAllExtendedHistoryEventsForAdminAggregates } from '../services/studentProfileStore.ts';
 import type { AiContentReviewStatus } from '../../shared/types/ai.ts';
 import {
@@ -4547,6 +4553,80 @@ adminRouter.post(
   })
 );
 
+adminRouter.post(
+  '/tests/:testId/generate-mcqs',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const testId = req.params.testId;
+    if (!isValidEntityId(testId)) {
+      res.status(400).json({ error: 'Invalid test ID.' });
+      return;
+    }
+
+    const token = req.adminContext!.bearerToken;
+    const parentTest = await firestoreGetDocument<PracticeTest>('tests', testId, token);
+    if (!parentTest) {
+      res.status(404).json({ error: 'Parent practice test not found.' });
+      return;
+    }
+
+    const topic = typeof req.body?.topic === 'string' ? req.body.topic.trim() : '';
+    if (topic.length < 3) {
+      res.status(400).json({ error: 'Please enter a topic or search query (min 3 characters).' });
+      return;
+    }
+
+    const [boardDoc, subjectDoc, chapterDoc] = await Promise.all([
+      parentTest.boardId
+        ? firestoreGetDocument<EducationBoard>('boards', parentTest.boardId, token).catch(() => null)
+        : Promise.resolve(null),
+      parentTest.subjectId
+        ? firestoreGetDocument<Subject>('subjects', parentTest.subjectId, token).catch(() => null)
+        : Promise.resolve(null),
+      parentTest.chapterId
+        ? firestoreGetDocument<Chapter>('chapters', parentTest.chapterId, token).catch(() => null)
+        : Promise.resolve(null),
+    ]);
+
+    const aiCfg = getAiFeatureConfig();
+    const useWebSearch =
+      aiCfg.webSearchEnabled !== false && req.body?.useWebSearch !== false;
+
+    try {
+      const generated = await generateAdminMcqsWithSearch({
+        topic,
+        boardName: boardDoc?.name || boardDoc?.code,
+        classLevel: parentTest.classLevel,
+        subjectName: subjectDoc?.name,
+        chapterTitle: chapterDoc?.title,
+        count: typeof req.body?.count === 'number' ? req.body.count : Number(req.body?.count ?? 5),
+        difficulty: normalizeDifficulty(req.body?.difficulty),
+        language: req.body?.language === 'hi' ? 'hi' : 'en',
+        useWebSearch,
+        selectedModel: aiCfg.selectedModel,
+      });
+
+      await logAdminActivity({
+        req,
+        action: 'GENERATE_TEST_MCQS',
+        resourceType: 'test_questions',
+        resourceId: testId,
+        summary: `Generated ${generated.mcqs.length} MCQ draft(s) for "${parentTest.title}" (${
+          generated.webSearchUsed ? `DuckDuckGo: ${generated.searchEngine}` : 'AI-only'
+        }).`,
+      });
+
+      res.json(generated);
+    } catch (err: unknown) {
+      if (err instanceof AiConfigurationMissingError || err instanceof AiProviderRequestError) {
+        res.status(err.statusCode).json({ code: err.code, error: err.message });
+        return;
+      }
+      throw err;
+    }
+  })
+);
+
 adminRouter.delete(
   '/tests/:testId/questions/:questionId',
   requireContentDelete,
@@ -4957,10 +5037,12 @@ adminRouter.get(
     const aiCfg = getAiFeatureConfig();
     const cloudinary = getCloudinaryStatus();
     const groq = getGroqStatus(aiCfg.selectedModel);
+    const duckduckgo = getDuckDuckGoStatus(aiCfg.webSearchEnabled !== false);
     const provider = getPrimaryAiProvider();
     res.json({
       cloudinary,
       groq,
+      duckduckgo,
       aiProvider: provider,
       aiConfigured: isAnyAiConfigured(),
       geminiFallbackConfigured: isGeminiConfigured(),
@@ -4987,17 +5069,28 @@ adminRouter.post(
   })
 );
 
+adminRouter.post(
+  '/services/test-duckduckgo',
+  requireSettingsManage,
+  asyncHandler(async (_req, res) => {
+    const result = await testDuckDuckGoConnection();
+    res.json(result);
+  })
+);
+
 adminRouter.get(
   '/ai/overview',
   asyncHandler(async (_req, res) => {
     const config = getAiFeatureConfig();
     const groqStatus = getGroqStatus(config.selectedModel);
+    const duckduckgo = getDuckDuckGoStatus(config.webSearchEnabled !== false);
     const baseStats = getAggregatedAiUsageStats();
     const provider = getPrimaryAiProvider();
     res.json({
       configured: isAnyAiConfigured(),
       provider,
       groq: groqStatus,
+      duckduckgo,
       config,
       stats: {
         ...baseStats,
@@ -5025,6 +5118,8 @@ adminRouter.put(
         aiEnabled: typeof req.body?.aiEnabled === 'boolean' ? req.body.aiEnabled : undefined,
         allowImageDoubts:
           typeof req.body?.allowImageDoubts === 'boolean' ? req.body.allowImageDoubts : undefined,
+        webSearchEnabled:
+          typeof req.body?.webSearchEnabled === 'boolean' ? req.body.webSearchEnabled : undefined,
         dailyStudentLimit:
           typeof req.body?.dailyStudentLimit === 'number'
             ? req.body.dailyStudentLimit

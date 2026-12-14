@@ -5,6 +5,7 @@ import {
   Edit2,
   Eye,
   FileUp,
+  Globe,
   HardDriveUpload,
   Plus,
   RefreshCw,
@@ -30,10 +31,12 @@ import {
   fetchAdminServicesStatus,
   fetchAdminTestAttempts,
   fetchAdminTestQuestions,
+  generateAdminTestMcqs,
   importAdminTestQuestions,
   replaceAdminAsset,
   revokeAdminTeamMember,
   testAdminCloudinaryConnection,
+  testAdminDuckDuckGoConnection,
   testAdminGroqConnection,
   updateAdminAssetMetadata,
   updateAdminSettings,
@@ -42,6 +45,8 @@ import {
   updateAdminTestQuestion,
   uploadAdminAsset,
   type AdminServicesStatusResponse,
+  type GenerateAdminTestMcqsResponse,
+  type GeneratedAdminMcqDraft,
 } from '../../services/apiClient.ts';
 import { ALLOWED_PUBLISH_STATUSES } from '../../shared/domain/adminValidation.ts';
 import {
@@ -171,6 +176,20 @@ export function TestsManager({
   const [showImportBox, setShowImportBox] = useState(false);
   const [importText, setImportText] = useState('');
 
+  // AI + DuckDuckGo MCQ Generator state
+  const [showAiMcqPanel, setShowAiMcqPanel] = useState(false);
+  const [aiMcqTopic, setAiMcqTopic] = useState('');
+  const [aiMcqCount, setAiMcqCount] = useState(5);
+  const [aiMcqDifficulty, setAiMcqDifficulty] = useState<DifficultyLevel>('medium');
+  const [aiMcqLanguage, setAiMcqLanguage] = useState<'en' | 'hi'>('en');
+  const [aiMcqUseWebSearch, setAiMcqUseWebSearch] = useState(true);
+  const [generatingMcqs, setGeneratingMcqs] = useState(false);
+  const [generatedMcqs, setGeneratedMcqs] = useState<GeneratedAdminMcqDraft[]>([]);
+  const [selectedGeneratedIndices, setSelectedGeneratedIndices] = useState<number[]>([]);
+  const [mcqSearchMeta, setMcqSearchMeta] = useState<Omit<GenerateAdminTestMcqsResponse, 'mcqs'> | null>(
+    null
+  );
+
   // Attempts & Manual Descriptive Evaluation state
   const [attemptsTest, setAttemptsTest] = useState<PracticeTest | null>(null);
   const [testAttempts, setTestAttempts] = useState<
@@ -239,6 +258,11 @@ export function TestsManager({
     setSelectedTest(test);
     setAttemptsTest(null);
     resetQuestionForm();
+    const matchedChapter = data.chapters.find((c) => c.id === test.chapterId);
+    setAiMcqTopic(matchedChapter?.title || test.title || '');
+    setGeneratedMcqs([]);
+    setSelectedGeneratedIndices([]);
+    setMcqSearchMeta(null);
     setLoadingQuestions(true);
     try {
       const res = await fetchAdminTestQuestions(token, test.id);
@@ -403,6 +427,83 @@ export function TestsManager({
       await onRefresh();
     } catch (err: unknown) {
       onFeedback(err instanceof Error ? err.message : 'Failed to import questions.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleGenerateAiMcqs = async () => {
+    if (!selectedTest || generatingMcqs) return;
+    if (aiMcqTopic.trim().length < 3) {
+      onFeedback('Enter a topic or search query (min 3 characters) to generate MCQs.', true);
+      return;
+    }
+    setGeneratingMcqs(true);
+    try {
+      const res = await generateAdminTestMcqs(token, selectedTest.id, {
+        topic: aiMcqTopic.trim(),
+        count: aiMcqCount,
+        difficulty: aiMcqDifficulty,
+        language: aiMcqLanguage,
+        useWebSearch: aiMcqUseWebSearch,
+      });
+      setGeneratedMcqs(res.mcqs);
+      setSelectedGeneratedIndices(res.mcqs.map((_, idx) => idx));
+      setMcqSearchMeta({
+        webSearchUsed: res.webSearchUsed,
+        searchQuery: res.searchQuery,
+        searchEngine: res.searchEngine,
+        sources: res.sources,
+        providerUsed: res.providerUsed,
+        modelUsed: res.modelUsed,
+      });
+      onFeedback(
+        `Generated ${res.mcqs.length} MCQ(s)${
+          res.webSearchUsed ? ` using DuckDuckGo (${res.sources.length} source(s))` : ''
+        }. Review and click "Add Selected MCQs to Test".`
+      );
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to generate MCQs.', true);
+    } finally {
+      setGeneratingMcqs(false);
+    }
+  };
+
+  const handleSaveGeneratedMcqs = async () => {
+    if (!selectedTest || selectedGeneratedIndices.length === 0) return;
+    const chosen = selectedGeneratedIndices
+      .sort((a, b) => a - b)
+      .map((idx) => generatedMcqs[idx])
+      .filter(Boolean);
+    if (chosen.length === 0) return;
+
+    setBusy(true);
+    try {
+      const payload = chosen.map((q) => ({
+        questionText: q.questionText,
+        questionType: 'mcq',
+        options: q.options,
+        correctOptionIndex: q.correctOptionIndex,
+        explanation: q.explanation,
+        marks: q.marks,
+        topicName: q.topicName,
+        difficulty: q.difficulty,
+      }));
+      const res = await importAdminTestQuestions(token, selectedTest.id, JSON.stringify(payload));
+      onFeedback(
+        `Added ${res.importedCount} AI-generated MCQ(s) to "${selectedTest.title}".${
+          res.errors.length > 0 ? ` (${res.errors.length} skipped)` : ''
+        }`
+      );
+      setGeneratedMcqs([]);
+      setSelectedGeneratedIndices([]);
+      setMcqSearchMeta(null);
+      setShowAiMcqPanel(false);
+      const refreshed = await fetchAdminTestQuestions(token, selectedTest.id);
+      setQuestions(refreshed.questions);
+      await onRefresh();
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Failed to save generated MCQs.', true);
     } finally {
       setBusy(false);
     }
@@ -728,16 +829,262 @@ export function TestsManager({
             </div>
             <div className="flex flex-wrap gap-2">
               {canWrite && (
-                <Button variant="secondary" onClick={() => setShowImportBox((v) => !v)}>
-                  <Upload className="w-4 h-4" aria-hidden="true" />
-                  <span>{showImportBox ? 'Hide Bulk Import' : 'Bulk Import Questions'}</span>
-                </Button>
+                <>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setShowAiMcqPanel((v) => !v);
+                      setShowImportBox(false);
+                    }}
+                  >
+                    <Globe className="w-4 h-4" aria-hidden="true" />
+                    <span>{showAiMcqPanel ? 'Hide AI MCQ Generator' : 'AI + DuckDuckGo MCQ Generator'}</span>
+                  </Button>
+                  <Button
+                    variant="secondary"
+                    onClick={() => {
+                      setShowImportBox((v) => !v);
+                      setShowAiMcqPanel(false);
+                    }}
+                  >
+                    <Upload className="w-4 h-4" aria-hidden="true" />
+                    <span>{showImportBox ? 'Hide Bulk Import' : 'Bulk Import Questions'}</span>
+                  </Button>
+                </>
               )}
               <Button variant="secondary" onClick={() => setSelectedTest(null)}>
                 Close Builder
               </Button>
             </div>
           </div>
+
+          {showAiMcqPanel && canWrite && (
+            <div className="rounded-xl border border-emerald-200 dark:border-emerald-800 bg-emerald-50/40 dark:bg-emerald-950/20 p-4 space-y-4">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <div>
+                  <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
+                    <Sparkles className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                    <span>Generate MCQs with DuckDuckGo Search + Groq AI</span>
+                  </h4>
+                  <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
+                    Searches live web snippets for accurate definitions, formulas, and facts, then drafts 4-option MCQs ready to save into this test.
+                  </p>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+                <div className="sm:col-span-2 lg:col-span-2 space-y-1">
+                  <label htmlFor="ai-mcq-topic" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Topic / Search Query *
+                  </label>
+                  <input
+                    id="ai-mcq-topic"
+                    type="text"
+                    value={aiMcqTopic}
+                    onChange={(e) => setAiMcqTopic(e.target.value)}
+                    placeholder="e.g. Gauss Law & Electric Flux numericals"
+                    className={INPUT_CLASS}
+                  />
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="ai-mcq-count" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    MCQ Count
+                  </label>
+                  <select
+                    id="ai-mcq-count"
+                    value={aiMcqCount}
+                    onChange={(e) => setAiMcqCount(Number(e.target.value))}
+                    className={INPUT_CLASS}
+                  >
+                    <option value={3}>3 MCQs</option>
+                    <option value={5}>5 MCQs</option>
+                    <option value={8}>8 MCQs</option>
+                    <option value={10}>10 MCQs</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="ai-mcq-diff" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Difficulty
+                  </label>
+                  <select
+                    id="ai-mcq-diff"
+                    value={aiMcqDifficulty}
+                    onChange={(e) => setAiMcqDifficulty(e.target.value as DifficultyLevel)}
+                    className={INPUT_CLASS}
+                  >
+                    <option value="easy">Easy</option>
+                    <option value="medium">Medium</option>
+                    <option value="hard">Hard</option>
+                  </select>
+                </div>
+
+                <div className="space-y-1">
+                  <label htmlFor="ai-mcq-lang" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                    Language
+                  </label>
+                  <select
+                    id="ai-mcq-lang"
+                    value={aiMcqLanguage}
+                    onChange={(e) => setAiMcqLanguage(e.target.value === 'hi' ? 'hi' : 'en')}
+                    className={INPUT_CLASS}
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">Hindi (हिन्दी)</option>
+                  </select>
+                </div>
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={aiMcqUseWebSearch}
+                    onChange={(e) => setAiMcqUseWebSearch(e.target.checked)}
+                    className="w-4 h-4"
+                  />
+                  <span>Use DuckDuckGo Web Search Grounding (Recommended)</span>
+                </label>
+
+                <Button
+                  variant="primary"
+                  disabled={generatingMcqs || aiMcqTopic.trim().length < 3}
+                  onClick={() => void handleGenerateAiMcqs()}
+                >
+                  <Search className="w-4 h-4" aria-hidden="true" />
+                  <span>{generatingMcqs ? 'Searching & Generating MCQs...' : 'Search & Generate MCQs'}</span>
+                </Button>
+              </div>
+
+              {generatedMcqs.length > 0 && (
+                <div className="space-y-3 pt-3 border-t border-emerald-200 dark:border-emerald-800">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="text-xs text-slate-700 dark:text-slate-300">
+                      <span className="font-bold text-slate-900 dark:text-slate-100">
+                        {generatedMcqs.length} MCQ Draft(s) Ready
+                      </span>
+                      {mcqSearchMeta && (
+                        <span className="ml-2 text-slate-600 dark:text-slate-400">
+                          · {mcqSearchMeta.providerUsed} ({mcqSearchMeta.modelUsed})
+                          {mcqSearchMeta.webSearchUsed
+                            ? ` · DuckDuckGo (${mcqSearchMeta.sources.length} source(s))`
+                            : ' · AI knowledge only'}
+                        </span>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <Button
+                        variant="secondary"
+                        onClick={() =>
+                          setSelectedGeneratedIndices(
+                            selectedGeneratedIndices.length === generatedMcqs.length
+                              ? []
+                              : generatedMcqs.map((_, idx) => idx)
+                          )
+                        }
+                      >
+                        {selectedGeneratedIndices.length === generatedMcqs.length
+                          ? 'Deselect All'
+                          : 'Select All'}
+                      </Button>
+                      <Button
+                        variant="primary"
+                        disabled={busy || selectedGeneratedIndices.length === 0}
+                        onClick={() => void handleSaveGeneratedMcqs()}
+                      >
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                        <span>
+                          {busy
+                            ? 'Saving MCQs...'
+                            : `Add Selected (${selectedGeneratedIndices.length}) to Test`}
+                        </span>
+                      </Button>
+                    </div>
+                  </div>
+
+                  {mcqSearchMeta?.webSearchUsed && mcqSearchMeta.sources.length > 0 && (
+                    <div className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-2.5 text-[11px] space-y-1">
+                      <p className="font-semibold text-slate-800 dark:text-slate-200">
+                        DuckDuckGo Sources Used ({mcqSearchMeta.searchEngine}):
+                      </p>
+                      <div className="flex flex-wrap gap-2">
+                        {mcqSearchMeta.sources.slice(0, 4).map((src, sIdx) => (
+                          <a
+                            key={`${src.url}-${sIdx}`}
+                            href={src.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            referrerPolicy="no-referrer"
+                            className="underline text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300 truncate max-w-xs"
+                          >
+                            {src.title}
+                          </a>
+                        ))}
+                      </div>
+                    </div>
+                  )}
+
+                  <ul className="space-y-2.5">
+                    {generatedMcqs.map((draft, idx) => {
+                      const checked = selectedGeneratedIndices.includes(idx);
+                      return (
+                        <li
+                          key={`${draft.questionText.slice(0, 24)}-${idx}`}
+                          className="rounded-lg border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 space-y-2 text-xs"
+                        >
+                          <div className="flex items-start justify-between gap-2">
+                            <label className="flex items-start gap-2.5 cursor-pointer flex-1 min-w-0">
+                              <input
+                                type="checkbox"
+                                checked={checked}
+                                onChange={(e) => {
+                                  if (e.target.checked) {
+                                    setSelectedGeneratedIndices((prev) => [...prev, idx]);
+                                  } else {
+                                    setSelectedGeneratedIndices((prev) =>
+                                      prev.filter((i) => i !== idx)
+                                    );
+                                  }
+                                }}
+                                className="w-4 h-4 mt-0.5 shrink-0"
+                              />
+                              <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                Q{idx + 1}. {draft.questionText}
+                              </span>
+                            </label>
+                            <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400 shrink-0 tabular-nums">
+                              {draft.difficulty} · {draft.marks}m
+                            </span>
+                          </div>
+                          <div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5 pl-6">
+                            {draft.options.map((opt, optIdx) => {
+                              const isCorrect = optIdx === draft.correctOptionIndex;
+                              return (
+                                <div
+                                  key={optIdx}
+                                  className={`px-2.5 py-1.5 rounded border ${
+                                    isCorrect
+                                      ? 'border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200 font-semibold'
+                                      : 'border-slate-200 dark:border-slate-800 text-slate-700 dark:text-slate-300'
+                                  }`}
+                                >
+                                  {String.fromCharCode(65 + optIdx)}) {opt}
+                                </div>
+                              );
+                            })}
+                          </div>
+                          <p className="pl-6 text-[11px] text-slate-600 dark:text-slate-400">
+                            <strong>Explanation:</strong> {draft.explanation} · Topic: {draft.topicName}
+                          </p>
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
+            </div>
+          )}
 
           {showImportBox && canWrite && (
             <div className="rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/40 dark:bg-blue-950/20 p-4 space-y-3">
@@ -2343,8 +2690,9 @@ export function AppSettingsManager({
   const [servicesStatus, setServicesStatus] = useState<AdminServicesStatusResponse | null>(null);
   const [testingCloud, setTestingCloud] = useState(false);
   const [testingGroq, setTestingGroq] = useState(false);
+  const [testingDuckDuckGo, setTestingDuckDuckGo] = useState(false);
   const [serviceTestResult, setServiceTestResult] = useState<{
-    service: 'cloudinary' | 'groq';
+    service: 'cloudinary' | 'groq' | 'duckduckgo';
     ok: boolean;
     message: string;
   } | null>(null);
@@ -2404,6 +2752,22 @@ export function AppSettingsManager({
       onFeedback(msg, true);
     } finally {
       setTestingGroq(false);
+    }
+  };
+
+  const handleTestDuckDuckGo = async () => {
+    if (!canManage || testingDuckDuckGo) return;
+    setTestingDuckDuckGo(true);
+    try {
+      const res = await testAdminDuckDuckGoConnection(token);
+      setServiceTestResult({ service: 'duckduckgo', ok: res.ok, message: res.message });
+      onFeedback(res.message, !res.ok);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'DuckDuckGo connection check failed.';
+      setServiceTestResult({ service: 'duckduckgo', ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setTestingDuckDuckGo(false);
     }
   };
 
@@ -2493,13 +2857,13 @@ export function AppSettingsManager({
         </form>
       </SurfacePanel>
 
-      {/* Cloudinary & Groq Server-Side Service Integration Diagnostics */}
+      {/* Cloudinary, Groq & DuckDuckGo Server-Side Service Integration Diagnostics */}
       <SurfacePanel highContrast={highContrast} className="space-y-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div>
             <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
               <Cloud className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <span>Central Media (Cloudinary) &amp; Groq Free AI Status</span>
+              <span>Central Media (Cloudinary), Groq AI &amp; DuckDuckGo Search Status</span>
             </h3>
             <p className="text-xs text-slate-600 dark:text-slate-300 mt-0.5">
               Environment variables remain strictly server-side and are never exposed to the client bundle.
@@ -2514,12 +2878,12 @@ export function AppSettingsManager({
           </Button>
         </div>
 
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-xs">
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-slate-900 dark:text-slate-100">Cloudinary Media Storage</span>
               <span
-                className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                className={`px-2 py-0.5 rounded font-mono text-[11px] whitespace-nowrap shrink-0 ${
                   servicesStatus?.cloudinary.configured
                     ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                     : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
@@ -2545,7 +2909,7 @@ export function AppSettingsManager({
             <div className="flex items-center justify-between gap-2">
               <span className="font-bold text-slate-900 dark:text-slate-100">Groq Free AI Provider</span>
               <span
-                className={`px-2 py-0.5 rounded font-mono text-[11px] ${
+                className={`px-2 py-0.5 rounded font-mono text-[11px] whitespace-nowrap shrink-0 ${
                   servicesStatus?.groq.configured
                     ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
                     : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
@@ -2566,6 +2930,32 @@ export function AppSettingsManager({
               </Button>
             )}
           </div>
+
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-2.5">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-bold text-slate-900 dark:text-slate-100">DuckDuckGo Web Search</span>
+              <span
+                className={`px-2 py-0.5 rounded font-mono text-[11px] whitespace-nowrap shrink-0 ${
+                  servicesStatus?.duckduckgo?.enabled !== false
+                    ? 'bg-emerald-50 text-emerald-800 dark:bg-emerald-950/60 dark:text-emerald-300'
+                    : 'bg-amber-50 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
+                }`}
+              >
+                {servicesStatus?.duckduckgo?.enabled !== false ? 'Ready (No Key)' : 'Disabled'}
+              </span>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300">
+              {servicesStatus?.duckduckgo?.enabled !== false
+                ? 'Live web & educational lookup active (Zero API key required). Powers Vidya AI web grounding & Admin MCQ Generator.'
+                : 'DuckDuckGo web search is disabled in AI Management settings.'}
+            </p>
+            {canManage && (
+              <Button variant="secondary" onClick={() => void handleTestDuckDuckGo()} disabled={testingDuckDuckGo}>
+                <Globe className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>{testingDuckDuckGo ? 'Testing DuckDuckGo...' : 'Test DuckDuckGo Search'}</span>
+              </Button>
+            )}
+          </div>
         </div>
 
         {serviceTestResult && (
@@ -2577,7 +2967,14 @@ export function AppSettingsManager({
                 : 'border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 text-red-900 dark:text-red-200'
             }`}
           >
-            <strong>{serviceTestResult.service === 'cloudinary' ? 'Cloudinary' : 'Groq AI'}:</strong>{' '}
+            <strong>
+              {serviceTestResult.service === 'cloudinary'
+                ? 'Cloudinary'
+                : serviceTestResult.service === 'duckduckgo'
+                ? 'DuckDuckGo Web Search'
+                : 'Groq AI'}
+              :
+            </strong>{' '}
             {serviceTestResult.message}
           </div>
         )}

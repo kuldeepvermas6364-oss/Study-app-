@@ -149,6 +149,10 @@ export function updateAiFeatureConfig(
       typeof patch.allowImageDoubts === 'boolean'
         ? patch.allowImageDoubts
         : state.config.allowImageDoubts,
+    webSearchEnabled:
+      typeof patch.webSearchEnabled === 'boolean'
+        ? patch.webSearchEnabled
+        : state.config.webSearchEnabled ?? true,
     dailyStudentLimit:
       typeof patch.dailyStudentLimit === 'number' && Number.isFinite(patch.dailyStudentLimit)
         ? Math.max(1, Math.min(500, Math.round(patch.dailyStudentLimit)))

@@ -20,6 +20,7 @@ import type {
   AiTeacherResponsePayload,
   AiToolMode,
   AiVerifiedSourceRef,
+  AiWebSourceRef,
 } from '../../shared/types/ai.ts';
 import {
   AiConfigurationMissingError,
@@ -139,6 +140,7 @@ export interface GenerateTeacherParams {
   prompt: string;
   groundingTextBlock: string;
   verifiedSourcesUsed: AiVerifiedSourceRef[];
+  webSourcesUsed?: AiWebSourceRef[];
   notesFormat?: AiNotesFormat;
   practiceType?: AiPracticeQuestionType;
   difficulty?: DifficultyLevel;
@@ -319,6 +321,8 @@ function normalizeTeacherPayload(params: {
     generatedQuestions: generatedQuestions.length > 0 ? generatedQuestions : undefined,
     sourceClassification,
     verifiedSourcesUsed: input.verifiedSourcesUsed,
+    webSearchUsed: Boolean(input.webSourcesUsed && input.webSourcesUsed.length > 0),
+    webSourcesUsed: input.webSourcesUsed && input.webSourcesUsed.length > 0 ? input.webSourcesUsed : undefined,
     isOutOfSyllabus,
     syllabusNotice:
       typeof parsed.syllabusNotice === 'string' && parsed.syllabusNotice.trim()

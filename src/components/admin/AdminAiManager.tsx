@@ -1,4 +1,4 @@
-import { AlertTriangle, Camera, CheckCircle2, RefreshCw, ShieldCheck, Sparkles, XCircle } from 'lucide-react';
+import { AlertTriangle, Camera, CheckCircle2, Globe, RefreshCw, ShieldCheck, Sparkles, XCircle } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import {
   fetchAdminAiOverview,
@@ -6,6 +6,7 @@ import {
   reviewAdminAiGeneratedItem,
   reviewAdminAiReport,
   reviewAdminScannerSubmission,
+  testAdminDuckDuckGoConnection,
   testAdminGroqConnection,
   updateAdminAiConfig,
 } from '../../services/apiClient.ts';
@@ -49,6 +50,7 @@ export function AdminAiManager({
   const [loading, setLoading] = useState(true);
   const [savingConfig, setSavingConfig] = useState(false);
   const [testingGroq, setTestingGroq] = useState(false);
+  const [testingDuckDuckGo, setTestingDuckDuckGo] = useState(false);
   const [groqTestNotice, setGroqTestNotice] = useState<{ ok: boolean; message: string } | null>(null);
   const [configured, setConfigured] = useState(false);
   const [provider, setProvider] = useState<'groq' | 'gemini' | 'unconfigured'>('unconfigured');
@@ -147,6 +149,23 @@ export function AdminAiManager({
     }
   };
 
+  const handleTestDuckDuckGo = async () => {
+    if (!canConfigure || testingDuckDuckGo) return;
+    setTestingDuckDuckGo(true);
+    setGroqTestNotice(null);
+    try {
+      const res = await testAdminDuckDuckGoConnection(token);
+      setGroqTestNotice({ ok: res.ok, message: res.message });
+      onFeedback(res.message, !res.ok);
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Unable to test DuckDuckGo search.';
+      setGroqTestNotice({ ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setTestingDuckDuckGo(false);
+    }
+  };
+
   const handleReviewItem = async (id: string, reviewStatus: AiContentReviewStatus) => {
     if (!canReview) return;
     try {
@@ -221,10 +240,16 @@ export function AdminAiManager({
           </div>
           <div className="flex flex-wrap gap-2">
             {canConfigure && (
-              <Button variant="secondary" onClick={() => void handleTestGroq()} disabled={testingGroq}>
-                <Sparkles className="w-4 h-4" aria-hidden="true" />
-                <span>{testingGroq ? 'Testing Groq...' : 'Test Groq Connection'}</span>
-              </Button>
+              <>
+                <Button variant="secondary" onClick={() => void handleTestGroq()} disabled={testingGroq}>
+                  <Sparkles className="w-4 h-4" aria-hidden="true" />
+                  <span>{testingGroq ? 'Testing Groq...' : 'Test Groq Connection'}</span>
+                </Button>
+                <Button variant="secondary" onClick={() => void handleTestDuckDuckGo()} disabled={testingDuckDuckGo}>
+                  <Globe className="w-4 h-4" aria-hidden="true" />
+                  <span>{testingDuckDuckGo ? 'Testing Search...' : 'Test DuckDuckGo Search'}</span>
+                </Button>
+              </>
             )}
             <Button variant="secondary" onClick={() => void loadOverview()}>
               <RefreshCw className="w-4 h-4" aria-hidden="true" />
@@ -248,9 +273,9 @@ export function AdminAiManager({
             )}
             <span>
               {provider === 'groq' && groqMeta
-                ? `Groq Free AI active (${groqMeta.activeModel}; Vision: ${groqMeta.visionModel}). GROQ_API_KEY is stored securely on the server.`
+                ? `Groq Free AI active (${groqMeta.activeModel}; Vision: ${groqMeta.visionModel}). DuckDuckGo Web Search: ${config?.webSearchEnabled !== false ? 'Ready (No API Key)' : 'Disabled'}.`
                 : provider === 'gemini'
-                ? 'Fallback Gemini provider active because GROQ_API_KEY is not set.'
+                ? `Fallback Gemini provider active because GROQ_API_KEY is not set. DuckDuckGo Web Search: ${config?.webSearchEnabled !== false ? 'Ready' : 'Disabled'}.`
                 : 'GROQ_API_KEY is missing in the server environment. Configure GROQ_API_KEY in .env.local or Vercel Environment Variables.'}
             </span>
           </div>
@@ -334,6 +359,19 @@ export function AdminAiManager({
                 className="w-4 h-4"
               />
               <span className="font-semibold">Allow Image-Based Doubt Uploads</span>
+            </label>
+
+            <label className="flex items-center gap-2.5 p-3 rounded-lg border border-slate-200 dark:border-slate-800 cursor-pointer sm:col-span-2">
+              <input
+                type="checkbox"
+                checked={config.webSearchEnabled !== false}
+                disabled={!canConfigure}
+                onChange={(e) => setConfig({ ...config, webSearchEnabled: e.target.checked })}
+                className="w-4 h-4"
+              />
+              <span className="font-semibold">
+                Enable DuckDuckGo Web Search Grounding (Empowers AI Teacher &amp; Admin MCQ Generator · No API key required)
+              </span>
             </label>
 
             <div>

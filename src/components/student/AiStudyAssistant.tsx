@@ -10,6 +10,7 @@ import {
   Edit3,
   FileText,
   Flag,
+  Globe,
   HelpCircle,
   History,
   Image as ImageIcon,
@@ -225,6 +226,7 @@ export function AiStudyAssistant({
   const [notesFormat, setNotesFormat] = useState<AiNotesFormat>('short_notes');
   const [practiceType, setPracticeType] = useState<AiPracticeQuestionType>('mcq');
   const [difficulty, setDifficulty] = useState<DifficultyLevel>('medium');
+  const [useWebSearch, setUseWebSearch] = useState<boolean>(true);
 
   const [selectedPyqId, setSelectedPyqId] = useState<string>(initialQuestionContext?.id || '');
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
@@ -389,6 +391,7 @@ export function AiStudyAssistant({
 
   const maxImages = aiStatus?.maxImagesPerMessage ?? 4;
   const allowImageDoubts = aiStatus ? aiStatus.allowImageDoubts : true;
+  const webSearchAllowed = aiStatus ? aiStatus.webSearchEnabled !== false : true;
 
   const processIncomingImageFile = async (file: File, tempId: string) => {
     try {
@@ -614,6 +617,7 @@ export function AiStudyAssistant({
           difficulty: effectiveTool === 'practice_generator' ? difficulty : undefined,
           selectedQuestion: chosenPyq ? buildSelectedQuestionPayload('pyq', chosenPyq) : undefined,
           selectedMaterialText: selectedMaterial,
+          useWebSearch: webSearchAllowed ? useWebSearch : false,
           imageBase64: readyImages[0]?.imageBase64,
           imageMimeType: readyImages[0]?.imageMimeType,
           images: readyImages.length > 0 ? readyImages : undefined,
@@ -884,6 +888,32 @@ export function AiStudyAssistant({
               <span className="px-2.5 py-1.5 rounded-lg border border-[var(--vidya-border)] bg-[var(--vidya-surface-elevated)] text-xs font-mono text-[var(--vidya-text-muted)] tabular-nums">
                 {remainingQuota} left today
               </span>
+            )}
+            {webSearchAllowed && (
+              <button
+                type="button"
+                onClick={() => {
+                  setUseWebSearch((prev) => {
+                    const next = !prev;
+                    onAnnounce(
+                      next
+                        ? 'DuckDuckGo live web search grounding enabled.'
+                        : 'DuckDuckGo live web search grounding turned off.',
+                      'navigation'
+                    );
+                    return next;
+                  });
+                }}
+                aria-pressed={useWebSearch}
+                className={`min-h-11 px-3 py-2 rounded-xl border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 ${
+                  useWebSearch
+                    ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-900 dark:text-emerald-200'
+                    : 'border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)]'
+                }`}
+              >
+                <Globe className="w-4 h-4" aria-hidden="true" />
+                <span>{useWebSearch ? 'Web Search: On' : 'Web Search: Off'}</span>
+              </button>
             )}
             <button
               type="button"
@@ -1761,6 +1791,26 @@ export function AiStudyAssistant({
                             >
                               {src.title}
                             </span>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Live DuckDuckGo Web Sources Footer */}
+                      {meta?.webSourcesUsed && meta.webSourcesUsed.length > 0 && (
+                        <div className="pt-2 border-t border-[var(--vidya-border)] text-[11px] text-[var(--vidya-text-muted)] flex flex-wrap items-center gap-2">
+                          <Globe className="w-3.5 h-3.5 shrink-0 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
+                          <span>DuckDuckGo Web Sources:</span>
+                          {meta.webSourcesUsed.slice(0, 4).map((src, sIdx) => (
+                            <a
+                              key={`${src.url}-${sIdx}`}
+                              href={src.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              referrerPolicy="no-referrer"
+                              className="px-2 py-0.5 rounded-md bg-[var(--vidya-surface-elevated)] text-blue-700 dark:text-blue-400 underline hover:opacity-85 max-w-[220px] truncate"
+                            >
+                              {src.title}
+                            </a>
                           ))}
                         </div>
                       )}

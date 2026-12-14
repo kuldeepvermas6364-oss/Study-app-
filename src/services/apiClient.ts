@@ -1154,6 +1154,49 @@ export async function importAdminTestQuestions(
   });
 }
 
+export interface GeneratedAdminMcqDraft {
+  questionText: string;
+  options: string[];
+  correctOptionIndex: number;
+  explanation: string;
+  topicName: string;
+  difficulty: 'easy' | 'medium' | 'hard';
+  marks: number;
+}
+
+export interface GenerateAdminTestMcqsResponse {
+  mcqs: GeneratedAdminMcqDraft[];
+  webSearchUsed: boolean;
+  searchQuery: string;
+  searchEngine: string;
+  sources: Array<{
+    title: string;
+    url: string;
+    snippet: string;
+    source: string;
+  }>;
+  providerUsed: 'groq' | 'gemini';
+  modelUsed: string;
+}
+
+export async function generateAdminTestMcqs(
+  token: string,
+  testId: string,
+  payload: {
+    topic: string;
+    count?: number;
+    difficulty?: 'easy' | 'medium' | 'hard';
+    language?: 'en' | 'hi';
+    useWebSearch?: boolean;
+  }
+): Promise<GenerateAdminTestMcqsResponse> {
+  return apiJson(`/api/admin/tests/${encodeURIComponent(testId)}/generate-mcqs`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 export async function deleteAdminTestQuestion(
   token: string,
   testId: string,
@@ -1876,6 +1919,7 @@ export interface AiServiceStatusResponse {
   maxImagesPerMessage?: number;
   enabledTools: Record<AiToolMode, boolean>;
   allowImageDoubts: boolean;
+  webSearchEnabled?: boolean;
   dailyStudentLimit: number;
   maxPromptChars: number;
 }
@@ -1892,6 +1936,12 @@ export interface AdminServicesStatusResponse {
     activeModel: string;
     visionModel: string;
     hasApiKey: boolean;
+  };
+  duckduckgo?: {
+    configured: boolean;
+    enabled: boolean;
+    engine: string;
+    requiresApiKey: boolean;
   };
   aiProvider: 'groq' | 'gemini' | 'unconfigured';
   aiConfigured: boolean;
@@ -1926,6 +1976,20 @@ export async function testAdminGroqConnection(token: string): Promise<{
   availableModelCount?: number;
 }> {
   return apiJson('/api/admin/services/test-groq', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function testAdminDuckDuckGoConnection(token: string): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  resultCount: number;
+  sampleTitle?: string;
+  sourceEngine: string;
+  message: string;
+}> {
+  return apiJson('/api/admin/services/test-duckduckgo', {
     method: 'POST',
     headers: authHeaders(token),
   });
@@ -1986,6 +2050,7 @@ export async function requestAiTeacherAssist(
     difficulty?: 'easy' | 'medium' | 'hard';
     selectedQuestion?: Record<string, unknown>;
     selectedMaterialText?: string;
+    useWebSearch?: boolean;
     imageBase64?: string;
     imageMimeType?: string;
     images?: Array<{ imageBase64: string; imageMimeType: string }>;
@@ -2030,6 +2095,12 @@ export async function fetchAdminAiOverview(token: string): Promise<{
     visionModel: string;
     hasApiKey?: boolean;
     supportedModels?: ReadonlyArray<{ id: string; label: string; vision: boolean }>;
+  };
+  duckduckgo?: {
+    configured: boolean;
+    enabled: boolean;
+    engine: string;
+    requiresApiKey: boolean;
   };
   config: AiFeatureConfig;
   stats: AiUsageStatistics;
