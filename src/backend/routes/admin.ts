@@ -25,6 +25,11 @@ import {
   validateTopicInput,
 } from '../../shared/domain/adminValidation.ts';
 import {
+  PUBLISHABLE_COLLECTIONS,
+  REVIEWER_VERIFIABLE_COLLECTIONS,
+  VERIFICATION_GATED_COLLECTIONS,
+} from '../../shared/domain/publishReadiness.ts';
+import {
   extractPyqsFromPaperTextWithGemini,
   extractTextWithGeminiOcr,
   formatOcrError,
@@ -2840,21 +2845,6 @@ adminRouter.delete(
 // 13. Unified Study Material Publishing Workflow
 // ---------------------------------------------------------------------------
 
-const PUBLISHABLE_COLLECTIONS = new Set([
-  'boards',
-  'streams',
-  'subjects',
-  'chapters',
-  'topics',
-  'notes',
-  'pyqs',
-  'question_papers',
-  'repeated_questions',
-  'audio_content',
-  'tests',
-  'test_questions',
-]);
-
 adminRouter.post(
   '/publishing/:resourceType/:id',
   asyncHandler(async (req, res) => {
@@ -2881,10 +2871,9 @@ adminRouter.post(
     }
 
     if (!canWriteCurriculumAndContent(role)) {
-      const reviewerCollections = new Set(['notes', 'pyqs', 'question_papers', 'repeated_questions']);
-      if (!canVerifyContent(role) || !reviewerCollections.has(resourceType)) {
+      if (!canVerifyContent(role) || !REVIEWER_VERIFIABLE_COLLECTIONS.has(resourceType)) {
         res.status(403).json({
-          error: 'Your reviewer role can only verify notes, PYQs, papers, and repeated clusters.',
+          error: 'Your reviewer role can only verify notes, PDFs, PYQs, papers, and repeated clusters.',
         });
         return;
       }
@@ -2903,12 +2892,7 @@ adminRouter.post(
       ? current.verificationStatus
       : undefined;
 
-    if (
-      (resourceType === 'pyqs' ||
-        resourceType === 'question_papers' ||
-        resourceType === 'repeated_questions') &&
-      nextVerification
-    ) {
+    if (VERIFICATION_GATED_COLLECTIONS.has(resourceType) && nextVerification) {
       const check = canPublishVerificationGatedItem({
         targetStatus: nextStatus,
         verificationStatus: nextVerification,
@@ -2948,6 +2932,7 @@ adminRouter.post(
       nextStatus === 'published' &&
       current.status !== 'published' &&
       (resourceType === 'notes' ||
+        resourceType === 'pdf_documents' ||
         resourceType === 'question_papers' ||
         resourceType === 'pyqs' ||
         resourceType === 'audio_content' ||

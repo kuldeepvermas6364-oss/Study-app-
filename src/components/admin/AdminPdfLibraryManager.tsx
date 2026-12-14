@@ -1,4 +1,5 @@
 import {
+  AlertTriangle,
   CheckCircle2,
   Edit2,
   Eye,
@@ -23,6 +24,7 @@ import {
   ALLOWED_PUBLISH_STATUSES,
   ALLOWED_VERIFICATION_STATUSES,
 } from '../../shared/domain/adminValidation.ts';
+import { getPdfDocumentSaveReadiness } from '../../shared/domain/publishReadiness.ts';
 import { combineOcrPagesToMarkdown } from '../../shared/domain/studyMaterials.ts';
 import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
 import type {
@@ -47,6 +49,7 @@ import {
   createBatchQueueItem,
   type BatchQueueItem,
 } from './BatchUploadQueue.tsx';
+import { QuickCurriculumSetup } from './QuickCurriculumSetup.tsx';
 
 const INPUT_CLASS =
   'w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100';
@@ -293,6 +296,17 @@ export function PdfDocumentsManager({
     filteredChapters.find((c) => c.id === chapterId)?.id ?? filteredChapters[0]?.id ?? '';
 
   const filteredTopics = data.topics.filter((t) => t.chapterId === activeChapterId);
+  const pdfReadiness = getPdfDocumentSaveReadiness({
+    hasSubject: Boolean(activeSubjectId),
+    hasChapter: Boolean(activeChapterId),
+    hasPdfAsset: Boolean(pdfAssetId),
+    uploading,
+    ocrRunning,
+    busy,
+    isEditing: Boolean(editingId),
+    status,
+    verificationStatus,
+  });
 
   const handleUploadPdf = async (file: File | null) => {
     if (!file) return;
@@ -723,6 +737,32 @@ export function PdfDocumentsManager({
             </select>
           </div>
 
+          {(!activeSubjectId || !activeChapterId) && (
+            <div className="sm:col-span-3">
+              <QuickCurriculumSetup
+                token={token}
+                data={data}
+                onRefresh={onRefresh}
+                onFeedback={onFeedback}
+                defaultBoardId={activeBoardId}
+                defaultClassLevel={classLevel}
+                defaultStreamId={activeStreamId}
+                defaultSubjectId={activeSubjectId}
+                itemLabel="PDF file"
+                onSubjectCreated={(sub) => {
+                  setBoardId(sub.boardId);
+                  setClassLevel(sub.classLevel);
+                  setStreamId(sub.streamId);
+                  setSubjectId(sub.id);
+                }}
+                onChapterCreated={(ch) => {
+                  setSubjectId(ch.subjectId);
+                  setChapterId(ch.id);
+                }}
+              />
+            </div>
+          )}
+
           {/* Metadata Row */}
           <div className="sm:col-span-2 space-y-1">
             <label htmlFor="pdfdoc-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -951,15 +991,43 @@ export function PdfDocumentsManager({
             />
           </div>
 
-          <div className="sm:col-span-3">
-            <Button
-              type="submit"
-              variant="primary"
-              disabled={busy || uploading || ocrRunning || !pdfAssetId || !activeChapterId}
-            >
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>{busy ? 'Saving...' : editingId ? 'Update PDF Document' : 'Save PDF to Study Library'}</span>
-            </Button>
+          <div className="sm:col-span-3 space-y-2.5">
+            {pdfReadiness.blockingReason && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2.5 text-xs text-amber-950 dark:text-amber-200 flex flex-wrap items-center justify-between gap-2"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                  <span>{pdfReadiness.blockingReason}</span>
+                </div>
+                {pdfReadiness.needsVerificationFirst && (
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    onClick={() => setVerificationStatus('verified')}
+                  >
+                    <CheckCircle2 className="w-4 h-4 text-teal-600" aria-hidden="true" />
+                    <span>Mark Verification Gate Verified</span>
+                  </Button>
+                )}
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="submit"
+                variant="primary"
+                disabled={!pdfReadiness.canSubmit}
+              >
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>{pdfReadiness.actionLabel}</span>
+              </Button>
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {status === 'published' && verificationStatus === 'verified'
+                  ? 'Verified & Published — saving makes this PDF live for students immediately.'
+                  : 'To publish after saving as draft, click Verify then Publish in the PDF Study Library below.'}
+              </span>
+            </div>
           </div>
         </form>
       </SurfacePanel>
@@ -1010,16 +1078,27 @@ export function PdfDocumentsManager({
                       {doc.verificationStatus !== 'verified' && (
                         <Button
                           variant="secondary"
+                          disabled={busy}
                           onClick={async () => {
-                            await transitionAdminPublishingStatus(
-                              token,
-                              'pdf_documents',
-                              doc.id,
-                              'verified',
-                              'verified'
-                            );
-                            onFeedback(`PDF "${doc.title}" marked as Verified.`);
-                            await onRefresh();
+                            setBusy(true);
+                            try {
+                              await transitionAdminPublishingStatus(
+                                token,
+                                'pdf_documents',
+                                doc.id,
+                                'verified',
+                                'verified'
+                              );
+                              onFeedback(`PDF "${doc.title}" marked as Verified. Click Publish to make it live for students.`);
+                              await onRefresh();
+                            } catch (err: unknown) {
+                              onFeedback(
+                                err instanceof Error ? err.message : 'Unable to verify PDF document.',
+                                true
+                              );
+                            } finally {
+                              setBusy(false);
+                            }
                           }}
                         >
                           <CheckCircle2 className="w-4 h-4 text-teal-600" aria-hidden="true" />
@@ -1027,19 +1106,34 @@ export function PdfDocumentsManager({
                         </Button>
                       )}
                       <Button
-                        variant="secondary"
-                        disabled={doc.verificationStatus !== 'verified'}
+                        variant={doc.verificationStatus === 'verified' && doc.status !== 'published' ? 'primary' : 'secondary'}
+                        disabled={busy || doc.verificationStatus !== 'verified'}
+                        title={
+                          doc.verificationStatus !== 'verified'
+                            ? 'Click Verify first to enable Publish'
+                            : undefined
+                        }
                         onClick={async () => {
-                          const next = doc.status === 'published' ? 'verified' : 'published';
-                          await transitionAdminPublishingStatus(
-                            token,
-                            'pdf_documents',
-                            doc.id,
-                            next,
-                            doc.verificationStatus
-                          );
-                          onFeedback(`PDF "${doc.title}" updated to ${next}.`);
-                          await onRefresh();
+                          setBusy(true);
+                          try {
+                            const next = doc.status === 'published' ? 'verified' : 'published';
+                            await transitionAdminPublishingStatus(
+                              token,
+                              'pdf_documents',
+                              doc.id,
+                              next,
+                              doc.verificationStatus
+                            );
+                            onFeedback(`PDF "${doc.title}" updated to ${next}.`);
+                            await onRefresh();
+                          } catch (err: unknown) {
+                            onFeedback(
+                              err instanceof Error ? err.message : 'Unable to update PDF publish status.',
+                              true
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
                         }}
                       >
                         {doc.status === 'published' ? 'Unpublish' : 'Publish'}

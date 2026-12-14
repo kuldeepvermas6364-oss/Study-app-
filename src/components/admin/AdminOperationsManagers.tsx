@@ -71,6 +71,14 @@ export function PublishingWorkflowManager({
       status: n.status,
       verificationRequired: false,
     })),
+    ...data.pdfDocuments.map((doc) => ({
+      resourceType: 'pdf_documents',
+      id: doc.id,
+      title: `PDF Library: ${doc.title}`,
+      status: doc.status,
+      verificationStatus: doc.verificationStatus,
+      verificationRequired: true,
+    })),
     ...data.pyqs.map((q) => ({
       resourceType: 'pyqs',
       id: q.id,

@@ -45,6 +45,10 @@ import {
   type BoardFiveYearWindow,
   type BoardPyqAnalyticsSummary,
 } from '../../shared/domain/pyqEngine.ts';
+import {
+  getAudioLessonSaveReadiness,
+  getNoteSaveReadiness,
+} from '../../shared/domain/publishReadiness.ts';
 import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
 import type {
   AudioContentItem,
@@ -79,6 +83,7 @@ import {
   createBatchQueueItem,
   type BatchQueueItem,
 } from './BatchUploadQueue.tsx';
+import { QuickCurriculumSetup } from './QuickCurriculumSetup.tsx';
 
 export interface ContentDataBundle extends CurriculumDataBundle {
   notes: StudyNote[];
@@ -133,6 +138,7 @@ export function NotesManager({
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewNote, setPreviewNote] = useState<StudyNote | null>(null);
   const [previewPdf, setPreviewPdf] = useState<{ id: string; title: string } | null>(null);
+  const [showQuickChapter, setShowQuickChapter] = useState(false);
 
   const activeChapter =
     data.chapters.find((c) => c.id === chapterId) ?? data.chapters[0] ?? null;
@@ -142,6 +148,14 @@ export function NotesManager({
   const chapterTopics = data.topics.filter(
     (t) => activeChapter && t.chapterId === activeChapter.id
   );
+  const noteReadiness = getNoteSaveReadiness({
+    hasChapter: Boolean(activeChapter),
+    uploading,
+    busy,
+    isEditing: Boolean(editingId),
+    status,
+    hasDocumentOrText: Boolean(documentAssetId || contentMarkdown.trim()),
+  });
 
   const handleDocUpload = async (file: File | null, kind: 'pdf' | 'docx') => {
     if (!file) return;
@@ -391,23 +405,38 @@ export function NotesManager({
 
         <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <div className="space-y-1">
-            <label htmlFor="note-ch" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Chapter *
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="note-ch" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Chapter *
+              </label>
+              {activeChapter && (
+                <button
+                  type="button"
+                  onClick={() => setShowQuickChapter((prev) => !prev)}
+                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 underline cursor-pointer"
+                >
+                  {showQuickChapter ? 'Hide Quick Chapter' : '+ Quick Add Chapter'}
+                </button>
+              )}
+            </div>
             <select
               id="note-ch"
               value={activeChapter?.id ?? ''}
               onChange={(e) => setChapterId(e.target.value)}
               className={INPUT_CLASS}
             >
-              {data.chapters.map((c) => {
-                const sub = data.subjects.find((s) => s.id === c.subjectId);
-                return (
-                  <option key={c.id} value={c.id}>
-                    {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
-                  </option>
-                );
-              })}
+              {data.chapters.length === 0 ? (
+                <option value="">No chapters created yet — create one below</option>
+              ) : (
+                data.chapters.map((c) => {
+                  const sub = data.subjects.find((s) => s.id === c.subjectId);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
+                    </option>
+                  );
+                })
+              )}
             </select>
           </div>
 
@@ -430,6 +459,23 @@ export function NotesManager({
             </select>
           </div>
 
+          {(!activeChapter || showQuickChapter) && (
+            <div className="sm:col-span-2">
+              <QuickCurriculumSetup
+                token={token}
+                data={data}
+                onRefresh={onRefresh}
+                onFeedback={onFeedback}
+                itemLabel={documentAssetId ? 'PDF/DOCX file' : 'study note'}
+                onChapterCreated={(ch) => {
+                  setChapterId(ch.id);
+                  setShowQuickChapter(false);
+                }}
+                onClose={activeChapter ? () => setShowQuickChapter(false) : undefined}
+              />
+            </div>
+          )}
+
           <div className="space-y-1">
             <label htmlFor="note-title" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
               Note Title *
@@ -444,7 +490,7 @@ export function NotesManager({
             />
           </div>
 
-          <div className="grid grid-cols-3 gap-2">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
             <div className="space-y-1">
               <label htmlFor="note-lang" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
                 Language
@@ -476,7 +522,7 @@ export function NotesManager({
 
             <div className="space-y-1">
               <label htmlFor="note-status" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                Status
+                Publish Status
               </label>
               <select
                 id="note-status"
@@ -486,7 +532,7 @@ export function NotesManager({
               >
                 {ALLOWED_PUBLISH_STATUSES.map((st) => (
                   <option key={st} value={st}>
-                    {st}
+                    {st === 'published' ? 'published (Live for students)' : st}
                   </option>
                 ))}
               </select>
@@ -597,11 +643,27 @@ export function NotesManager({
             />
           </div>
 
-          <div className="sm:col-span-2">
-            <Button type="submit" variant="primary" disabled={busy || uploading || !activeChapter}>
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>{busy ? 'Saving...' : editingId ? 'Update Study Note' : 'Save Study Note'}</span>
-            </Button>
+          <div className="sm:col-span-2 space-y-2.5">
+            {noteReadiness.blockingReason && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{noteReadiness.blockingReason}</span>
+              </div>
+            )}
+            <div className="flex flex-wrap items-center gap-3">
+              <Button type="submit" variant="primary" disabled={!noteReadiness.canSubmit}>
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>{noteReadiness.actionLabel}</span>
+              </Button>
+              <span className="text-xs text-slate-600 dark:text-slate-300">
+                {status === 'published'
+                  ? 'Status is set to Published — saving publishes this PDF/note to students immediately.'
+                  : 'Saving as draft? You can click Publish anytime in Saved Study Notes below.'}
+              </span>
+            </div>
           </div>
         </form>
       </SurfacePanel>
@@ -645,12 +707,23 @@ export function NotesManager({
                       </Button>
                     )}
                     <Button
-                      variant="secondary"
+                      variant={n.status === 'published' ? 'secondary' : 'primary'}
+                      disabled={busy}
                       onClick={async () => {
-                        const next = n.status === 'published' ? 'draft' : 'published';
-                        await transitionAdminPublishingStatus(token, 'notes', n.id, next);
-                        onFeedback(`Note "${n.title}" set to ${next}.`);
-                        await onRefresh();
+                        setBusy(true);
+                        try {
+                          const next = n.status === 'published' ? 'draft' : 'published';
+                          await transitionAdminPublishingStatus(token, 'notes', n.id, next);
+                          onFeedback(`Note "${n.title}" set to ${next}.`);
+                          await onRefresh();
+                        } catch (err: unknown) {
+                          onFeedback(
+                            err instanceof Error ? err.message : 'Unable to update note publish status.',
+                            true
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
                       }}
                     >
                       {n.status === 'published' ? 'Unpublish' : 'Publish'}
@@ -998,16 +1071,33 @@ export function PyqManager({
               onChange={(e) => setChapterId(e.target.value)}
               className={INPUT_CLASS}
             >
-              {data.chapters.map((c) => {
-                const sub = data.subjects.find((s) => s.id === c.subjectId);
-                return (
-                  <option key={c.id} value={c.id}>
-                    {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
-                  </option>
-                );
-              })}
+              {data.chapters.length === 0 ? (
+                <option value="">No chapters created yet — create one below</option>
+              ) : (
+                data.chapters.map((c) => {
+                  const sub = data.subjects.find((s) => s.id === c.subjectId);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
+                    </option>
+                  );
+                })
+              )}
             </select>
           </div>
+
+          {!activeChapter && (
+            <div className="sm:col-span-3">
+              <QuickCurriculumSetup
+                token={token}
+                data={data}
+                onRefresh={onRefresh}
+                onFeedback={onFeedback}
+                itemLabel="PYQ"
+                onChapterCreated={(ch) => setChapterId(ch.id)}
+              />
+            </div>
+          )}
 
           <div className="space-y-1">
             <label htmlFor="pyq-year" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1305,10 +1395,17 @@ export function PyqManager({
               />
               <span>Allow duplicate bypass if intentionally saving a separate set variant</span>
             </label>
-            <Button type="submit" variant="primary" disabled={busy || !activeChapter}>
-              <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>{busy ? 'Saving...' : editingId ? 'Update PYQ' : 'Save PYQ'}</span>
-            </Button>
+            <div className="flex flex-wrap items-center gap-3">
+              {!activeChapter && (
+                <span className="text-xs text-amber-800 dark:text-amber-300">
+                  Create a Chapter above first to save PYQs.
+                </span>
+              )}
+              <Button type="submit" variant="primary" disabled={busy || !activeChapter}>
+                <Plus className="w-4 h-4" aria-hidden="true" />
+                <span>{busy ? 'Saving...' : editingId ? 'Update PYQ' : 'Save PYQ'}</span>
+              </Button>
+            </div>
           </div>
         </form>
       </SurfacePanel>
@@ -1824,13 +1921,31 @@ export function QuestionPaperManager({
               onChange={(e) => setSubjectId(e.target.value)}
               className={INPUT_CLASS}
             >
-              {data.subjects.map((s) => (
-                <option key={s.id} value={s.id}>
-                  Class {s.classLevel} · {s.code} — {s.name}
-                </option>
-              ))}
+              {data.subjects.length === 0 ? (
+                <option value="">No subjects created yet — create one below</option>
+              ) : (
+                data.subjects.map((s) => (
+                  <option key={s.id} value={s.id}>
+                    Class {s.classLevel} · {s.code} — {s.name}
+                  </option>
+                ))
+              )}
             </select>
           </div>
+
+          {!activeSubject && (
+            <div className="sm:col-span-3">
+              <QuickCurriculumSetup
+                mode="subject_only"
+                token={token}
+                data={data}
+                onRefresh={onRefresh}
+                onFeedback={onFeedback}
+                itemLabel="question paper"
+                onSubjectCreated={(sub) => setSubjectId(sub.id)}
+              />
+            </div>
+          )}
 
           <div className="space-y-1">
             <label htmlFor="qp-year" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -1939,10 +2054,19 @@ export function QuestionPaperManager({
                 )}
               </div>
 
-              <Button type="submit" variant="primary" disabled={busy || uploading || !pdfAssetId || !activeSubject}>
-                <Plus className="w-4 h-4" aria-hidden="true" />
-                <span>Save Question Paper</span>
-              </Button>
+              <div className="flex flex-wrap items-center gap-2">
+                {(!activeSubject || !pdfAssetId) && (
+                  <span className="text-xs text-amber-800 dark:text-amber-300">
+                    {!activeSubject
+                      ? 'Create a Subject above first.'
+                      : 'Upload a PDF file first to save.'}
+                  </span>
+                )}
+                <Button type="submit" variant="primary" disabled={busy || uploading || !pdfAssetId || !activeSubject}>
+                  <Plus className="w-4 h-4" aria-hidden="true" />
+                  <span>{busy ? 'Saving...' : 'Save Question Paper'}</span>
+                </Button>
+              </div>
             </div>
 
             {uploading && (
@@ -2036,33 +2160,59 @@ export function QuestionPaperManager({
                     {p.verificationStatus !== 'verified' && (
                       <Button
                         variant="secondary"
+                        disabled={busy}
                         onClick={async () => {
-                          await updateAdminQuestionPaper(token, p.id, {
-                            ...p,
-                            verificationStatus: 'verified',
-                            status: 'verified',
-                          });
-                          onFeedback('Question paper marked as Verified.');
-                          await onRefresh();
+                          setBusy(true);
+                          try {
+                            await updateAdminQuestionPaper(token, p.id, {
+                              ...p,
+                              verificationStatus: 'verified',
+                              status: 'verified',
+                            });
+                            onFeedback('Question paper marked as Verified. You can now Publish it.');
+                            await onRefresh();
+                          } catch (err: unknown) {
+                            onFeedback(
+                              err instanceof Error ? err.message : 'Unable to verify question paper.',
+                              true
+                            );
+                          } finally {
+                            setBusy(false);
+                          }
                         }}
                       >
                         Verify
                       </Button>
                     )}
                     <Button
-                      variant="secondary"
-                      disabled={p.verificationStatus !== 'verified'}
+                      variant={p.verificationStatus === 'verified' && p.status !== 'published' ? 'primary' : 'secondary'}
+                      disabled={busy || p.verificationStatus !== 'verified'}
+                      title={
+                        p.verificationStatus !== 'verified'
+                          ? 'Click Verify first before publishing'
+                          : undefined
+                      }
                       onClick={async () => {
-                        const next = p.status === 'published' ? 'verified' : 'published';
-                        await transitionAdminPublishingStatus(
-                          token,
-                          'question_papers',
-                          p.id,
-                          next,
-                          p.verificationStatus
-                        );
-                        onFeedback(`Question paper ${next}.`);
-                        await onRefresh();
+                        setBusy(true);
+                        try {
+                          const next = p.status === 'published' ? 'verified' : 'published';
+                          await transitionAdminPublishingStatus(
+                            token,
+                            'question_papers',
+                            p.id,
+                            next,
+                            p.verificationStatus
+                          );
+                          onFeedback(`Question paper ${next}.`);
+                          await onRefresh();
+                        } catch (err: unknown) {
+                          onFeedback(
+                            err instanceof Error ? err.message : 'Unable to update paper status.',
+                            true
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
                       }}
                     >
                       {p.status === 'published' ? 'Unpublish' : 'Publish'}
@@ -2530,12 +2680,20 @@ export function AudioContentManager({
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewAudio, setPreviewAudio] = useState<AudioContentItem | null>(null);
+  const [showQuickChapter, setShowQuickChapter] = useState(false);
 
   const activeChapter =
     data.chapters.find((c) => c.id === chapterId) ?? data.chapters[0] ?? null;
   const activeSubject = activeChapter
     ? data.subjects.find((s) => s.id === activeChapter.subjectId) ?? null
     : null;
+  const audioReadiness = getAudioLessonSaveReadiness({
+    hasChapter: Boolean(activeChapter),
+    uploading,
+    busy,
+    isEditing: Boolean(editingId),
+    status,
+  });
 
   const handleUploadAudio = async (file: File | null) => {
     if (!file) return;
@@ -2741,25 +2899,57 @@ export function AudioContentManager({
         </h2>
         <form onSubmit={(e) => void handleSubmit(e)} className="grid grid-cols-1 sm:grid-cols-3 gap-4">
           <div className="sm:col-span-2 space-y-1">
-            <label htmlFor="aud-ch" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Chapter *
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label htmlFor="aud-ch" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
+                Chapter *
+              </label>
+              {activeChapter && (
+                <button
+                  type="button"
+                  onClick={() => setShowQuickChapter((prev) => !prev)}
+                  className="text-[11px] font-medium text-blue-700 dark:text-blue-400 underline cursor-pointer"
+                >
+                  {showQuickChapter ? 'Hide Quick Chapter' : '+ Quick Add Chapter'}
+                </button>
+              )}
+            </div>
             <select
               id="aud-ch"
               value={activeChapter?.id ?? ''}
               onChange={(e) => setChapterId(e.target.value)}
               className={INPUT_CLASS}
             >
-              {data.chapters.map((c) => {
-                const sub = data.subjects.find((s) => s.id === c.subjectId);
-                return (
-                  <option key={c.id} value={c.id}>
-                    {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
-                  </option>
-                );
-              })}
+              {data.chapters.length === 0 ? (
+                <option value="">No chapters created yet — create one below</option>
+              ) : (
+                data.chapters.map((c) => {
+                  const sub = data.subjects.find((s) => s.id === c.subjectId);
+                  return (
+                    <option key={c.id} value={c.id}>
+                      {sub ? `Class ${sub.classLevel} ${sub.code} · ` : ''}Ch {c.chapterNumber}: {c.title}
+                    </option>
+                  );
+                })
+              )}
             </select>
           </div>
+
+          {(!activeChapter || showQuickChapter) && (
+            <div className="sm:col-span-3">
+              <QuickCurriculumSetup
+                token={token}
+                data={data}
+                onRefresh={onRefresh}
+                onFeedback={onFeedback}
+                itemLabel="audio lesson"
+                onChapterCreated={(ch) => {
+                  setChapterId(ch.id);
+                  setShowQuickChapter(false);
+                }}
+                onClose={activeChapter ? () => setShowQuickChapter(false) : undefined}
+              />
+            </div>
+          )}
 
           <div className="space-y-1">
             <label htmlFor="aud-lang" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
@@ -2913,10 +3103,19 @@ export function AudioContentManager({
             />
           </div>
 
-          <div className="sm:col-span-3">
-            <Button type="submit" variant="primary" disabled={busy || uploading || !activeChapter}>
+          <div className="sm:col-span-3 space-y-2.5">
+            {audioReadiness.blockingReason && (
+              <div
+                role="alert"
+                className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 px-3 py-2 text-xs text-amber-950 dark:text-amber-200 flex items-start gap-2"
+              >
+                <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
+                <span>{audioReadiness.blockingReason}</span>
+              </div>
+            )}
+            <Button type="submit" variant="primary" disabled={!audioReadiness.canSubmit}>
               <Plus className="w-4 h-4" aria-hidden="true" />
-              <span>{busy ? 'Saving...' : editingId ? 'Update Audio Lesson' : 'Save Audio Lesson'}</span>
+              <span>{audioReadiness.actionLabel}</span>
             </Button>
           </div>
         </form>
@@ -2954,6 +3153,28 @@ export function AudioContentManager({
                         <span>Listen</span>
                       </Button>
                     )}
+                    <Button
+                      variant={a.status === 'published' ? 'secondary' : 'primary'}
+                      disabled={busy}
+                      onClick={async () => {
+                        setBusy(true);
+                        try {
+                          const next = a.status === 'published' ? 'draft' : 'published';
+                          await transitionAdminPublishingStatus(token, 'audio_content', a.id, next);
+                          onFeedback(`Audio lesson "${a.title}" set to ${next}.`);
+                          await onRefresh();
+                        } catch (err: unknown) {
+                          onFeedback(
+                            err instanceof Error ? err.message : 'Unable to update audio status.',
+                            true
+                          );
+                        } finally {
+                          setBusy(false);
+                        }
+                      }}
+                    >
+                      {a.status === 'published' ? 'Unpublish' : 'Publish'}
+                    </Button>
                     <Button
                       variant="secondary"
                       onClick={() => {
