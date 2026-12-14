@@ -1347,7 +1347,7 @@ function sendUploadWithProgress<T>(params: {
       } else {
         const msg =
           xhr.status === 413
-            ? 'File exceeds the 4.5 MB server upload limit. Add CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in Vercel Environment Variables for larger PDFs, audio, and videos.'
+            ? 'Upload payload exceeded single-request capacity. Retry using chunked upload or reduce file size.'
             : (typeof parsed.error === 'string' && parsed.error) ||
               (typeof parsed.message === 'string' && parsed.message) ||
               `Upload failed (${xhr.status})`;
@@ -1362,6 +1362,104 @@ function sendUploadWithProgress<T>(params: {
     params.onProgress?.(5);
     xhr.send(params.body);
   });
+}
+
+function uint8ArrayToBase64(bytes: Uint8Array): string {
+  const chunkSize = 0x8000;
+  let binary = '';
+  for (let i = 0; i < bytes.length; i += chunkSize) {
+    const slice = bytes.subarray(i, Math.min(bytes.length, i + chunkSize));
+    binary += String.fromCharCode(...slice);
+  }
+  return btoa(binary);
+}
+
+const CLIENT_CHUNK_RAW_BYTES = 450_000; // divisible by 3 -> exact 600,000 base64 chars
+
+async function uploadAdminAssetChunked(
+  token: string,
+  kind: UploadAssetKind,
+  file: File,
+  syllabusMeta: {
+    title?: string;
+    status?: PublishStatus;
+    accessLevel: 'public' | 'authenticated';
+    boardId?: string;
+    classLevel?: ClassLevel;
+    streamId?: string;
+    subjectId?: string;
+    chapterId?: string;
+    topicId?: string;
+    studyCategory?: string;
+  },
+  onProgress?: (percent: number) => void
+): Promise<UploadAssetResponse> {
+  const totalChunks = Math.max(1, Math.ceil(file.size / CLIENT_CHUNK_RAW_BYTES));
+  const headerSlice = new Uint8Array(await file.slice(0, Math.min(64, file.size)).arrayBuffer());
+  const headerBase64 = uint8ArrayToBase64(headerSlice);
+
+  onProgress?.(4);
+  const initRes = await apiJson<{
+    assetId: string;
+    sanitizedFileName: string;
+    storagePath: string;
+    totalChunks: number;
+  }>('/api/admin/uploads/chunked/init', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({
+      kind,
+      fileName: file.name,
+      mimeType: file.type || 'application/octet-stream',
+      byteSize: file.size,
+      totalChunks,
+      headerBase64,
+      ...syllabusMeta,
+    }),
+  });
+
+  let completedChunks = 0;
+  const uploadSingleChunk = async (chunkIndex: number) => {
+    const start = chunkIndex * CLIENT_CHUNK_RAW_BYTES;
+    const end = Math.min(file.size, start + CLIENT_CHUNK_RAW_BYTES);
+    const bytes = new Uint8Array(await file.slice(start, end).arrayBuffer());
+    const dataBase64 = uint8ArrayToBase64(bytes);
+
+    await apiJson<{ ok: boolean }>(`/api/admin/uploads/chunked/${encodeURIComponent(initRes.assetId)}/chunk`, {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        chunkIndex,
+        dataBase64,
+        status: syllabusMeta.status,
+      }),
+    });
+    completedChunks += 1;
+    const pct = Math.min(95, Math.max(6, Math.round(6 + (completedChunks / totalChunks) * 89)));
+    onProgress?.(pct);
+  };
+
+  for (let start = 0; start < totalChunks; start += 3) {
+    const batch = [];
+    for (let i = start; i < Math.min(totalChunks, start + 3); i += 1) {
+      batch.push(uploadSingleChunk(i));
+    }
+    await Promise.all(batch);
+  }
+
+  onProgress?.(97);
+  const completed = await apiJson<UploadAssetResponse>(
+    `/api/admin/uploads/chunked/${encodeURIComponent(initRes.assetId)}/complete`,
+    {
+      method: 'POST',
+      headers: authHeaders(token),
+      body: JSON.stringify({
+        status: syllabusMeta.status,
+      }),
+    }
+  );
+  onProgress?.(100);
+  return completed;
 }
 
 export interface UploadAdminAssetOptions {
@@ -1522,6 +1620,11 @@ export async function uploadAdminAsset(
           `Upload validation failed (${sigRes.status})`
       );
     }
+  }
+
+  // Files larger than 2.5 MB use the chunked upload protocol so multi-MB files upload reliably without single-request body limits
+  if (file.size > 2_500_000) {
+    return uploadAdminAssetChunked(token, kind, file, syllabusMeta, options?.onProgress);
   }
 
   const contentBase64 = await readFileAsBase64(file);

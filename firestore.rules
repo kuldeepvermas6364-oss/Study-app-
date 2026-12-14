@@ -450,7 +450,7 @@ service cloud.firestore {
         && isValidId(data.id)
         && data.platformBanner is string && data.platformBanner.size() <= 400
         && data.pyqLookbackYears is int && data.pyqLookbackYears >= 1 && data.pyqLookbackYears <= 25
-        && data.maxUploadMegabytes is int && data.maxUploadMegabytes >= 1 && data.maxUploadMegabytes <= 50
+        && data.maxUploadMegabytes is int && data.maxUploadMegabytes >= 1 && data.maxUploadMegabytes <= 100
         && data.allowStudentSelfRegistration is bool
         && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
@@ -500,15 +500,28 @@ service cloud.firestore {
 
     function isValidUploadedAsset(data) {
       return data.keys().hasAll(['id', 'kind', 'fileName', 'mimeType', 'byteSize', 'chunkCount', 'uploadedByUid', 'status', 'createdAt'])
-        && data.keys().hasOnly(['id', 'kind', 'fileName', 'mimeType', 'byteSize', 'chunkCount', 'storageProvider', 'storagePath', 'uploadedByUid', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'kind', 'title', 'fileName', 'mimeType', 'byteSize', 'chunkCount', 'storageProvider', 'storagePath', 'cloudinaryPublicId', 'cloudinaryResourceType', 'cloudinaryFormat', 'cloudinarySecureUrl', 'accessLevel', 'boardId', 'classLevel', 'streamId', 'subjectId', 'chapterId', 'topicId', 'studyCategory', 'uploadedByUid', 'status', 'createdAt', 'updatedAt'])
         && isValidId(data.id)
-        && data.kind in ['pdf', 'docx', 'audio', 'icon', 'image']
+        && data.kind in ['pdf', 'docx', 'audio', 'video', 'icon', 'image']
+        && (!data.keys().hasAny(['title']) || (data.title is string && data.title.size() <= 200))
         && data.fileName is string && data.fileName.size() >= 1 && data.fileName.size() <= 240
         && data.mimeType is string && data.mimeType.size() >= 3 && data.mimeType.size() <= 128
-        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 4194304
-        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 16
-        && (!data.keys().hasAny(['storageProvider']) || data.storageProvider in ['firebase_storage', 'firestore_chunked'])
+        && data.byteSize is int && data.byteSize >= 1 && data.byteSize <= 104857600
+        && data.chunkCount is int && data.chunkCount >= 0 && data.chunkCount <= 250
+        && (!data.keys().hasAny(['storageProvider']) || data.storageProvider in ['cloudinary', 'firebase_storage', 'firestore_chunked'])
         && (!data.keys().hasAny(['storagePath']) || (data.storagePath is string && data.storagePath.size() <= 320))
+        && (!data.keys().hasAny(['cloudinaryPublicId']) || (data.cloudinaryPublicId is string && data.cloudinaryPublicId.size() <= 320))
+        && (!data.keys().hasAny(['cloudinaryResourceType']) || data.cloudinaryResourceType in ['image', 'video', 'raw'])
+        && (!data.keys().hasAny(['cloudinaryFormat']) || (data.cloudinaryFormat is string && data.cloudinaryFormat.size() <= 40))
+        && (!data.keys().hasAny(['cloudinarySecureUrl']) || (data.cloudinarySecureUrl is string && data.cloudinarySecureUrl.size() <= 600))
+        && (!data.keys().hasAny(['accessLevel']) || data.accessLevel in ['public', 'authenticated'])
+        && (!data.keys().hasAny(['boardId']) || (data.boardId is string && data.boardId.size() <= 128))
+        && (!data.keys().hasAny(['classLevel']) || isClassLevel(data.classLevel))
+        && (!data.keys().hasAny(['streamId']) || (data.streamId is string && data.streamId.size() <= 128))
+        && (!data.keys().hasAny(['subjectId']) || (data.subjectId is string && data.subjectId.size() <= 128))
+        && (!data.keys().hasAny(['chapterId']) || (data.chapterId is string && data.chapterId.size() <= 128))
+        && (!data.keys().hasAny(['topicId']) || (data.topicId is string && data.topicId.size() <= 128))
+        && (!data.keys().hasAny(['studyCategory']) || (data.studyCategory is string && data.studyCategory.size() <= 80))
         && isValidId(data.uploadedByUid)
         && data.status in ['draft', 'published', 'archived']
         && data.createdAt is timestamp
@@ -520,8 +533,8 @@ service cloud.firestore {
         && data.keys().hasOnly(['id', 'assetId', 'chunkIndex', 'dataBase64', 'status'])
         && isValidId(data.id)
         && isValidId(data.assetId)
-        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 15
-        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 550000
+        && data.chunkIndex is int && data.chunkIndex >= 0 && data.chunkIndex <= 249
+        && data.dataBase64 is string && data.dataBase64.size() >= 1 && data.dataBase64.size() <= 650000
         && data.status in ['draft', 'published', 'archived'];
     }
 

@@ -506,6 +506,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               data={bundle}
+              maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
@@ -515,6 +516,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               data={bundle}
+              maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
@@ -533,6 +535,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               data={bundle}
+              maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
@@ -551,6 +554,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               data={bundle}
+              maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
@@ -584,6 +588,7 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               adminRole={adminProfile.role}
               data={bundle}
               assets={assets}
+              maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />

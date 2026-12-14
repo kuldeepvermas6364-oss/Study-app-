@@ -24,6 +24,7 @@ import {
   ALLOWED_VERIFICATION_STATUSES,
 } from '../../shared/domain/adminValidation.ts';
 import { combineOcrPagesToMarkdown } from '../../shared/domain/studyMaterials.ts';
+import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
 import type {
   ClassLevel,
   OcrPageExtraction,
@@ -41,6 +42,11 @@ import {
   StatusTag,
   VerificationTag,
 } from './AdminSharedUi.tsx';
+import {
+  BatchUploadQueue,
+  createBatchQueueItem,
+  type BatchQueueItem,
+} from './BatchUploadQueue.tsx';
 
 const INPUT_CLASS =
   'w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100';
@@ -215,15 +221,18 @@ export function PdfDocumentsManager({
   highContrast,
   token,
   data,
+  maxUploadMegabytes,
   onRefresh,
   onFeedback,
 }: {
   highContrast: boolean;
   token: string;
   data: ContentDataBundle;
+  maxUploadMegabytes?: number;
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
 }) {
+  const activeMaxMb = normalizeConfiguredMaxMegabytes(maxUploadMegabytes);
   const [boardId, setBoardId] = useState(data.boards[0]?.id ?? '');
   const [classLevel, setClassLevel] = useState<ClassLevel>(12);
   const [streamId, setStreamId] = useState('');
@@ -255,6 +264,8 @@ export function PdfDocumentsManager({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
+  const [pdfQueue, setPdfQueue] = useState<BatchQueueItem[]>([]);
+  const [queueUploading, setQueueUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PdfDocument | null>(null);
@@ -310,6 +321,136 @@ export function PdfDocumentsManager({
       onFeedback(msg, true);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handlePdfFilesSelected = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.length === 1 && pdfQueue.length === 0) {
+      void handleUploadPdf(files[0]);
+      return;
+    }
+    const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
+    setPdfQueue((prev) => [...prev, ...items]);
+    onFeedback(`Added ${items.length} PDF file(s) to batch upload queue.`);
+  };
+
+  const uploadQueuedPdfItem = async (item: BatchQueueItem): Promise<boolean> => {
+    if (!activeBoardId || !activeStreamId || !activeSubjectId || !activeChapterId) {
+      setPdfQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, status: 'error', error: 'Select Board, Class, Stream, Subject & Chapter first.' }
+            : q
+        )
+      );
+      return false;
+    }
+    setPdfQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+    );
+    try {
+      const [detectedPages, res] = await Promise.all([
+        readLocalPdfPageCount(item.file).catch(() => 1),
+        uploadAdminAsset(token, 'pdf', item.file, {
+          onProgress: (pct) => {
+            setPdfQueue((prev) =>
+              prev.map((q) => (q.id === item.id ? { ...q, progress: Math.min(92, pct) } : q))
+            );
+          },
+          title: item.title.trim() || undefined,
+          boardId: activeBoardId,
+          classLevel,
+          streamId: activeStreamId,
+          subjectId: activeSubjectId,
+          chapterId: activeChapterId,
+          topicId: topicId || undefined,
+        }),
+      ]);
+      const finalPages = Math.max(1, detectedPages);
+      await createAdminPdfDocument(token, {
+        boardId: activeBoardId,
+        classLevel,
+        streamId: activeStreamId,
+        subjectId: activeSubjectId,
+        chapterId: activeChapterId,
+        topicId,
+        title: item.title.trim() || item.file.name.replace(/\.pdf$/i, ''),
+        language,
+        pdfAssetId: res.assetId,
+        fileName: res.fileName,
+        pageCount: finalPages,
+        extractedText: '',
+        ocrPages: [],
+        ocrStatus: 'none',
+        allowDownload,
+        verificationStatus,
+        status,
+      });
+      setPdfQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, status: 'done', progress: 100, meta: `${finalPages} pages` }
+            : q
+        )
+      );
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'PDF upload failed.';
+      setPdfQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      return false;
+    }
+  };
+
+  const handleUploadAllPdfQueue = async () => {
+    if (!activeBoardId || !activeStreamId || !activeSubjectId || !activeChapterId) {
+      onFeedback('Select Board, Class, Stream, Subject, and Chapter before uploading batch PDFs.', true);
+      return;
+    }
+    const pending = pdfQueue.filter((q) => q.status === 'pending' || q.status === 'error');
+    if (pending.length === 0) return;
+    setQueueUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < pending.length; i += 2) {
+        const batch = pending.slice(i, i + 2);
+        const results = await Promise.all(batch.map((item) => uploadQueuedPdfItem(item)));
+        for (const ok of results) {
+          if (ok) successCount += 1;
+          else failCount += 1;
+        }
+      }
+      if (successCount > 0) {
+        await onRefresh();
+      }
+      if (failCount === 0) {
+        onFeedback(`Uploaded and saved ${successCount} study PDF(s) to library.`);
+      } else {
+        onFeedback(`Saved ${successCount} PDF(s); ${failCount} failed. Use Retry on failed items.`, true);
+      }
+    } finally {
+      setQueueUploading(false);
+    }
+  };
+
+  const handleRetryPdfQueueItem = async (id: string) => {
+    const target = pdfQueue.find((q) => q.id === id);
+    if (!target || queueUploading) return;
+    setQueueUploading(true);
+    try {
+      const ok = await uploadQueuedPdfItem(target);
+      if (ok) {
+        await onRefresh();
+        onFeedback(`Saved PDF "${target.title || target.file.name}" to library.`);
+      } else {
+        onFeedback(`Retry failed for "${target.file.name}".`, true);
+      }
+    } finally {
+      setQueueUploading(false);
     }
   };
 
@@ -673,12 +814,21 @@ export function PdfDocumentsManager({
                   className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   <FileUp className="w-4 h-4" aria-hidden="true" />
-                  <span>{uploading ? `Uploading (${uploadProgress}%)` : 'Upload Study PDF'}</span>
+                  <span>
+                    {uploading
+                      ? `Uploading (${uploadProgress}%)`
+                      : `Upload Study PDF(s) (up to ${activeMaxMb} MB)`}
+                  </span>
                   <input
                     id="pdfdoc-file-input"
                     type="file"
+                    multiple
                     accept="application/pdf,.pdf"
-                    onChange={(e) => void handleUploadPdf(e.target.files?.[0] ?? null)}
+                    disabled={uploading || queueUploading}
+                    onChange={(e) => {
+                      handlePdfFilesSelected(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="sr-only"
                   />
                 </label>
@@ -716,6 +866,21 @@ export function PdfDocumentsManager({
                 </Button>
               </div>
             )}
+
+            <BatchUploadQueue
+              heading="Batch Study PDF Upload Queue"
+              items={pdfQueue}
+              busy={queueUploading}
+              primaryActionLabel="Upload & Save PDFs"
+              onUpdateTitle={(id, nextTitle) =>
+                setPdfQueue((prev) => prev.map((q) => (q.id === id ? { ...q, title: nextTitle } : q)))
+              }
+              onRemove={(id) => setPdfQueue((prev) => prev.filter((q) => q.id !== id))}
+              onRetryItem={(id) => void handleRetryPdfQueueItem(id)}
+              onUploadAll={() => void handleUploadAllPdfQueue()}
+              onClearCompleted={() => setPdfQueue((prev) => prev.filter((q) => q.status !== 'done'))}
+              onClearAll={() => setPdfQueue([])}
+            />
 
             {/* Page-Wise Gemini OCR */}
             <div className="border-t border-slate-200 dark:border-slate-800 pt-3 flex flex-wrap items-end gap-3">

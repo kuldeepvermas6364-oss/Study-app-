@@ -6,11 +6,17 @@
 import JSZip from 'jszip';
 import type { PyqQuestion, UploadAssetKind } from '../types/academic.ts';
 
-export const MAX_ASSET_BYTES = 3 * 1024 * 1024; // 3 MB persisted safely in chunked storage
-export const MAX_ICON_BYTES = 512 * 1024; // 512 KB for subject icons
-export const MAX_IMAGE_BYTES = 5 * 1024 * 1024; // 5 MB for study diagrams & images
-export const MAX_VIDEO_BYTES = 50 * 1024 * 1024; // 50 MB for video lessons
-export const MAX_CLOUDINARY_DOC_BYTES = 25 * 1024 * 1024; // 25 MB for Cloudinary PDFs & audio
+export const DEFAULT_MAX_UPLOAD_MEGABYTES = 25;
+export const MAX_CONFIGURABLE_UPLOAD_MEGABYTES = 100;
+export const CHUNK_RAW_BYTES = 450_000; // divisible by 3 -> exact 600,000 base64 chars per chunk
+export const CHUNK_CHAR_LIMIT = 600_000;
+export const MAX_FIRESTORE_CHUNKS = 240; // supports up to ~108 MB in chunked Firestore fallback
+
+export const MAX_ASSET_BYTES = DEFAULT_MAX_UPLOAD_MEGABYTES * 1024 * 1024; // 25 MB default (raised from 3 MB)
+export const MAX_ICON_BYTES = 2 * 1024 * 1024; // 2 MB for subject icons
+export const MAX_IMAGE_BYTES = 15 * 1024 * 1024; // 15 MB for study diagrams & images
+export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB for video lessons
+export const MAX_CLOUDINARY_DOC_BYTES = 50 * 1024 * 1024; // 50 MB default for Cloudinary PDFs & audio
 
 const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
   pdf: ['application/pdf'],
@@ -33,6 +39,55 @@ const ALLOWED_EXT_MAP: Record<UploadAssetKind, readonly string[]> = {
   icon: ['.png', '.jpg', '.jpeg', '.webp'],
   image: ['.png', '.jpg', '.jpeg', '.webp'],
 };
+
+export function normalizeConfiguredMaxMegabytes(raw?: number | null): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 1) {
+    return DEFAULT_MAX_UPLOAD_MEGABYTES;
+  }
+  return Math.max(1, Math.min(MAX_CONFIGURABLE_UPLOAD_MEGABYTES, Math.round(raw)));
+}
+
+export function formatBytesLimitLabel(bytes: number): string {
+  if (bytes >= 1024 * 1024) {
+    const mb = bytes / (1024 * 1024);
+    return Number.isInteger(mb) ? `${mb} MB` : `${mb.toFixed(1)} MB`;
+  }
+  return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+}
+
+export function detectUploadAssetKind(
+  fileName: string,
+  mimeType = ''
+): UploadAssetKind | null {
+  const lower = fileName.trim().toLowerCase();
+  if (ALLOWED_EXT_MAP.pdf.some((ext) => lower.endsWith(ext))) return 'pdf';
+  if (ALLOWED_EXT_MAP.docx.some((ext) => lower.endsWith(ext))) return 'docx';
+  if (ALLOWED_EXT_MAP.audio.some((ext) => lower.endsWith(ext))) return 'audio';
+  if (ALLOWED_EXT_MAP.video.some((ext) => lower.endsWith(ext))) return 'video';
+  if (ALLOWED_EXT_MAP.image.some((ext) => lower.endsWith(ext))) return 'image';
+
+  const mime = mimeType.trim().toLowerCase();
+  if (mime === 'application/pdf') return 'pdf';
+  if (mime.includes('wordprocessingml')) return 'docx';
+  if (mime.startsWith('audio/')) return 'audio';
+  if (mime.startsWith('video/')) return 'video';
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') return 'image';
+  return null;
+}
+
+export function splitBase64IntoChunks(
+  strippedBase64: string,
+  chunkCharLimit = CHUNK_CHAR_LIMIT
+): string[] {
+  const clean = strippedBase64.trim();
+  if (!clean) return [];
+  const step = Math.max(4, chunkCharLimit - (chunkCharLimit % 4));
+  const chunks: string[] = [];
+  for (let i = 0; i < clean.length; i += step) {
+    chunks.push(clean.slice(i, i + step));
+  }
+  return chunks;
+}
 
 export function hasMagicHeader(kind: UploadAssetKind, bytes: Uint8Array): boolean {
   if (bytes.length < 4) return false;
@@ -87,11 +142,29 @@ export function buildSecureStoragePath(
 
 export function getMaxAllowedBytesForKind(
   kind: UploadAssetKind,
-  cloudinaryEnabled = false
+  cloudinaryEnabled = false,
+  configuredMaxMegabytes?: number | null
 ): number {
+  const hasExplicitConfig =
+    typeof configuredMaxMegabytes === 'number' &&
+    Number.isFinite(configuredMaxMegabytes) &&
+    configuredMaxMegabytes >= 1;
+
+  if (hasExplicitConfig) {
+    const configuredBytes = normalizeConfiguredMaxMegabytes(configuredMaxMegabytes) * 1024 * 1024;
+    if (kind === 'icon') return Math.min(5 * 1024 * 1024, configuredBytes);
+    if (kind === 'image') return Math.min(25 * 1024 * 1024, configuredBytes);
+    if (kind === 'video') {
+      return cloudinaryEnabled
+        ? Math.min(MAX_VIDEO_BYTES, Math.max(configuredBytes, 50 * 1024 * 1024))
+        : configuredBytes;
+    }
+    return configuredBytes;
+  }
+
   if (kind === 'icon') return MAX_ICON_BYTES;
   if (kind === 'image') return MAX_IMAGE_BYTES;
-  if (kind === 'video') return cloudinaryEnabled ? MAX_VIDEO_BYTES : MAX_ASSET_BYTES;
+  if (kind === 'video') return cloudinaryEnabled ? MAX_VIDEO_BYTES : 50 * 1024 * 1024;
   if (cloudinaryEnabled && (kind === 'pdf' || kind === 'audio')) return MAX_CLOUDINARY_DOC_BYTES;
   return MAX_ASSET_BYTES;
 }
@@ -117,7 +190,7 @@ export function validateUploadMetadata(params: {
   if (!Number.isFinite(params.byteSize) || params.byteSize <= 0 || params.byteSize > maxLimit) {
     return {
       valid: false,
-      reason: `File size must be between 1 byte and ${Math.round(maxLimit / 1024)} KB.`,
+      reason: `File size must be between 1 byte and ${formatBytesLimitLabel(maxLimit)}.`,
     };
   }
 

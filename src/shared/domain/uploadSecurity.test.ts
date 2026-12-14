@@ -2,10 +2,17 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import JSZip from 'jszip';
 import {
+  DEFAULT_MAX_UPLOAD_MEGABYTES,
+  MAX_ASSET_BYTES,
+  MAX_CONFIGURABLE_UPLOAD_MEGABYTES,
+  detectUploadAssetKind,
   extractTextFromDocxXml,
+  getMaxAllowedBytesForKind,
   parsePyqImportCandidates,
   safelyExtractDocxPlainText,
+  splitBase64IntoChunks,
   validateUploadBuffer,
+  validateUploadMetadata,
 } from './uploadSecurity.ts';
 
 test('validates PDF, PNG icon, and rejects mismatched executable headers', () => {
@@ -34,6 +41,58 @@ test('validates PDF, PNG icon, and rejects mismatched executable headers', () =>
     bytes: new TextEncoder().encode('<svg onload="alert(1)"></svg>'),
   });
   assert.equal(rejectedSvgIcon.valid, false);
+});
+
+test('supports uploads larger than 3 MB and respects configurable MB limit up to 100 MB', () => {
+  assert.ok(DEFAULT_MAX_UPLOAD_MEGABYTES >= 25);
+  assert.ok(MAX_ASSET_BYTES >= 25 * 1024 * 1024);
+  assert.equal(MAX_CONFIGURABLE_UPLOAD_MEGABYTES, 100);
+
+  // 15 MB PDF must pass without Cloudinary using raised default limit
+  const meta15Mb = validateUploadMetadata({
+    kind: 'pdf',
+    fileName: 'ncert-class12-physics-full.pdf',
+    mimeType: 'application/pdf',
+    byteSize: 15 * 1024 * 1024,
+    maxBytesOverride: getMaxAllowedBytesForKind('pdf', false),
+  });
+  assert.equal(meta15Mb.valid, true);
+
+  // 60 MB PDF passes when admin configures 80 MB limit
+  const meta60Mb = validateUploadMetadata({
+    kind: 'pdf',
+    fileName: 'complete-reference-book.pdf',
+    mimeType: 'application/pdf',
+    byteSize: 60 * 1024 * 1024,
+    maxBytesOverride: getMaxAllowedBytesForKind('pdf', false, 80),
+  });
+  assert.equal(meta60Mb.valid, true);
+
+  // 90 MB rejected when configured limit is 80 MB
+  const metaOver = validateUploadMetadata({
+    kind: 'pdf',
+    fileName: 'too-large.pdf',
+    mimeType: 'application/pdf',
+    byteSize: 90 * 1024 * 1024,
+    maxBytesOverride: getMaxAllowedBytesForKind('pdf', false, 80),
+  });
+  assert.equal(metaOver.valid, false);
+  assert.ok(metaOver.reason?.includes('80 MB'));
+});
+
+test('auto-detects asset kind for batch uploads and splits base64 cleanly along 4-char boundaries', () => {
+  assert.equal(detectUploadAssetKind('chapter-1.pdf'), 'pdf');
+  assert.equal(detectUploadAssetKind('notes.DOCX'), 'docx');
+  assert.equal(detectUploadAssetKind('lecture.mp3'), 'audio');
+  assert.equal(detectUploadAssetKind('video-01.mp4'), 'video');
+  assert.equal(detectUploadAssetKind('diagram.png'), 'image');
+  assert.equal(detectUploadAssetKind('script.exe'), null);
+
+  const raw = 'ABCD'.repeat(50); // 200 chars
+  const chunks = splitBase64IntoChunks(raw, 65); // aligns to 64
+  assert.equal(chunks.length, 4);
+  assert.equal(chunks[0].length, 64);
+  assert.equal(chunks.join(''), raw);
 });
 
 test('extracts plain text cleanly from DOCX zip archive', async () => {

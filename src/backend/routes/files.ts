@@ -174,23 +174,51 @@ filesRouter.get('/:assetId', async (req, res) => {
     }
 
     if (!binary) {
-      const chunks = adminBearer
-        ? await firestoreListCollection<{
-            assetId: string;
-            chunkIndex: number;
-            dataBase64: string;
-          }>('uploaded_assets_chunks', adminBearer, {
-            where: { fieldPath: 'assetId', value: assetId },
-          })
-        : await firestoreQueryPublished<{
-            assetId: string;
-            chunkIndex: number;
-            dataBase64: string;
-          }>('uploaded_assets_chunks');
+      let assetChunks: Array<{ assetId: string; chunkIndex: number; dataBase64: string }> = [];
+      if (typeof asset.chunkCount === 'number' && asset.chunkCount > 0) {
+        const fetched: Array<{ assetId: string; chunkIndex: number; dataBase64: string } | null> = [];
+        for (let start = 0; start < asset.chunkCount; start += 16) {
+          const batchIndices = Array.from(
+            { length: Math.min(16, asset.chunkCount - start) },
+            (_, offset) => start + offset
+          );
+          const batchDocs = await Promise.all(
+            batchIndices.map((idx) =>
+              firestoreGetDocument<{
+                assetId: string;
+                chunkIndex: number;
+                dataBase64: string;
+              }>('uploaded_assets_chunks', `${assetId}_c${idx}`, adminBearer)
+            )
+          );
+          fetched.push(...batchDocs);
+        }
+        assetChunks = fetched
+          .filter(
+            (c): c is { assetId: string; chunkIndex: number; dataBase64: string } => Boolean(c && c.dataBase64)
+          )
+          .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      }
 
-      const assetChunks = chunks
-        .filter((c) => c.assetId === assetId)
-        .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      if (assetChunks.length === 0) {
+        const chunks = adminBearer
+          ? await firestoreListCollection<{
+              assetId: string;
+              chunkIndex: number;
+              dataBase64: string;
+            }>('uploaded_assets_chunks', adminBearer, {
+              where: { fieldPath: 'assetId', value: assetId },
+            })
+          : await firestoreQueryPublished<{
+              assetId: string;
+              chunkIndex: number;
+              dataBase64: string;
+            }>('uploaded_assets_chunks');
+
+        assetChunks = chunks
+          .filter((c) => c.assetId === assetId)
+          .sort((a, b) => a.chunkIndex - b.chunkIndex);
+      }
 
       if (assetChunks.length === 0) {
         res.status(404).json({ error: 'Asset payload chunks not found.' });

@@ -58,6 +58,17 @@ import {
   parseQuestionTextAndPublicMeta,
   parseTestDescriptionAndMeta,
 } from '../../shared/domain/testSystem.ts';
+import {
+  DEFAULT_MAX_UPLOAD_MEGABYTES,
+  MAX_CONFIGURABLE_UPLOAD_MEGABYTES,
+  detectUploadAssetKind,
+  normalizeConfiguredMaxMegabytes,
+} from '../../shared/domain/uploadSecurity.ts';
+import {
+  BatchUploadQueue,
+  createBatchQueueItem,
+  type BatchQueueItem,
+} from './BatchUploadQueue.tsx';
 import type {
   AdminRole,
   AdminUserProfile,
@@ -1406,6 +1417,7 @@ export function AssetsManager({
   adminRole,
   data,
   assets,
+  maxUploadMegabytes,
   onRefresh,
   onFeedback,
 }: {
@@ -1414,12 +1426,14 @@ export function AssetsManager({
   adminRole: AdminRole;
   data?: ContentDataBundle;
   assets: UploadedAssetRecord[];
+  maxUploadMegabytes?: number;
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
 }) {
   const canWrite = canWriteCurriculumAndContent(adminRole);
   const canPublish = canPublishContent(adminRole);
   const canDelete = canDeleteRecords(adminRole);
+  const activeMaxMb = normalizeConfiguredMaxMegabytes(maxUploadMegabytes);
 
   const [kind, setKind] = useState<UploadAssetKind>('pdf');
   const [title, setTitle] = useState('');
@@ -1434,10 +1448,10 @@ export function AssetsManager({
 
   const [filterKind, setFilterKind] = useState<'all' | UploadAssetKind>('all');
   const [searchQuery, setSearchQuery] = useState('');
+  const [uploadQueue, setUploadQueue] = useState<BatchQueueItem[]>([]);
+  const [isDragging, setIsDragging] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
-  const [failedFile, setFailedFile] = useState<{ file: File; kind: UploadAssetKind } | null>(null);
-  const [uploadError, setUploadError] = useState<string | null>(null);
   const [replacingId, setReplacingId] = useState<string | null>(null);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -1451,16 +1465,34 @@ export function AssetsManager({
   );
   const availableChapters = (data?.chapters ?? []).filter((c) => !subjectId || c.subjectId === subjectId);
 
-  const handleUpload = async (file: File | null, targetKind = kind) => {
-    if (!file) return;
-    setUploading(true);
-    setUploadProgress(5);
-    setUploadError(null);
-    setFailedFile(null);
+  const enqueueFiles = (fileList: FileList | File[] | null) => {
+    if (!fileList) return;
+    const files = Array.from(fileList);
+    if (files.length === 0) return;
+
+    const newItems: BatchQueueItem[] = files.map((file, idx) => {
+      const detectedKind = detectUploadAssetKind(file.name, file.type) ?? kind;
+      const item = createBatchQueueItem(file, detectedKind, idx);
+      if (files.length === 1 && title.trim()) {
+        item.title = title.trim();
+      }
+      return item;
+    });
+    setUploadQueue((prev) => [...prev, ...newItems]);
+  };
+
+  const uploadQueueItem = async (item: BatchQueueItem): Promise<boolean> => {
+    setUploadQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+    );
     try {
-      const res = await uploadAdminAsset(token, targetKind, file, {
-        onProgress: (pct) => setUploadProgress(pct),
-        title: title.trim() || undefined,
+      const res = await uploadAdminAsset(token, item.kind, item.file, {
+        onProgress: (pct) => {
+          setUploadQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: pct } : q))
+          );
+        },
+        title: item.title.trim() || undefined,
         status: publishImmediately && canPublish ? 'published' : 'draft',
         accessLevel,
         boardId: boardId || undefined,
@@ -1470,16 +1502,75 @@ export function AssetsManager({
         chapterId: chapterId || undefined,
         studyCategory: studyCategory || undefined,
       });
-      onFeedback(
-        `Stored "${res.fileName}" via ${res.storageProvider ?? 'cloudinary'} (${res.storagePath ?? res.assetId}).`
+      setUploadQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? {
+                ...q,
+                status: 'done',
+                progress: 100,
+                meta: res.storageProvider ?? 'uploaded',
+              }
+            : q
+        )
       );
-      setTitle('');
-      await onRefresh();
+      return true;
     } catch (err: unknown) {
       const msg = err instanceof Error ? err.message : 'File upload failed.';
-      setUploadError(msg);
-      setFailedFile({ file, kind: targetKind });
-      onFeedback(msg, true);
+      setUploadQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      return false;
+    }
+  };
+
+  const handleUploadAllQueued = async () => {
+    const pending = uploadQueue.filter((q) => q.status === 'pending' || q.status === 'error');
+    if (pending.length === 0) return;
+    setUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+
+    try {
+      // Upload 2 files concurrently to stay responsive while avoiding browser/API saturation
+      for (let i = 0; i < pending.length; i += 2) {
+        const batch = pending.slice(i, i + 2);
+        const results = await Promise.all(batch.map((item) => uploadQueueItem(item)));
+        for (const ok of results) {
+          if (ok) successCount += 1;
+          else failCount += 1;
+        }
+      }
+
+      if (successCount > 0) {
+        setTitle('');
+        await onRefresh();
+      }
+      if (failCount === 0) {
+        onFeedback(`Uploaded ${successCount} file(s) cleanly to storage.`);
+      } else {
+        onFeedback(
+          `Uploaded ${successCount} file(s); ${failCount} failed. Use Retry on failed items.`,
+          true
+        );
+      }
+    } finally {
+      setUploading(false);
+    }
+  };
+
+  const handleRetrySingleItem = async (id: string) => {
+    const target = uploadQueue.find((q) => q.id === id);
+    if (!target || uploading) return;
+    setUploading(true);
+    try {
+      const ok = await uploadQueueItem(target);
+      if (ok) {
+        await onRefresh();
+        onFeedback(`Uploaded "${target.file.name}" cleanly.`);
+      } else {
+        onFeedback(`Retry failed for "${target.file.name}".`, true);
+      }
     } finally {
       setUploading(false);
     }
@@ -1581,7 +1672,7 @@ export function AssetsManager({
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
               <div className="space-y-1">
                 <label htmlFor="asset-kind-select" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  File Category
+                  Default File Category (Auto-Detected for Batch)
                 </label>
                 <select
                   id="asset-kind-select"
@@ -1589,24 +1680,24 @@ export function AssetsManager({
                   onChange={(e) => setKind(e.target.value as UploadAssetKind)}
                   className={INPUT_CLASS}
                 >
-                  <option value="pdf">PDF Document (up to 25 MB on Cloudinary)</option>
-                  <option value="docx">Word DOCX (Auto-Extract Text)</option>
-                  <option value="audio">Audio Lesson (MP3/WAV/OGG/M4A)</option>
-                  <option value="video">Video Lecture (MP4/WEBM/MOV up to 50 MB)</option>
-                  <option value="image">Educational Image / Diagram (PNG/JPG/WEBP)</option>
+                  <option value="pdf">PDF Document (up to {activeMaxMb} MB)</option>
+                  <option value="docx">Word DOCX (up to {activeMaxMb} MB · Auto-Extract)</option>
+                  <option value="audio">Audio Lesson (MP3/WAV/OGG/M4A · up to {activeMaxMb} MB)</option>
+                  <option value="video">Video Lecture (MP4/WEBM/MOV · up to {Math.max(activeMaxMb, 50)} MB)</option>
+                  <option value="image">Educational Image / Diagram (up to {Math.min(activeMaxMb, 25)} MB)</option>
                   <option value="icon">Subject Icon (PNG/JPG/WEBP)</option>
                 </select>
               </div>
 
               <div className="space-y-1">
                 <label htmlFor="asset-title-input" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-                  Display Title (Optional)
+                  Display Title (Single File / Optional)
                 </label>
                 <input
                   id="asset-title-input"
                   value={title}
                   onChange={(e) => setTitle(e.target.value)}
-                  placeholder="e.g. Electrostatics Video Lecture 01"
+                  placeholder="Auto-filled from filenames in batch mode"
                   className={INPUT_CLASS}
                 />
               </div>
@@ -1737,39 +1828,87 @@ export function AssetsManager({
               )}
             </div>
 
-            <div className="flex flex-wrap items-center justify-between gap-3 pt-1">
-              {canPublish && (
-                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
-                  <input
-                    type="checkbox"
-                    checked={publishImmediately}
-                    onChange={(e) => setPublishImmediately(e.target.checked)}
-                    className="w-4 h-4"
-                  />
-                  <span>Publish immediately to student Study Material Hub</span>
-                </label>
-              )}
+            <div
+              onDragOver={(e) => {
+                e.preventDefault();
+                setIsDragging(true);
+              }}
+              onDragLeave={() => setIsDragging(false)}
+              onDrop={(e) => {
+                e.preventDefault();
+                setIsDragging(false);
+                enqueueFiles(e.dataTransfer.files);
+              }}
+              className={`rounded-xl border-2 border-dashed p-4 transition-colors ${
+                isDragging
+                  ? 'border-blue-600 bg-blue-50 dark:border-blue-400 dark:bg-blue-950/30'
+                  : 'border-slate-300 dark:border-slate-700 bg-white/80 dark:bg-slate-900/60'
+              }`}
+            >
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div className="space-y-1">
+                  {canPublish && (
+                    <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-800 dark:text-slate-200 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={publishImmediately}
+                        onChange={(e) => setPublishImmediately(e.target.checked)}
+                        className="w-4 h-4"
+                      />
+                      <span>Publish immediately to student Study Material Hub</span>
+                    </label>
+                  )}
+                  <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                    Drag &amp; drop or select multiple PDF, DOCX, Audio, Video, or Image files (up to {activeMaxMb} MB per file).
+                  </p>
+                </div>
 
-              <label
-                htmlFor="asset-upload-input"
-                className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold cursor-pointer hover:bg-blue-800"
-              >
-                <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
-                <span>{uploading ? `Uploading (${uploadProgress}%)` : 'Upload Validated File'}</span>
-                <input
-                  id="asset-upload-input"
-                  type="file"
-                  disabled={uploading}
-                  onChange={(e) => void handleUpload(e.target.files?.[0] ?? null)}
-                  className="sr-only"
-                />
-              </label>
+                <label
+                  htmlFor="asset-upload-input"
+                  className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-blue-700 text-white text-xs font-semibold cursor-pointer hover:bg-blue-800"
+                >
+                  <HardDriveUpload className="w-4 h-4" aria-hidden="true" />
+                  <span>Select One or Multiple Files</span>
+                  <input
+                    id="asset-upload-input"
+                    type="file"
+                    multiple
+                    disabled={uploading}
+                    onChange={(e) => {
+                      enqueueFiles(e.target.files);
+                      e.target.value = '';
+                    }}
+                    className="sr-only"
+                  />
+                </label>
+              </div>
             </div>
 
-            {(uploading || replacingId) && (
+            <BatchUploadQueue
+              heading="Multi-File Upload Queue"
+              items={uploadQueue}
+              busy={uploading}
+              primaryActionLabel="Upload All Files"
+              allowKindEdit={true}
+              onUpdateTitle={(id, nextTitle) =>
+                setUploadQueue((prev) => prev.map((q) => (q.id === id ? { ...q, title: nextTitle } : q)))
+              }
+              onUpdateKind={(id, nextKind) =>
+                setUploadQueue((prev) => prev.map((q) => (q.id === id ? { ...q, kind: nextKind } : q)))
+              }
+              onRemove={(id) => setUploadQueue((prev) => prev.filter((q) => q.id !== id))}
+              onRetryItem={(id) => void handleRetrySingleItem(id)}
+              onUploadAll={() => void handleUploadAllQueued()}
+              onClearCompleted={() =>
+                setUploadQueue((prev) => prev.filter((q) => q.status !== 'done'))
+              }
+              onClearAll={() => setUploadQueue([])}
+            />
+
+            {replacingId && (
               <div className="space-y-1" role="status" aria-live="polite">
                 <div className="flex justify-between text-xs font-mono text-slate-600 dark:text-slate-300">
-                  <span>Uploading file securely...</span>
+                  <span>Replacing asset file...</span>
                   <span>{uploadProgress}%</span>
                 </div>
                 <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden">
@@ -1778,22 +1917,6 @@ export function AssetsManager({
                     style={{ width: `${uploadProgress}%` }}
                   />
                 </div>
-              </div>
-            )}
-
-            {uploadError && failedFile && (
-              <div
-                role="alert"
-                className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 dark:text-red-200"
-              >
-                <span>{uploadError}</span>
-                <Button
-                  variant="secondary"
-                  onClick={() => void handleUpload(failedFile.file, failedFile.kind)}
-                >
-                  <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Retry Upload</span>
-                </Button>
               </div>
             )}
           </div>
@@ -2209,7 +2332,9 @@ export function AppSettingsManager({
   const canManage = canManageAppSettings(adminRole);
   const [platformBanner, setPlatformBanner] = useState(settings?.platformBanner ?? '');
   const [pyqLookbackYears, setPyqLookbackYears] = useState(settings?.pyqLookbackYears ?? 5);
-  const [maxUploadMegabytes, setMaxUploadMegabytes] = useState(settings?.maxUploadMegabytes ?? 3);
+  const [maxUploadMegabytes, setMaxUploadMegabytes] = useState(
+    settings?.maxUploadMegabytes ?? DEFAULT_MAX_UPLOAD_MEGABYTES
+  );
   const [allowStudentSelfRegistration, setAllowStudentSelfRegistration] = useState(
     settings?.allowStudentSelfRegistration ?? true
   );
@@ -2330,13 +2455,13 @@ export function AppSettingsManager({
 
           <div className="space-y-1">
             <label htmlFor="set-max-mb" className="block text-xs font-medium text-slate-700 dark:text-slate-300">
-              Max Upload Size (MB)
+              Max Upload Size (MB, Default {DEFAULT_MAX_UPLOAD_MEGABYTES} — up to {MAX_CONFIGURABLE_UPLOAD_MEGABYTES} MB)
             </label>
             <input
               id="set-max-mb"
               type="number"
               min={1}
-              max={50}
+              max={MAX_CONFIGURABLE_UPLOAD_MEGABYTES}
               disabled={!canManage}
               value={maxUploadMegabytes}
               onChange={(e) => setMaxUploadMegabytes(Number(e.target.value))}

@@ -45,6 +45,7 @@ import {
   type BoardFiveYearWindow,
   type BoardPyqAnalyticsSummary,
 } from '../../shared/domain/pyqEngine.ts';
+import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
 import type {
   AudioContentItem,
   DifficultyLevel,
@@ -73,6 +74,11 @@ import {
   StatusTag,
   VerificationTag,
 } from './AdminSharedUi.tsx';
+import {
+  BatchUploadQueue,
+  createBatchQueueItem,
+  type BatchQueueItem,
+} from './BatchUploadQueue.tsx';
 
 export interface ContentDataBundle extends CurriculumDataBundle {
   notes: StudyNote[];
@@ -87,6 +93,7 @@ interface ContentManagerProps {
   highContrast: boolean;
   token: string;
   data: ContentDataBundle;
+  maxUploadMegabytes?: number;
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
@@ -102,9 +109,11 @@ export function NotesManager({
   highContrast,
   token,
   data,
+  maxUploadMegabytes,
   onRefresh,
   onFeedback,
 }: ContentManagerProps) {
+  const activeMaxMb = normalizeConfiguredMaxMegabytes(maxUploadMegabytes);
   const [chapterId, setChapterId] = useState(data.chapters[0]?.id ?? '');
   const [topicId, setTopicId] = useState('');
   const [editingId, setEditingId] = useState<string | null>(null);
@@ -118,6 +127,8 @@ export function NotesManager({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [failedDoc, setFailedDoc] = useState<{ file: File; kind: 'pdf' | 'docx' } | null>(null);
+  const [docQueue, setDocQueue] = useState<BatchQueueItem[]>([]);
+  const [queueUploading, setQueueUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewNote, setPreviewNote] = useState<StudyNote | null>(null);
@@ -163,6 +174,127 @@ export function NotesManager({
       onFeedback(msg, true);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleDocFilesSelected = (fileList: FileList | null, kind: 'pdf' | 'docx') => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.length === 1 && docQueue.length === 0) {
+      void handleDocUpload(files[0], kind);
+      return;
+    }
+    const items = files.map((file, idx) => createBatchQueueItem(file, kind, idx));
+    setDocQueue((prev) => [...prev, ...items]);
+    onFeedback(`Added ${items.length} ${kind.toUpperCase()} note file(s) to batch upload queue.`);
+  };
+
+  const uploadQueuedNoteItem = async (item: BatchQueueItem): Promise<boolean> => {
+    if (!activeChapter || !activeSubject) {
+      setDocQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: 'error', error: 'Select a chapter first.' } : q
+        )
+      );
+      return false;
+    }
+    const kind: 'pdf' | 'docx' = item.kind === 'docx' ? 'docx' : 'pdf';
+    setDocQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+    );
+    try {
+      const res = await uploadAdminAsset(token, kind, item.file, {
+        onProgress: (pct) => {
+          setDocQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: Math.min(92, pct) } : q))
+          );
+        },
+        title: item.title.trim() || undefined,
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+        chapterId: activeChapter.id,
+        topicId: topicId || undefined,
+      });
+      await createAdminNote(token, {
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+        chapterId: activeChapter.id,
+        topicId,
+        title: item.title.trim() || item.file.name.replace(/\.(pdf|docx)$/i, ''),
+        language,
+        contentType: kind === 'docx' ? 'docx_note' : 'pdf_note',
+        contentMarkdown: kind === 'docx' ? res.extractedText ?? '' : '',
+        documentAssetId: res.assetId,
+        audioContentId: '',
+        status,
+      });
+      setDocQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? { ...q, status: 'done', progress: 100, meta: kind.toUpperCase() }
+            : q
+        )
+      );
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Note upload failed.';
+      setDocQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      return false;
+    }
+  };
+
+  const handleUploadAllNotesQueue = async () => {
+    if (!activeChapter || !activeSubject) {
+      onFeedback('Select a subject chapter before uploading batch notes.', true);
+      return;
+    }
+    const pending = docQueue.filter((q) => q.status === 'pending' || q.status === 'error');
+    if (pending.length === 0) return;
+    setQueueUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < pending.length; i += 2) {
+        const batch = pending.slice(i, i + 2);
+        const results = await Promise.all(batch.map((item) => uploadQueuedNoteItem(item)));
+        for (const ok of results) {
+          if (ok) successCount += 1;
+          else failCount += 1;
+        }
+      }
+      if (successCount > 0) {
+        await onRefresh();
+      }
+      if (failCount === 0) {
+        onFeedback(`Uploaded and saved ${successCount} study note(s) cleanly.`);
+      } else {
+        onFeedback(`Saved ${successCount} note(s); ${failCount} failed. Use Retry on failed items.`, true);
+      }
+    } finally {
+      setQueueUploading(false);
+    }
+  };
+
+  const handleRetryNoteQueueItem = async (id: string) => {
+    const target = docQueue.find((q) => q.id === id);
+    if (!target || queueUploading) return;
+    setQueueUploading(true);
+    try {
+      const ok = await uploadQueuedNoteItem(target);
+      if (ok) {
+        await onRefresh();
+        onFeedback(`Saved note "${target.title || target.file.name}".`);
+      } else {
+        onFeedback(`Retry failed for "${target.file.name}".`, true);
+      }
+    } finally {
+      setQueueUploading(false);
     }
   };
 
@@ -369,12 +501,21 @@ export function NotesManager({
                 className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <FileUp className="w-4 h-4" aria-hidden="true" />
-                <span>{uploading ? `Uploading (${uploadProgress}%)` : 'Attach PDF Note'}</span>
+                <span>
+                  {uploading
+                    ? `Uploading (${uploadProgress}%)`
+                    : `Attach PDF Note(s) (up to ${activeMaxMb} MB)`}
+                </span>
                 <input
                   id="note-pdf-upload"
                   type="file"
+                  multiple
                   accept="application/pdf,.pdf"
-                  onChange={(e) => void handleDocUpload(e.target.files?.[0] ?? null, 'pdf')}
+                  disabled={uploading || queueUploading}
+                  onChange={(e) => {
+                    handleDocFilesSelected(e.target.files, 'pdf');
+                    e.target.value = '';
+                  }}
                   className="sr-only"
                 />
               </label>
@@ -384,12 +525,21 @@ export function NotesManager({
                 className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <Upload className="w-4 h-4" aria-hidden="true" />
-                <span>{uploading ? `Extracting (${uploadProgress}%)` : 'Upload DOCX (Auto-Extract Text)'}</span>
+                <span>
+                  {uploading
+                    ? `Extracting (${uploadProgress}%)`
+                    : `Upload DOCX (Single or Multiple · up to ${activeMaxMb} MB)`}
+                </span>
                 <input
                   id="note-docx-upload"
                   type="file"
+                  multiple
                   accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  onChange={(e) => void handleDocUpload(e.target.files?.[0] ?? null, 'docx')}
+                  disabled={uploading || queueUploading}
+                  onChange={(e) => {
+                    handleDocFilesSelected(e.target.files, 'docx');
+                    e.target.value = '';
+                  }}
                   className="sr-only"
                 />
               </label>
@@ -416,6 +566,21 @@ export function NotesManager({
                 </Button>
               </div>
             )}
+
+            <BatchUploadQueue
+              heading="Batch Notes Upload Queue"
+              items={docQueue}
+              busy={queueUploading}
+              primaryActionLabel="Upload & Save Notes"
+              onUpdateTitle={(id, nextTitle) =>
+                setDocQueue((prev) => prev.map((q) => (q.id === id ? { ...q, title: nextTitle } : q)))
+              }
+              onRemove={(id) => setDocQueue((prev) => prev.filter((q) => q.id !== id))}
+              onRetryItem={(id) => void handleRetryNoteQueueItem(id)}
+              onUploadAll={() => void handleUploadAllNotesQueue()}
+              onClearCompleted={() => setDocQueue((prev) => prev.filter((q) => q.status !== 'done'))}
+              onClearAll={() => setDocQueue([])}
+            />
           </div>
 
           <div className="sm:col-span-2 space-y-1">
@@ -1372,9 +1537,11 @@ export function QuestionPaperManager({
   highContrast,
   token,
   data,
+  maxUploadMegabytes,
   onRefresh,
   onFeedback,
 }: ContentManagerProps) {
+  const activeMaxMb = normalizeConfiguredMaxMegabytes(maxUploadMegabytes);
   const [subjectId, setSubjectId] = useState(data.subjects[0]?.id ?? '');
   const [examYear, setExamYear] = useState(new Date().getFullYear() - 1);
   const [examName, setExamName] = useState('');
@@ -1387,6 +1554,8 @@ export function QuestionPaperManager({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [failedFile, setFailedFile] = useState<File | null>(null);
+  const [paperQueue, setPaperQueue] = useState<BatchQueueItem[]>([]);
+  const [queueUploading, setQueueUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [extractingPaperId, setExtractingPaperId] = useState<string | null>(null);
   const [extractStatusLabel, setExtractStatusLabel] = useState('');
@@ -1416,6 +1585,125 @@ export function QuestionPaperManager({
       onFeedback(msg, true);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handlePaperFilesSelected = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.length === 1 && paperQueue.length === 0) {
+      void handleUploadPdf(files[0]);
+      return;
+    }
+    const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
+    setPaperQueue((prev) => [...prev, ...items]);
+    onFeedback(`Added ${items.length} question paper PDF(s) to batch upload queue.`);
+  };
+
+  const uploadQueuedPaperItem = async (item: BatchQueueItem): Promise<boolean> => {
+    if (!activeSubject) {
+      setPaperQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: 'error', error: 'Select a subject first.' } : q
+        )
+      );
+      return false;
+    }
+    setPaperQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+    );
+    try {
+      const res = await uploadAdminAsset(token, 'pdf', item.file, {
+        onProgress: (pct) => {
+          setPaperQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: Math.min(92, pct) } : q))
+          );
+        },
+        title: item.title.trim() || undefined,
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+      });
+      await createAdminQuestionPaper(token, {
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+        examYear,
+        examName,
+        title: item.title.trim() || item.file.name.replace(/\.pdf$/i, ''),
+        language,
+        totalMarks,
+        pdfAssetId: res.assetId,
+        fileName: res.fileName,
+        verificationStatus: 'pending_review',
+        status: 'draft',
+      });
+      setPaperQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: 'done', progress: 100, meta: String(examYear) } : q
+        )
+      );
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Question paper upload failed.';
+      setPaperQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      return false;
+    }
+  };
+
+  const handleUploadAllPapersQueue = async () => {
+    if (!activeSubject) {
+      onFeedback('Select a subject before uploading batch question papers.', true);
+      return;
+    }
+    const pending = paperQueue.filter((q) => q.status === 'pending' || q.status === 'error');
+    if (pending.length === 0) return;
+    setQueueUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < pending.length; i += 2) {
+        const batch = pending.slice(i, i + 2);
+        const results = await Promise.all(batch.map((item) => uploadQueuedPaperItem(item)));
+        for (const ok of results) {
+          if (ok) successCount += 1;
+          else failCount += 1;
+        }
+      }
+      if (successCount > 0) {
+        await onRefresh();
+      }
+      if (failCount === 0) {
+        onFeedback(`Uploaded and saved ${successCount} question paper(s) cleanly.`);
+      } else {
+        onFeedback(
+          `Saved ${successCount} paper(s); ${failCount} failed. Use Retry on failed items.`,
+          true
+        );
+      }
+    } finally {
+      setQueueUploading(false);
+    }
+  };
+
+  const handleRetryPaperQueueItem = async (id: string) => {
+    const target = paperQueue.find((q) => q.id === id);
+    if (!target || queueUploading) return;
+    setQueueUploading(true);
+    try {
+      const ok = await uploadQueuedPaperItem(target);
+      if (ok) {
+        await onRefresh();
+        onFeedback(`Saved question paper "${target.title || target.file.name}".`);
+      } else {
+        onFeedback(`Retry failed for "${target.file.name}".`, true);
+      }
+    } finally {
+      setQueueUploading(false);
     }
   };
 
@@ -1626,12 +1914,21 @@ export function QuestionPaperManager({
                   className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
                 >
                   <FileUp className="w-4 h-4" aria-hidden="true" />
-                  <span>{uploading ? `Uploading PDF (${uploadProgress}%)` : 'Select Question Paper PDF (max 3 MB)'}</span>
+                  <span>
+                    {uploading
+                      ? `Uploading PDF (${uploadProgress}%)`
+                      : `Select Question Paper PDF(s) (up to ${activeMaxMb} MB)`}
+                  </span>
                   <input
                     id="qp-pdf-file"
                     type="file"
+                    multiple
                     accept="application/pdf,.pdf"
-                    onChange={(e) => void handleUploadPdf(e.target.files?.[0] ?? null)}
+                    disabled={uploading || queueUploading}
+                    onChange={(e) => {
+                      handlePaperFilesSelected(e.target.files);
+                      e.target.value = '';
+                    }}
                     className="sr-only"
                   />
                 </label>
@@ -1663,6 +1960,21 @@ export function QuestionPaperManager({
                 </Button>
               </div>
             )}
+
+            <BatchUploadQueue
+              heading="Batch Question Paper Upload Queue"
+              items={paperQueue}
+              busy={queueUploading}
+              primaryActionLabel="Upload & Save Papers"
+              onUpdateTitle={(id, nextTitle) =>
+                setPaperQueue((prev) => prev.map((q) => (q.id === id ? { ...q, title: nextTitle } : q)))
+              }
+              onRemove={(id) => setPaperQueue((prev) => prev.filter((q) => q.id !== id))}
+              onRetryItem={(id) => void handleRetryPaperQueueItem(id)}
+              onUploadAll={() => void handleUploadAllPapersQueue()}
+              onClearCompleted={() => setPaperQueue((prev) => prev.filter((q) => q.status !== 'done'))}
+              onClearAll={() => setPaperQueue([])}
+            />
           </div>
         </form>
       </SurfacePanel>
@@ -2195,9 +2507,11 @@ export function AudioContentManager({
   highContrast,
   token,
   data,
+  maxUploadMegabytes,
   onRefresh,
   onFeedback,
 }: ContentManagerProps) {
+  const activeMaxMb = normalizeConfiguredMaxMegabytes(maxUploadMegabytes);
   const [chapterId, setChapterId] = useState(data.chapters[0]?.id ?? '');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [title, setTitle] = useState('');
@@ -2211,6 +2525,8 @@ export function AudioContentManager({
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [failedAudio, setFailedAudio] = useState<File | null>(null);
+  const [audioQueue, setAudioQueue] = useState<BatchQueueItem[]>([]);
+  const [queueUploading, setQueueUploading] = useState(false);
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewAudio, setPreviewAudio] = useState<AudioContentItem | null>(null);
@@ -2241,6 +2557,126 @@ export function AudioContentManager({
       onFeedback(msg, true);
     } finally {
       setUploading(false);
+    }
+  };
+
+  const handleAudioFilesSelected = (fileList: FileList | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const files = Array.from(fileList);
+    if (files.length === 1 && audioQueue.length === 0) {
+      void handleUploadAudio(files[0]);
+      return;
+    }
+    const items = files.map((file, idx) => createBatchQueueItem(file, 'audio', idx));
+    setAudioQueue((prev) => [...prev, ...items]);
+    onFeedback(`Added ${items.length} audio file(s) to batch upload queue.`);
+  };
+
+  const uploadQueuedAudioItem = async (item: BatchQueueItem): Promise<boolean> => {
+    if (!activeChapter || !activeSubject) {
+      setAudioQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: 'error', error: 'Select a chapter first.' } : q
+        )
+      );
+      return false;
+    }
+    setAudioQueue((prev) =>
+      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+    );
+    try {
+      const res = await uploadAdminAsset(token, 'audio', item.file, {
+        onProgress: (pct) => {
+          setAudioQueue((prev) =>
+            prev.map((q) => (q.id === item.id ? { ...q, progress: Math.min(92, pct) } : q))
+          );
+        },
+        title: item.title.trim() || undefined,
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+        chapterId: activeChapter.id,
+      });
+      await createAdminAudioLesson(token, {
+        boardId: activeSubject.boardId,
+        classLevel: activeSubject.classLevel,
+        streamId: activeSubject.streamId,
+        subjectId: activeSubject.id,
+        chapterId: activeChapter.id,
+        topicId: '',
+        title: item.title.trim() || item.file.name.replace(/\.[^.]+$/, ''),
+        description,
+        languageCode,
+        audioAssetId: res.assetId,
+        durationSeconds,
+        transcriptText: '',
+        status,
+      });
+      setAudioQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id ? { ...q, status: 'done', progress: 100, meta: languageCode } : q
+        )
+      );
+      return true;
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : 'Audio upload failed.';
+      setAudioQueue((prev) =>
+        prev.map((q) => (q.id === item.id ? { ...q, status: 'error', error: msg } : q))
+      );
+      return false;
+    }
+  };
+
+  const handleUploadAllAudioQueue = async () => {
+    if (!activeChapter || !activeSubject) {
+      onFeedback('Select a chapter before uploading batch audio lessons.', true);
+      return;
+    }
+    const pending = audioQueue.filter((q) => q.status === 'pending' || q.status === 'error');
+    if (pending.length === 0) return;
+    setQueueUploading(true);
+    let successCount = 0;
+    let failCount = 0;
+    try {
+      for (let i = 0; i < pending.length; i += 2) {
+        const batch = pending.slice(i, i + 2);
+        const results = await Promise.all(batch.map((item) => uploadQueuedAudioItem(item)));
+        for (const ok of results) {
+          if (ok) successCount += 1;
+          else failCount += 1;
+        }
+      }
+      if (successCount > 0) {
+        await onRefresh();
+      }
+      if (failCount === 0) {
+        onFeedback(`Uploaded and saved ${successCount} audio lesson(s) cleanly.`);
+      } else {
+        onFeedback(
+          `Saved ${successCount} audio lesson(s); ${failCount} failed. Use Retry on failed items.`,
+          true
+        );
+      }
+    } finally {
+      setQueueUploading(false);
+    }
+  };
+
+  const handleRetryAudioQueueItem = async (id: string) => {
+    const target = audioQueue.find((q) => q.id === id);
+    if (!target || queueUploading) return;
+    setQueueUploading(true);
+    try {
+      const ok = await uploadQueuedAudioItem(target);
+      if (ok) {
+        await onRefresh();
+        onFeedback(`Saved audio lesson "${target.title || target.file.name}".`);
+      } else {
+        onFeedback(`Retry failed for "${target.file.name}".`, true);
+      }
+    } finally {
+      setQueueUploading(false);
     }
   };
 
@@ -2406,12 +2842,21 @@ export function AudioContentManager({
                 className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
               >
                 <Headphones className="w-4 h-4" aria-hidden="true" />
-                <span>{uploading ? `Uploading Audio (${uploadProgress}%)` : 'Upload Audio File (MP3/WAV/OGG/M4A)'}</span>
+                <span>
+                  {uploading
+                    ? `Uploading Audio (${uploadProgress}%)`
+                    : `Upload Audio File(s) (MP3/WAV/OGG/M4A · up to ${activeMaxMb} MB)`}
+                </span>
                 <input
                   id="aud-file-input"
                   type="file"
+                  multiple
                   accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/webm,.mp3,.wav,.ogg,.m4a,.webm"
-                  onChange={(e) => void handleUploadAudio(e.target.files?.[0] ?? null)}
+                  disabled={uploading || queueUploading}
+                  onChange={(e) => {
+                    handleAudioFilesSelected(e.target.files);
+                    e.target.value = '';
+                  }}
                   className="sr-only"
                 />
               </label>
@@ -2437,6 +2882,21 @@ export function AudioContentManager({
                 </Button>
               </div>
             )}
+
+            <BatchUploadQueue
+              heading="Batch Audio Lesson Upload Queue"
+              items={audioQueue}
+              busy={queueUploading}
+              primaryActionLabel="Upload & Save Audio Lessons"
+              onUpdateTitle={(id, nextTitle) =>
+                setAudioQueue((prev) => prev.map((q) => (q.id === id ? { ...q, title: nextTitle } : q)))
+              }
+              onRemove={(id) => setAudioQueue((prev) => prev.filter((q) => q.id !== id))}
+              onRetryItem={(id) => void handleRetryAudioQueueItem(id)}
+              onUploadAll={() => void handleUploadAllAudioQueue()}
+              onClearCompleted={() => setAudioQueue((prev) => prev.filter((q) => q.status !== 'done'))}
+              onClearAll={() => setAudioQueue([])}
+            />
           </div>
 
           <div className="sm:col-span-3 space-y-1">

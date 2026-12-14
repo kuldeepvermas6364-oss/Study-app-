@@ -334,32 +334,46 @@
     },
     "UploadedAsset": {
       "title": "UploadedAsset",
-      "description": "Metadata for safely validated uploaded PDF, DOCX, Audio, and Image/Icon assets.",
+      "description": "Metadata for safely validated uploaded PDF, DOCX, Audio, Video, and Image/Icon assets.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
-        "kind": { "type": "string", "enum": ["pdf", "docx", "audio", "icon", "image"] },
+        "kind": { "type": "string", "enum": ["pdf", "docx", "audio", "video", "icon", "image"] },
+        "title": { "type": "string", "maxLength": 200 },
         "fileName": { "type": "string", "minLength": 1, "maxLength": 240 },
         "mimeType": { "type": "string", "minLength": 3, "maxLength": 128 },
         "byteSize": { "type": "integer" },
         "chunkCount": { "type": "integer" },
-        "storageProvider": { "type": "string", "enum": ["firebase_storage", "firestore_chunked"] },
+        "storageProvider": { "type": "string", "enum": ["cloudinary", "firebase_storage", "firestore_chunked"] },
         "storagePath": { "type": "string", "maxLength": 320 },
+        "cloudinaryPublicId": { "type": "string", "maxLength": 320 },
+        "cloudinaryResourceType": { "type": "string", "enum": ["image", "video", "raw"] },
+        "cloudinaryFormat": { "type": "string", "maxLength": 40 },
+        "cloudinarySecureUrl": { "type": "string", "maxLength": 600 },
+        "accessLevel": { "type": "string", "enum": ["public", "authenticated"] },
+        "boardId": { "type": "string", "maxLength": 128 },
+        "classLevel": { "type": "integer", "enum": [10, 12] },
+        "streamId": { "type": "string", "maxLength": 128 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "studyCategory": { "type": "string", "maxLength": 80 },
         "uploadedByUid": { "type": "string", "minLength": 1, "maxLength": 128 },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] },
-        "createdAt": { "type": "string", "format": "date-time" }
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "kind", "fileName", "mimeType", "byteSize", "chunkCount", "uploadedByUid", "status", "createdAt"]
     },
     "UploadedAssetChunk": {
       "title": "UploadedAssetChunk",
-      "description": "Bounded base64 chunk for persisted uploaded assets.",
+      "description": "Bounded base64 chunk for persisted uploaded assets up to 100 MB.",
       "type": "object",
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "assetId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "chunkIndex": { "type": "integer" },
-        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 550000 },
+        "dataBase64": { "type": "string", "minLength": 1, "maxLength": 650000 },
         "status": { "type": "string", "enum": ["draft", "published", "archived"] }
       },
       "required": ["id", "assetId", "chunkIndex", "dataBase64", "status"]

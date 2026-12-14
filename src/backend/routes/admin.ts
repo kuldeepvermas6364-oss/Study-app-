@@ -48,10 +48,17 @@ import {
 import { CONFIGURED_BOARDS_SHELL, getStreamsForClassAndBoard, isAllowedClassLevel } from '../../shared/domain/curriculum.ts';
 import { computeAdminAggregateStudentReport } from '../../shared/domain/studentAnalytics.ts';
 import {
+  CHUNK_CHAR_LIMIT,
+  DEFAULT_MAX_UPLOAD_MEGABYTES,
+  MAX_CONFIGURABLE_UPLOAD_MEGABYTES,
+  MAX_FIRESTORE_CHUNKS,
   buildSecureStoragePath,
   getMaxAllowedBytesForKind,
+  hasMagicHeader,
+  normalizeConfiguredMaxMegabytes,
   parsePyqImportCandidates,
   safelyExtractDocxPlainText,
+  splitBase64IntoChunks,
   validateUploadBuffer,
   validateUploadMetadata,
 } from '../../shared/domain/uploadSecurity.ts';
@@ -165,9 +172,21 @@ const DEFAULT_APP_SETTINGS: Omit<AppSettingsRecord, 'updatedByUid' | 'updatedAt'
   id: 'global',
   platformBanner: 'VidyaSetu Accessible Smart Education — Class 10 & Class 12',
   pyqLookbackYears: 5,
-  maxUploadMegabytes: 3,
+  maxUploadMegabytes: DEFAULT_MAX_UPLOAD_MEGABYTES,
   allowStudentSelfRegistration: true,
 };
+
+async function resolveAdminMaxUploadMegabytes(bearerToken: string): Promise<number> {
+  try {
+    const doc = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', bearerToken);
+    if (doc && typeof doc.maxUploadMegabytes === 'number' && Number.isFinite(doc.maxUploadMegabytes)) {
+      return normalizeConfiguredMaxMegabytes(doc.maxUploadMegabytes);
+    }
+  } catch {
+    // Fall back to raised default when settings doc does not exist yet
+  }
+  return DEFAULT_MAX_UPLOAD_MEGABYTES;
+}
 
 async function tryUploadToFirebaseStorage(params: {
   storagePath: string;
@@ -199,13 +218,47 @@ async function deleteAssetChunks(assetId: string, bearerToken: string): Promise<
   const allChunks = await firestoreListCollection<{ id: string; assetId: string }>(
     'uploaded_assets_chunks',
     bearerToken,
-    { where: { fieldPath: 'assetId', value: assetId } }
+    { where: { fieldPath: 'assetId', value: assetId }, limit: 1000 }
   );
   const matching = allChunks.filter((c) => c.assetId === assetId);
-  for (const ch of matching) {
-    await firestoreDeleteDocument('uploaded_assets_chunks', ch.id, bearerToken);
+  for (let i = 0; i < matching.length; i += 10) {
+    const batch = matching.slice(i, i + 10);
+    await Promise.all(
+      batch.map((ch) => firestoreDeleteDocument('uploaded_assets_chunks', ch.id, bearerToken))
+    );
   }
   return matching.length;
+}
+
+async function commitAssetChunksInBatches(params: {
+  assetId: string;
+  chunks: string[];
+  status: 'draft' | 'published' | 'archived';
+  bearerToken: string;
+}): Promise<void> {
+  for (let start = 0; start < params.chunks.length; start += 8) {
+    const end = Math.min(params.chunks.length, start + 8);
+    const jobs: Array<Promise<void>> = [];
+    for (let i = start; i < end; i += 1) {
+      const chunkId = `${params.assetId}_c${i}`;
+      jobs.push(
+        firestoreCommitDocument({
+          collectionName: 'uploaded_assets_chunks',
+          docId: chunkId,
+          isCreate: true,
+          bearerToken: params.bearerToken,
+          data: {
+            id: chunkId,
+            assetId: params.assetId,
+            chunkIndex: i,
+            dataBase64: params.chunks[i],
+            status: params.status,
+          },
+        })
+      );
+    }
+    await Promise.all(jobs);
+  }
 }
 
 export const adminRouter = Router();
@@ -3124,12 +3177,13 @@ adminRouter.post(
       return;
     }
 
+    const maxUploadMb = await resolveAdminMaxUploadMegabytes(req.adminContext!.bearerToken);
     const metaCheck = validateUploadMetadata({
       kind,
       fileName,
       mimeType,
       byteSize,
-      maxBytesOverride: getMaxAllowedBytesForKind(kind, true),
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, true, maxUploadMb),
     });
     if (!metaCheck.valid) {
       res.status(400).json({ error: metaCheck.reason });
@@ -3248,6 +3302,248 @@ adminRouter.post(
 );
 
 adminRouter.post(
+  '/uploads/chunked/init',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const kind = req.body?.kind as UploadAssetKind;
+    const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
+    const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
+    const byteSize = Number(req.body?.byteSize ?? 0);
+    const totalChunks = Math.round(Number(req.body?.totalChunks ?? 0));
+    const headerBase64 = typeof req.body?.headerBase64 === 'string' ? req.body.headerBase64 : '';
+
+    if (!ALLOWED_ASSET_KINDS.includes(kind)) {
+      res.status(400).json({ error: 'Unsupported upload kind. Use pdf, docx, audio, video, icon, or image.' });
+      return;
+    }
+
+    if (!Number.isInteger(totalChunks) || totalChunks < 1 || totalChunks > MAX_FIRESTORE_CHUNKS) {
+      res.status(400).json({
+        error: `Chunk count must be between 1 and ${MAX_FIRESTORE_CHUNKS}.`,
+      });
+      return;
+    }
+
+    const useCloudinary = isCloudinaryConfigured();
+    const maxUploadMb = await resolveAdminMaxUploadMegabytes(ctx.bearerToken);
+    const maxAllowedBytes = getMaxAllowedBytesForKind(kind, useCloudinary, maxUploadMb);
+    const metaCheck = validateUploadMetadata({
+      kind,
+      fileName,
+      mimeType,
+      byteSize,
+      maxBytesOverride: maxAllowedBytes,
+    });
+    if (!metaCheck.valid) {
+      res.status(400).json({ error: metaCheck.reason });
+      return;
+    }
+
+    if (!headerBase64) {
+      res.status(400).json({ error: 'File signature header is required to validate upload.' });
+      return;
+    }
+    const headerBytes = new Uint8Array(Buffer.from(headerBase64, 'base64'));
+    if (!hasMagicHeader(kind, headerBytes)) {
+      res.status(400).json({
+        error: `File signature does not match a valid ${kind.toUpperCase()} file.`,
+      });
+      return;
+    }
+
+    const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
+    const assetId = createSafeId('ast', kind);
+    const storagePath = buildSecureStoragePath(kind, assetId, metaCheck.sanitizedFileName!);
+
+    const recordData: Record<string, unknown> = {
+      id: assetId,
+      kind,
+      fileName: metaCheck.sanitizedFileName!,
+      mimeType: mimeType || 'application/octet-stream',
+      byteSize: Math.round(byteSize),
+      chunkCount: totalChunks,
+      storageProvider: 'firestore_chunked',
+      storagePath,
+      accessLevel: meta.accessLevel,
+      uploadedByUid: ctx.uid,
+      status: 'draft',
+    };
+    if (meta.title) recordData.title = meta.title;
+    if (meta.boardId) recordData.boardId = meta.boardId;
+    if (meta.classLevel) recordData.classLevel = meta.classLevel;
+    if (meta.streamId) recordData.streamId = meta.streamId;
+    if (meta.subjectId) recordData.subjectId = meta.subjectId;
+    if (meta.chapterId) recordData.chapterId = meta.chapterId;
+    if (meta.topicId) recordData.topicId = meta.topicId;
+    if (meta.studyCategory) recordData.studyCategory = meta.studyCategory;
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: recordData,
+    });
+
+    res.status(201).json({
+      assetId,
+      sanitizedFileName: metaCheck.sanitizedFileName,
+      storagePath,
+      totalChunks,
+    });
+  })
+);
+
+adminRouter.post(
+  '/uploads/chunked/:assetId/chunk',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const assetId = req.params.assetId;
+    if (!isValidEntityId(assetId)) {
+      res.status(400).json({ error: 'Invalid asset ID.' });
+      return;
+    }
+
+    const chunkIndex = Number(req.body?.chunkIndex);
+    const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
+    const requestedStatus =
+      req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
+
+    if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= MAX_FIRESTORE_CHUNKS) {
+      res.status(400).json({ error: 'Invalid chunk index.' });
+      return;
+    }
+    if (!dataBase64 || dataBase64.length > 650_000) {
+      res.status(400).json({ error: 'Chunk payload size is invalid.' });
+      return;
+    }
+
+    const chunkId = `${assetId}_c${chunkIndex}`;
+    const payload = {
+      id: chunkId,
+      assetId,
+      chunkIndex,
+      dataBase64,
+      status: requestedStatus,
+    };
+
+    try {
+      await firestoreCommitDocument({
+        collectionName: 'uploaded_assets_chunks',
+        docId: chunkId,
+        isCreate: true,
+        bearerToken: ctx.bearerToken,
+        data: payload,
+      });
+    } catch (err: unknown) {
+      const msg = err instanceof Error ? err.message : '';
+      if (msg.includes('ALREADY_EXISTS') || msg.includes('(409)')) {
+        await firestoreCommitDocument({
+          collectionName: 'uploaded_assets_chunks',
+          docId: chunkId,
+          isCreate: false,
+          bearerToken: ctx.bearerToken,
+          data: payload,
+        });
+      } else {
+        throw err;
+      }
+    }
+
+    res.json({ ok: true, assetId, chunkIndex });
+  })
+);
+
+adminRouter.post(
+  '/uploads/chunked/:assetId/complete',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const assetId = req.params.assetId;
+    if (!isValidEntityId(assetId)) {
+      res.status(400).json({ error: 'Invalid asset ID.' });
+      return;
+    }
+
+    const current = await firestoreGetDocument<UploadedAssetRecord>(
+      'uploaded_assets',
+      assetId,
+      ctx.bearerToken
+    );
+    if (!current) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+
+    const requestedStatus =
+      req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
+
+    let extractedText = '';
+    if (current.kind === 'docx' && current.byteSize <= 25 * 1024 * 1024 && current.chunkCount > 0) {
+      try {
+        const chunks: string[] = [];
+        for (let start = 0; start < current.chunkCount; start += 16) {
+          const end = Math.min(current.chunkCount, start + 16);
+          const batch = await Promise.all(
+            Array.from({ length: end - start }, (_, idx) =>
+              firestoreGetDocument<{ dataBase64: string }>(
+                'uploaded_assets_chunks',
+                `${assetId}_c${start + idx}`,
+                ctx.bearerToken
+              )
+            )
+          );
+          for (const doc of batch) {
+            if (doc?.dataBase64) chunks.push(doc.dataBase64);
+          }
+        }
+        if (chunks.length === current.chunkCount) {
+          const bytes = new Uint8Array(Buffer.from(chunks.join(''), 'base64'));
+          extractedText = await safelyExtractDocxPlainText(bytes);
+        }
+      } catch {
+        extractedText = '';
+      }
+    }
+
+    await firestoreCommitDocument({
+      collectionName: 'uploaded_assets',
+      docId: assetId,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+      data: {
+        ...current,
+        status: requestedStatus,
+        createdAt: current.createdAt,
+      },
+    });
+
+    await logAdminActivity({
+      req,
+      action: 'UPLOAD_ASSET',
+      resourceType: 'uploaded_assets',
+      resourceId: assetId,
+      summary: `Uploaded chunked ${current.kind.toUpperCase()} asset "${current.fileName}" (${current.byteSize} bytes, ${current.chunkCount} chunks).`,
+    });
+
+    res.status(201).json({
+      assetId,
+      fileName: current.fileName,
+      mimeType: current.mimeType,
+      byteSize: current.byteSize,
+      storageProvider: current.storageProvider ?? 'firestore_chunked',
+      storagePath: current.storagePath,
+      extractedText,
+    });
+  })
+);
+
+adminRouter.post(
   '/uploads',
   requireContentWrite,
   asyncHandler(async (req, res) => {
@@ -3271,13 +3567,14 @@ adminRouter.post(
     const buffer = Buffer.from(strippedBase64, 'base64');
     const bytes = new Uint8Array(buffer);
     const useCloudinary = isCloudinaryConfigured();
+    const maxUploadMb = await resolveAdminMaxUploadMegabytes(ctx.bearerToken);
 
     const validation = validateUploadBuffer({
       kind,
       fileName,
       mimeType,
       bytes,
-      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary),
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary, maxUploadMb),
     });
     if (!validation.valid) {
       res.status(400).json({ error: validation.reason });
@@ -3327,11 +3624,8 @@ adminRouter.post(
         cloudinarySecureUrl: uploaded.secureUrl,
       };
     } else {
-      const CHUNK_CHAR_LIMIT = 450_000;
-      for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
-        chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
-      }
-      if (chunks.length > 16) {
+      chunks = splitBase64IntoChunks(strippedBase64, CHUNK_CHAR_LIMIT);
+      if (chunks.length > MAX_FIRESTORE_CHUNKS) {
         res.status(400).json({ error: 'File exceeds maximum chunked storage capacity.' });
         return;
       }
@@ -3379,22 +3673,12 @@ adminRouter.post(
     });
 
     if (storageProvider === 'firestore_chunked') {
-      for (let i = 0; i < chunks.length; i += 1) {
-        const chunkId = `${assetId}_c${i}`;
-        await firestoreCommitDocument({
-          collectionName: 'uploaded_assets_chunks',
-          docId: chunkId,
-          isCreate: true,
-          bearerToken: ctx.bearerToken,
-          data: {
-            id: chunkId,
-            assetId,
-            chunkIndex: i,
-            dataBase64: chunks[i],
-            status: requestedStatus,
-          },
-        });
-      }
+      await commitAssetChunksInBatches({
+        assetId,
+        chunks,
+        status: requestedStatus,
+        bearerToken: ctx.bearerToken,
+      });
     }
 
     await logAdminActivity({
@@ -3516,13 +3800,14 @@ adminRouter.put(
     const buffer = Buffer.from(strippedBase64, 'base64');
     const bytes = new Uint8Array(buffer);
     const useCloudinary = isCloudinaryConfigured();
+    const maxUploadMb = await resolveAdminMaxUploadMegabytes(ctx.bearerToken);
 
     const validation = validateUploadBuffer({
       kind,
       fileName,
       mimeType,
       bytes,
-      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary),
+      maxBytesOverride: getMaxAllowedBytesForKind(kind, useCloudinary, maxUploadMb),
     });
     if (!validation.valid) {
       res.status(400).json({ error: validation.reason });
@@ -3565,11 +3850,8 @@ adminRouter.put(
         cloudinarySecureUrl: uploaded.secureUrl,
       };
     } else {
-      const CHUNK_CHAR_LIMIT = 450_000;
-      for (let i = 0; i < strippedBase64.length; i += CHUNK_CHAR_LIMIT) {
-        chunks.push(strippedBase64.slice(i, i + CHUNK_CHAR_LIMIT));
-      }
-      if (chunks.length > 16) {
+      chunks = splitBase64IntoChunks(strippedBase64, CHUNK_CHAR_LIMIT);
+      if (chunks.length > MAX_FIRESTORE_CHUNKS) {
         res.status(400).json({ error: 'Replacement file exceeds chunk capacity.' });
         return;
       }
@@ -3604,22 +3886,12 @@ adminRouter.put(
     });
 
     if (storageProvider === 'firestore_chunked') {
-      for (let i = 0; i < chunks.length; i += 1) {
-        const chunkId = `${assetId}_c${i}`;
-        await firestoreCommitDocument({
-          collectionName: 'uploaded_assets_chunks',
-          docId: chunkId,
-          isCreate: true,
-          bearerToken: ctx.bearerToken,
-          data: {
-            id: chunkId,
-            assetId,
-            chunkIndex: i,
-            dataBase64: chunks[i],
-            status: current.status,
-          },
-        });
-      }
+      await commitAssetChunksInBatches({
+        assetId,
+        chunks,
+        status: current.status,
+        bearerToken: ctx.bearerToken,
+      });
     }
 
     await logAdminActivity({
@@ -4590,7 +4862,12 @@ adminRouter.put(
     );
     const maxUploadMegabytes = Math.max(
       1,
-      Math.min(50, Math.round(Number(req.body?.maxUploadMegabytes ?? existing?.maxUploadMegabytes ?? 3)))
+      Math.min(
+        MAX_CONFIGURABLE_UPLOAD_MEGABYTES,
+        Math.round(
+          Number(req.body?.maxUploadMegabytes ?? existing?.maxUploadMegabytes ?? DEFAULT_MAX_UPLOAD_MEGABYTES)
+        )
+      )
     );
     const allowStudentSelfRegistration =
       typeof req.body?.allowStudentSelfRegistration === 'boolean'
