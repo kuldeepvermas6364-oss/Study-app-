@@ -2,7 +2,7 @@
  * Server-Side AI Study Assistant & Personalized AI Teacher Service
  *
  * Primary provider: Groq Free API (`GROQ_API_KEY` / `GROQ_MODEL`, default `llama-3.3-70b-versatile`,
- * vision `meta-llama/llama-4-scout-17b-16e-instruct`).
+ * vision `qwen/qwen3.8-27b`).
  * Falls back to Gemini only if `GROQ_API_KEY` is unset and `GEMINI_API_KEY` is explicitly present.
  */
 

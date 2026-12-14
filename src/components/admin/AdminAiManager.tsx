@@ -56,7 +56,8 @@ export function AdminAiManager({
     configured: boolean;
     activeModel: string;
     visionModel: string;
-    hasApiKey: boolean;
+    hasApiKey?: boolean;
+    supportedModels?: ReadonlyArray<{ id: string; label: string; vision: boolean }>;
   } | null>(null);
   const [config, setConfig] = useState<AiFeatureConfig | null>(null);
   const [stats, setStats] = useState<AiUsageStatistics | null>(null);
@@ -112,7 +113,10 @@ export function AdminAiManager({
     if (!config || !canConfigure) return;
     setSavingConfig(true);
     try {
-      const res = await updateAdminAiConfig(token, config);
+      const res = await updateAdminAiConfig(token, {
+        ...config,
+        selectedModel: config.selectedModel ?? '',
+      });
       setConfig(res.config);
       onFeedback('Saved server-side AI Study Assistant configuration.');
       await loadOverview();
@@ -380,14 +384,52 @@ export function AdminAiManager({
                 className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
               >
                 <option value="">Environment Default Free Tier (GROQ_MODEL / llama-3.3-70b-versatile)</option>
-                <option value="llama-3.3-70b-versatile">llama-3.3-70b-versatile (Free Tier · Recommended Quality)</option>
-                <option value="llama-3.1-8b-instant">llama-3.1-8b-instant (Free Tier · High Quota Ultra-Fast)</option>
-                <option value="openai/gpt-oss-20b">openai/gpt-oss-20b (Free Tier · Fast Reasoning)</option>
-                <option value="qwen/qwen3-32b">qwen/qwen3-32b (Free Tier · Multilingual)</option>
-                <option value="meta-llama/llama-4-scout-17b-16e-instruct">
-                  meta-llama/llama-4-scout-17b-16e-instruct (Free Tier · Multimodal Text + Vision)
-                </option>
+                {(groqMeta?.supportedModels && groqMeta.supportedModels.length > 0
+                  ? groqMeta.supportedModels
+                  : [
+                      {
+                        id: 'llama-3.3-70b-versatile',
+                        label: 'llama-3.3-70b-versatile (Free Tier · Recommended Quality)',
+                        vision: false,
+                      },
+                      {
+                        id: 'llama-3.1-8b-instant',
+                        label: 'llama-3.1-8b-instant (Free Tier · High Quota Ultra-Fast)',
+                        vision: false,
+                      },
+                      {
+                        id: 'openai/gpt-oss-120b',
+                        label: 'openai/gpt-oss-120b (Free Tier · Heavy Reasoning)',
+                        vision: false,
+                      },
+                      {
+                        id: 'openai/gpt-oss-20b',
+                        label: 'openai/gpt-oss-20b (Free Tier · Fast Reasoning)',
+                        vision: false,
+                      },
+                      {
+                        id: 'qwen/qwen3-32b',
+                        label: 'qwen/qwen3-32b (Free Tier · Multilingual)',
+                        vision: false,
+                      },
+                      {
+                        id: 'qwen/qwen3.8-27b',
+                        label: 'qwen/qwen3.8-27b (Free Tier · Multimodal Text + Vision)',
+                        vision: true,
+                      },
+                    ]
+                ).map((m) => (
+                  <option key={m.id} value={m.id}>
+                    {m.id} — {m.label}
+                  </option>
+                ))}
               </select>
+              {groqMeta && (
+                <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
+                  Active Text Model: <span className="font-mono font-semibold">{groqMeta.activeModel}</span> · Vision Model:{' '}
+                  <span className="font-mono font-semibold">{groqMeta.visionModel}</span>
+                </p>
+              )}
             </div>
           </div>
 

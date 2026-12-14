@@ -120,6 +120,7 @@ export function FloatingAiAssistant({
   const [attachments, setAttachments] = useState<VidyaComposerAttachment[]>([]);
   const [cameraOpen, setCameraOpen] = useState(false);
   const [allowImages, setAllowImages] = useState(true);
+  const [maxImages, setMaxImages] = useState(3);
   const [loading, setLoading] = useState(false);
   const [conversation, setConversation] = useState<FloatingMessage[]>([WELCOME_MSG]);
   const [copiedId, setCopiedId] = useState('');
@@ -152,7 +153,12 @@ export function FloatingAiAssistant({
   useEffect(() => {
     if (!isOpen) return;
     fetchAiServiceStatus()
-      .then((res) => setAllowImages(res.allowImageDoubts))
+      .then((res) => {
+        setAllowImages(res.allowImageDoubts);
+        if (typeof res.maxImagesPerMessage === 'number' && res.maxImagesPerMessage > 0) {
+          setMaxImages(res.maxImagesPerMessage);
+        }
+      })
       .catch(() => {});
   }, [isOpen]);
 
@@ -253,7 +259,7 @@ export function FloatingAiAssistant({
   };
 
   const handleAddFiles = (files: FileList | File[]) => {
-    const list = Array.from(files).slice(0, Math.max(0, 4 - attachments.length));
+    const list = Array.from(files).slice(0, Math.max(0, maxImages - attachments.length));
     const entries: VidyaComposerAttachment[] = list.map((file, idx) => ({
       id: `fimg-${Date.now()}-${idx}`,
       fileName: file.name,
@@ -271,7 +277,7 @@ export function FloatingAiAssistant({
   };
 
   const handleCameraConfirm = (captured: CompressedChatImageResult) => {
-    if (attachments.length >= 4) return;
+    if (attachments.length >= maxImages) return;
     setAttachments((prev) => [
       ...prev,
       {
@@ -727,6 +733,7 @@ export function FloatingAiAssistant({
               onStop={() => abortRef.current?.abort()}
               busy={loading}
               allowImages={allowImages}
+              maxImages={maxImages}
               attachments={attachments}
               onAddImageFiles={handleAddFiles}
               onRemoveAttachment={(id) =>

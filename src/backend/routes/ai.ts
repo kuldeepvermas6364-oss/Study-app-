@@ -119,7 +119,7 @@ aiRouter.get('/status', (_req, res) => {
     activeModel: provider === 'groq' ? groq.activeModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
     visionModel: provider === 'groq' ? groq.visionModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
     supportsMultipleImages: true,
-    maxImagesPerMessage: 4,
+    maxImagesPerMessage: provider === 'groq' ? 3 : 4,
     enabledTools: config.enabledTools,
     allowImageDoubts: config.allowImageDoubts,
     dailyStudentLimit: config.dailyStudentLimit,

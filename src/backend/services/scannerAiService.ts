@@ -1,7 +1,7 @@
 /**
  * Server-Side Multilingual OCR, Diagram Accessibility & Visual Solver Service
  *
- * Primary provider: Groq Vision (`meta-llama/llama-4-scout-17b-16e-instruct`) / Groq Text (`GROQ_MODEL`).
+ * Primary provider: Groq Vision (`qwen/qwen3.8-27b`) / Groq Text (`GROQ_MODEL`).
  * Falls back to Gemini only when GROQ_API_KEY is unset and GEMINI_API_KEY is explicitly configured.
  */
 

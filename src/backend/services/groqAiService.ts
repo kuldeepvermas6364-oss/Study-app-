@@ -9,7 +9,21 @@ import crypto from 'node:crypto';
 
 export const DEFAULT_GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
 export const FREE_FALLBACK_TEXT_MODEL = 'llama-3.1-8b-instant';
-export const DEFAULT_GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+export const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+
+export const DEPRECATED_GROQ_MODELS = new Set<string>([
+  'meta-llama/llama-4-scout-17b-16e-instruct',
+  'meta-llama/llama-4-maverick-17b-128e-instruct',
+  'llama-3.2-11b-vision-preview',
+  'llama-3.2-90b-vision-preview',
+  'gemma2-9b-it',
+  'mixtral-8x7b-32768',
+]);
+
+export function isDeprecatedGroqModel(modelId?: string | null): boolean {
+  if (!modelId) return false;
+  return DEPRECATED_GROQ_MODELS.has(modelId.trim());
+}
 
 export const SUPPORTED_GROQ_MODELS = [
   {
@@ -23,6 +37,11 @@ export const SUPPORTED_GROQ_MODELS = [
     vision: false,
   },
   {
+    id: 'openai/gpt-oss-120b',
+    label: 'GPT OSS 120B (Free Tier · Heavy Reasoning)',
+    vision: false,
+  },
+  {
     id: 'openai/gpt-oss-20b',
     label: 'GPT OSS 20B (Free Tier · Fast Reasoning)',
     vision: false,
@@ -33,20 +52,24 @@ export const SUPPORTED_GROQ_MODELS = [
     vision: false,
   },
   {
-    id: 'meta-llama/llama-4-scout-17b-16e-instruct',
-    label: 'Llama 4 Scout 17B Vision (Free Tier · OCR & Image Doubts)',
+    id: 'qwen/qwen3.8-27b',
+    label: 'Qwen 3.8 27B Vision (Free Tier · Multimodal Text + OCR & Image Doubts)',
     vision: true,
   },
 ] as const;
 
 const FREE_TEXT_MODEL_PRIORITY = [
   'llama-3.3-70b-versatile',
+  'openai/gpt-oss-120b',
   'openai/gpt-oss-20b',
   'llama-3.1-8b-instant',
   'qwen/qwen3-32b',
-  'openai/gpt-oss-120b',
-  'meta-llama/llama-4-scout-17b-16e-instruct',
-  'gemma2-9b-it',
+  'qwen/qwen3.8-27b',
+];
+
+const FREE_VISION_MODEL_PRIORITY = [
+  'qwen/qwen3.8-27b',
+  'meta-models/muse-spark-open',
 ];
 
 const cachedModelsByKeyHash = new Map<string, { fetchedAt: number; models: string[] }>();
@@ -108,15 +131,39 @@ export function isGroqConfigured(): boolean {
   return getGroqApiKey().length > 0;
 }
 
+export function isVisionCapableGroqModelId(modelId: string): boolean {
+  const normalized = modelId.trim().toLowerCase();
+  if (!normalized || isDeprecatedGroqModel(normalized)) return false;
+  if (SUPPORTED_GROQ_MODELS.some((m) => m.id === normalized && m.vision)) return true;
+  if (FREE_VISION_MODEL_PRIORITY.includes(normalized)) return true;
+  return (
+    normalized.includes('qwen3.8') ||
+    normalized.includes('muse-spark') ||
+    normalized.includes('vision') ||
+    normalized.includes('-vl') ||
+    normalized.includes('omni')
+  );
+}
+
 export function getActiveGroqModel(preferredModel?: string, hasVisionAttachment = false): string {
+  const cleanPreferred =
+    preferredModel && !isDeprecatedGroqModel(preferredModel) ? preferredModel.trim() : '';
   if (hasVisionAttachment) {
-    return process.env.GROQ_VISION_MODEL?.trim() || DEFAULT_GROQ_VISION_MODEL;
+    const envVision = process.env.GROQ_VISION_MODEL?.trim() || '';
+    if (envVision && !isDeprecatedGroqModel(envVision)) {
+      return envVision;
+    }
+    if (cleanPreferred && isVisionCapableGroqModelId(cleanPreferred)) {
+      return cleanPreferred;
+    }
+    return DEFAULT_GROQ_VISION_MODEL;
   }
-  const envModel = process.env.GROQ_MODEL?.trim();
-  if (preferredModel && SUPPORTED_GROQ_MODELS.some((m) => m.id === preferredModel)) {
-    return preferredModel;
+  const rawEnvModel = process.env.GROQ_MODEL?.trim() || '';
+  const envModel = rawEnvModel && !isDeprecatedGroqModel(rawEnvModel) ? rawEnvModel : '';
+  if (cleanPreferred && SUPPORTED_GROQ_MODELS.some((m) => m.id === cleanPreferred)) {
+    return cleanPreferred;
   }
-  return envModel || preferredModel || DEFAULT_GROQ_TEXT_MODEL;
+  return envModel || cleanPreferred || DEFAULT_GROQ_TEXT_MODEL;
 }
 
 export function getGroqStatus(preferredModel?: string) {
@@ -233,6 +280,7 @@ function mapGroqHttpError(status: number, body: Record<string, unknown>, model: 
 
 function isSupportedChatModelId(id: string): boolean {
   const lower = id.toLowerCase();
+  if (isDeprecatedGroqModel(lower)) return false;
   return (
     !lower.includes('whisper') &&
     !lower.includes('tts') &&
@@ -264,9 +312,12 @@ async function fetchAvailableGroqChatModels(
       signal: controller.signal,
     });
     if (!res.ok) return [];
-    const body = (await res.json().catch(() => ({}))) as { data?: Array<{ id?: string }> };
+    const body = (await res.json().catch(() => ({}))) as {
+      data?: Array<{ id?: string; active?: boolean }>;
+    };
     const rawIds = Array.isArray(body.data)
       ? body.data
+          .filter((m) => m.active !== false)
           .map((m) => (typeof m.id === 'string' ? m.id.trim() : ''))
           .filter((id) => id.length > 0 && isSupportedChatModelId(id))
       : [];
@@ -316,13 +367,30 @@ export async function callGroqChatCompletion(params: {
     return inFlightDedupMap.get(dedupKey)!;
   }
 
+  const prepareMessagesForModel = (targetModel: string): GroqChatMessage[] => {
+    // Groq Qwen multimodal models cap requests at 3 images per chat completion call
+    if (!params.hasVisionAttachment || !targetModel.toLowerCase().startsWith('qwen/')) {
+      return params.messages;
+    }
+    return params.messages.map((msg) => {
+      if (!Array.isArray(msg.content)) return msg;
+      let imageSeen = 0;
+      const cappedParts = msg.content.filter((part) => {
+        if (part.type !== 'image_url') return true;
+        imageSeen += 1;
+        return imageSeen <= 3;
+      });
+      return { ...msg, content: cappedParts };
+    });
+  };
+
   const runForModel = async (
     targetModel: string,
     allowJsonResponseFormat = Boolean(params.expectJsonObject && !params.hasVisionAttachment)
   ): Promise<GroqCompletionResult> => {
     const requestPayload: Record<string, unknown> = {
       model: targetModel,
-      messages: params.messages,
+      messages: prepareMessagesForModel(targetModel),
       temperature: params.temperature ?? 0.25,
       max_tokens: params.maxTokens ?? 2048,
     };
@@ -420,7 +488,6 @@ export async function callGroqChatCompletion(params: {
       return await runForModel(primaryModel);
     } catch (primaryErr: unknown) {
       const canFallback =
-        !params.hasVisionAttachment &&
         primaryErr instanceof AiProviderRequestError &&
         (primaryErr.code === 'AI_RATE_LIMIT' || primaryErr.code === 'AI_MODEL_UNAVAILABLE');
       if (!canFallback) {
@@ -428,6 +495,33 @@ export async function callGroqChatCompletion(params: {
       }
 
       let lastErr: unknown = primaryErr;
+
+      if (params.hasVisionAttachment) {
+        const liveModels = await fetchAvailableGroqChatModels(apiKey, fetchFn, !params.fetchImpl);
+        const discoveredVision = liveModels.filter((m) => isVisionCapableGroqModelId(m));
+        const visionCandidates = [
+          ...discoveredVision,
+          ...FREE_VISION_MODEL_PRIORITY,
+        ].filter((m, idx, arr) => !triedModels.has(m) && arr.indexOf(m) === idx).slice(0, 3);
+
+        for (const candidate of visionCandidates) {
+          triedModels.add(candidate);
+          try {
+            return await runForModel(candidate);
+          } catch (candidateErr: unknown) {
+            lastErr = candidateErr;
+            if (
+              candidateErr instanceof AiProviderRequestError &&
+              candidateErr.code !== 'AI_RATE_LIMIT' &&
+              candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
+            ) {
+              throw candidateErr;
+            }
+          }
+        }
+        throw lastErr;
+      }
+
       if (!triedModels.has(FREE_FALLBACK_TEXT_MODEL)) {
         triedModels.add(FREE_FALLBACK_TEXT_MODEL);
         try {
@@ -520,14 +614,16 @@ export async function testGroqConnection(
     }
 
     const models = Array.isArray(body.data) ? (body.data as Array<{ id?: string }>) : [];
+    const visionModel = getActiveGroqModel(preferredModel, true);
     const modelAvailable = models.some((m) => m.id === activeModel);
+    const visionAvailable = models.some((m) => m.id === visionModel);
     return {
       ok: true,
       latencyMs,
       activeModel,
       availableModelsCount: models.length,
       message: modelAvailable
-        ? `Connected to Groq (${models.length} models ready, active: ${activeModel}, ${latencyMs} ms).`
+        ? `Connected to Groq (${models.length} models ready, active text: ${activeModel}, vision: ${visionModel}${visionAvailable ? '' : ' [not listed in account]'}, ${latencyMs} ms).`
         : `Connected to Groq (${models.length} models), note: configured model "${activeModel}" was not listed in account models.`,
     };
   } catch (err: unknown) {

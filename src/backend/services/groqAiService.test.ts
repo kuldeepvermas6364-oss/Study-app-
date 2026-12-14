@@ -54,9 +54,19 @@ describe('groqAiService', () => {
     assert.equal(JSON.stringify(statusOn).includes('gsk_test_secret_value_12345'), false);
   });
 
-  it('auto-selects vision model for image attachments', () => {
+  it('auto-selects vision model for image attachments and ignores deprecated Groq models', () => {
     assert.equal(getActiveGroqModel(undefined, true), DEFAULT_GROQ_VISION_MODEL);
     assert.equal(getActiveGroqModel('llama-3.1-8b-instant', false), 'llama-3.1-8b-instant');
+    assert.equal(
+      getActiveGroqModel('meta-llama/llama-4-scout-17b-16e-instruct', false),
+      DEFAULT_GROQ_TEXT_MODEL
+    );
+    assert.equal(
+      getActiveGroqModel('meta-llama/llama-4-scout-17b-16e-instruct', true),
+      DEFAULT_GROQ_VISION_MODEL
+    );
+    process.env.GROQ_VISION_MODEL = 'meta-llama/llama-4-scout-17b-16e-instruct';
+    assert.equal(getActiveGroqModel(undefined, true), DEFAULT_GROQ_VISION_MODEL);
   });
 
   it('parses direct, fenced markdown, and embedded JSON blocks cleanly', () => {
@@ -228,7 +238,7 @@ describe('groqAiService', () => {
           JSON.stringify({
             data: [
               { id: 'llama-3.3-70b-versatile' },
-              { id: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+              { id: 'qwen/qwen3.8-27b' },
             ],
           }),
           { status: 200 }
@@ -313,5 +323,71 @@ describe('groqAiService', () => {
     ]);
     assert.equal(result.model, 'openai/gpt-oss-20b');
     assert.equal(result.rawText, 'Namaste! Kaise madad kar sakta hoon?');
+  });
+
+  it('caps Qwen multimodal requests at 3 images and falls back to live vision model on 404', async () => {
+    process.env.GROQ_API_KEY = 'gsk_vision_fallback';
+    const attempted: Array<{ model: string; imageCount: number }> = [];
+
+    const result = await callGroqChatCompletion({
+      hasVisionAttachment: true,
+      messages: [
+        {
+          role: 'user',
+          content: [
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,AAA' } },
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,BBB' } },
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,CCC' } },
+            { type: 'image_url', image_url: { url: 'data:image/jpeg;base64,DDD' } },
+            { type: 'text', text: 'Solve these questions' },
+          ],
+        },
+      ],
+      fetchImpl: async (url, init) => {
+        const target = String(url);
+        if (target.endsWith('/models')) {
+          return new Response(
+            JSON.stringify({
+              data: [
+                { id: 'llama-3.3-70b-versatile', active: true },
+                { id: 'meta-models/muse-spark-open', active: true },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        const body = JSON.parse(String(init?.body ?? '{}')) as {
+          model?: string;
+          messages?: Array<{ content?: Array<{ type?: string }> }>;
+        };
+        const contentArr = body.messages?.[0]?.content ?? [];
+        const imageCount = Array.isArray(contentArr)
+          ? contentArr.filter((p) => p.type === 'image_url').length
+          : 0;
+        attempted.push({ model: body.model ?? '', imageCount });
+
+        if (body.model === 'qwen/qwen3.8-27b') {
+          return new Response(
+            JSON.stringify({ error: { message: 'model_not_found', code: 'model_not_found' } }),
+            { status: 404 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'meta-models/muse-spark-open',
+            choices: [{ message: { content: 'Solved visually!' } }],
+            usage: { prompt_tokens: 20, completion_tokens: 10, total_tokens: 30 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    assert.deepEqual(attempted, [
+      { model: 'qwen/qwen3.8-27b', imageCount: 3 },
+      { model: 'meta-models/muse-spark-open', imageCount: 4 },
+    ]);
+    assert.equal(result.model, 'meta-models/muse-spark-open');
+    assert.equal(result.rawText, 'Solved visually!');
   });
 });

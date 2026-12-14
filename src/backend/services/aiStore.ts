@@ -13,6 +13,7 @@ import os from 'os';
 import path from 'path';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
 import { DEFAULT_AI_FEATURE_CONFIG } from '../../shared/domain/aiTeacher.ts';
+import { isDeprecatedGroqModel } from './groqAiService.ts';
 import type {
   AiAcademicContext,
   AiChatMessage,
@@ -71,9 +72,15 @@ function ensureLoaded() {
     if (fs.existsSync(STORE_FILE_PATH)) {
       const parsed = JSON.parse(fs.readFileSync(STORE_FILE_PATH, 'utf8')) as Partial<PersistedAiStore>;
       if (parsed.config) {
+        const loadedModel =
+          typeof parsed.config.selectedModel === 'string' &&
+          !isDeprecatedGroqModel(parsed.config.selectedModel)
+            ? parsed.config.selectedModel
+            : undefined;
         state.config = {
           ...DEFAULT_AI_FEATURE_CONFIG,
           ...parsed.config,
+          selectedModel: loadedModel,
           enabledTools: {
             ...DEFAULT_AI_FEATURE_CONFIG.enabledTools,
             ...(parsed.config.enabledTools ?? {}),
@@ -105,8 +112,13 @@ function todayKey(): string {
 
 export function getAiFeatureConfig(): AiFeatureConfig {
   ensureLoaded();
+  const safeSelectedModel =
+    state.config.selectedModel && !isDeprecatedGroqModel(state.config.selectedModel)
+      ? state.config.selectedModel
+      : undefined;
   return {
     ...state.config,
+    selectedModel: safeSelectedModel,
     enabledTools: { ...state.config.enabledTools },
   };
 }
@@ -116,6 +128,16 @@ export function updateAiFeatureConfig(
   updatedByUid: string
 ): AiFeatureConfig {
   ensureLoaded();
+  let nextSelectedModel =
+    state.config.selectedModel && !isDeprecatedGroqModel(state.config.selectedModel)
+      ? state.config.selectedModel
+      : undefined;
+  if ('selectedModel' in patch) {
+    const rawModel = typeof patch.selectedModel === 'string' ? patch.selectedModel.trim() : '';
+    nextSelectedModel =
+      rawModel && !isDeprecatedGroqModel(rawModel) ? rawModel.slice(0, 120) : undefined;
+  }
+
   const next: AiFeatureConfig = {
     aiEnabled:
       typeof patch.aiEnabled === 'boolean' ? patch.aiEnabled : state.config.aiEnabled,
@@ -135,10 +157,7 @@ export function updateAiFeatureConfig(
       typeof patch.maxPromptChars === 'number' && Number.isFinite(patch.maxPromptChars)
         ? Math.max(200, Math.min(8000, Math.round(patch.maxPromptChars)))
         : state.config.maxPromptChars,
-    selectedModel:
-      typeof patch.selectedModel === 'string' && patch.selectedModel.trim()
-        ? patch.selectedModel.trim().slice(0, 120)
-        : state.config.selectedModel,
+    selectedModel: nextSelectedModel,
     updatedByUid,
     updatedAt: new Date().toISOString(),
   };

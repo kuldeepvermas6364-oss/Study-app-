@@ -4987,7 +4987,7 @@ adminRouter.put(
         maxPromptChars:
           typeof req.body?.maxPromptChars === 'number' ? req.body.maxPromptChars : undefined,
         selectedModel:
-          typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : undefined,
+          typeof req.body?.selectedModel === 'string' ? req.body.selectedModel : '',
         enabledTools:
           req.body?.enabledTools && typeof req.body.enabledTools === 'object'
             ? req.body.enabledTools

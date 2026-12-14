@@ -1966,7 +1966,8 @@ export async function fetchAdminAiOverview(token: string): Promise<{
     configured: boolean;
     activeModel: string;
     visionModel: string;
-    hasApiKey: boolean;
+    hasApiKey?: boolean;
+    supportedModels?: ReadonlyArray<{ id: string; label: string; vision: boolean }>;
   };
   config: AiFeatureConfig;
   stats: AiUsageStatistics;

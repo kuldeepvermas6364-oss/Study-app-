@@ -83,9 +83,27 @@ test('AI conversation store strictly isolates chats by verified student UID', ()
 
 test('AI governance workflow tracks config, daily quotas, generated content review, and reports', () => {
   const prevConfig = getAiFeatureConfig();
-  const updated = updateAiFeatureConfig({ dailyStudentLimit: 42, allowImageDoubts: false }, 'admin-test');
+  const updated = updateAiFeatureConfig(
+    {
+      dailyStudentLimit: 42,
+      allowImageDoubts: false,
+      selectedModel: 'llama-3.1-8b-instant',
+    },
+    'admin-test'
+  );
   assert.equal(updated.dailyStudentLimit, 42);
   assert.equal(updated.allowImageDoubts, false);
+  assert.equal(updated.selectedModel, 'llama-3.1-8b-instant');
+
+  const deprecatedIgnored = updateAiFeatureConfig(
+    { selectedModel: 'meta-llama/llama-4-scout-17b-16e-instruct' },
+    'admin-test'
+  );
+  assert.equal(deprecatedIgnored.selectedModel, undefined);
+
+  updateAiFeatureConfig({ selectedModel: 'llama-3.3-70b-versatile' }, 'admin-test');
+  const clearedToEnvDefault = updateAiFeatureConfig({ selectedModel: '' }, 'admin-test');
+  assert.equal(clearedToEnvDefault.selectedModel, undefined);
 
   const testStudent = `test-quota-${Date.now()}`;
   const before = countStudentRequestsToday(testStudent);
