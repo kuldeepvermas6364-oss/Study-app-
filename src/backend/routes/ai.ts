@@ -42,6 +42,7 @@ import {
   getStudentConversation,
   listStudentConversations,
   recordAiUsageEvent,
+  renameStudentConversation,
   saveGeneratedAiContentForReview,
   submitAiResponseReport,
 } from '../services/aiStore.ts';
@@ -116,6 +117,9 @@ aiRouter.get('/status', (_req, res) => {
     configured: isAnyAiConfigured(),
     provider,
     activeModel: provider === 'groq' ? groq.activeModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
+    visionModel: provider === 'groq' ? groq.visionModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
+    supportsMultipleImages: true,
+    maxImagesPerMessage: 4,
     enabledTools: config.enabledTools,
     allowImageDoubts: config.allowImageDoubts,
     dailyStudentLimit: config.dailyStudentLimit,
@@ -164,6 +168,26 @@ aiRouter.post('/conversations', (req: AuthenticatedRequest, res) => {
   });
 
   res.status(201).json({ conversation: conv });
+});
+
+aiRouter.patch('/conversations/:id', (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  const convId = req.params.id;
+  if (!isValidEntityId(convId)) {
+    res.status(400).json({ error: 'Invalid conversation ID.' });
+    return;
+  }
+  const title = typeof req.body?.title === 'string' ? req.body.title.trim() : '';
+  if (!title) {
+    res.status(400).json({ error: 'Conversation title cannot be empty.' });
+    return;
+  }
+  const updated = renameStudentConversation(id.uid, convId, title);
+  if (!updated) {
+    res.status(404).json({ error: 'Conversation not found for this account.' });
+    return;
+  }
+  res.json({ conversation: updated });
 });
 
 aiRouter.delete('/conversations/:id', (req: AuthenticatedRequest, res) => {
@@ -306,52 +330,67 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
     explanationLevel: normalizeExplanationLevel(rawContext.explanationLevel),
   };
 
-  // Validate optional doubt image attachment
-  let imageAttachment: { base64Data: string; mimeType: string } | undefined;
-  if (req.body?.imageBase64) {
+  // Validate optional doubt image attachments (single legacy or multi-image up to 4)
+  const rawImageInputs: Array<{ imageBase64: unknown; imageMimeType?: unknown }> = Array.isArray(
+    req.body?.images
+  )
+    ? req.body.images.slice(0, 4)
+    : req.body?.imageBase64
+    ? [{ imageBase64: req.body.imageBase64, imageMimeType: req.body.imageMimeType }]
+    : [];
+
+  const imageAttachments: Array<{ base64Data: string; mimeType: string }> = [];
+  if (rawImageInputs.length > 0) {
     if (!config.allowImageDoubts) {
       res.status(403).json({
         error: 'Image-based doubt uploads are currently disabled by an administrator.',
       });
       return;
     }
-    const base64Clean = String(req.body.imageBase64)
-      .replace(/^data:[^;]+;base64,/, '')
-      .trim();
-    const mimeType =
-      typeof req.body?.imageMimeType === 'string' && req.body.imageMimeType.trim()
-        ? req.body.imageMimeType.trim().toLowerCase()
-        : 'image/jpeg';
-    const ext =
-      mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
-    try {
-      const buf = Buffer.from(base64Clean, 'base64');
-      const checked = validateUploadBuffer({
-        kind: 'image',
-        fileName: `doubt-image${ext}`,
-        mimeType,
-        bytes: new Uint8Array(buf),
-      });
-      if (!checked.valid) {
-        res.status(400).json({ error: checked.reason || 'Unsupported doubt image file.' });
+
+    for (let idx = 0; idx < rawImageInputs.length; idx += 1) {
+      const item = rawImageInputs[idx];
+      if (!item || !item.imageBase64) continue;
+      const base64Clean = String(item.imageBase64)
+        .replace(/^data:[^;]+;base64,/, '')
+        .trim();
+      const mimeType =
+        typeof item.imageMimeType === 'string' && item.imageMimeType.trim()
+          ? item.imageMimeType.trim().toLowerCase()
+          : 'image/jpeg';
+      const ext =
+        mimeType === 'image/png' ? '.png' : mimeType === 'image/webp' ? '.webp' : '.jpg';
+      try {
+        const buf = Buffer.from(base64Clean, 'base64');
+        const checked = validateUploadBuffer({
+          kind: 'image',
+          fileName: `doubt-image-${idx + 1}${ext}`,
+          mimeType,
+          bytes: new Uint8Array(buf),
+        });
+        if (!checked.valid) {
+          res.status(400).json({ error: checked.reason || 'Unsupported doubt image file.' });
+          return;
+        }
+        imageAttachments.push({ base64Data: base64Clean, mimeType });
+      } catch {
+        res.status(400).json({ error: 'Invalid base64 image attachment.' });
         return;
       }
-      imageAttachment = { base64Data: base64Clean, mimeType };
-    } catch {
-      res.status(400).json({ error: 'Invalid base64 image attachment.' });
-      return;
     }
   }
 
-  if (!prompt && !imageAttachment && !req.body?.selectedQuestion) {
+  if (!prompt && imageAttachments.length === 0 && !req.body?.selectedQuestion) {
     res.status(400).json({ error: 'Please enter a question, select study material, or upload an image.' });
     return;
   }
 
   const effectivePrompt =
     prompt ||
-    (imageAttachment
-      ? 'Please examine this uploaded educational image and explain the question/solution clearly.'
+    (imageAttachments.length > 0
+      ? imageAttachments.length > 1
+        ? `Please examine these ${imageAttachments.length} uploaded educational images and explain the question/solution clearly.`
+        : 'Please examine this uploaded educational image and explain the question/solution clearly.'
       : 'Please explain the selected question clearly.');
 
   // Load real published VidyaSetu grounding data & calling student's own authorized progress
@@ -448,7 +487,8 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
       recentMessages: existingConv?.messages,
       selectedModel: config.selectedModel,
       studentUidForDedup: id.uid,
-      imageAttachment,
+      imageAttachment: imageAttachments[0],
+      imageAttachments: imageAttachments.length > 0 ? imageAttachments : undefined,
     });
 
     recordAiUsageEvent({
@@ -497,7 +537,8 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
           text: effectivePrompt,
           toolMode,
           createdAt: nowIso,
-          hasImageAttachment: Boolean(imageAttachment),
+          hasImageAttachment: imageAttachments.length > 0,
+          imageCount: imageAttachments.length > 0 ? imageAttachments.length : undefined,
         },
         {
           id: assistantMessageId,

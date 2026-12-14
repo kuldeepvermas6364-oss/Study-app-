@@ -308,3 +308,101 @@ export async function transformScanImage(
     qualityReport,
   };
 }
+
+export interface CompressedChatImageResult {
+  fileName: string;
+  mimeType: 'image/jpeg' | 'image/png' | 'image/webp';
+  base64Data: string;
+  dataUrl: string;
+  width: number;
+  height: number;
+  byteSize: number;
+}
+
+export async function compressChatImageDataUrl(
+  sourceDataUrl: string,
+  fileName = 'image.jpg',
+  preferredMime: 'image/jpeg' | 'image/png' | 'image/webp' = 'image/jpeg'
+): Promise<CompressedChatImageResult> {
+  const img = await loadImageElement(sourceDataUrl);
+  const srcW = img.naturalWidth || img.width || 800;
+  const srcH = img.naturalHeight || img.height || 600;
+  const scale = Math.min(1, MAX_PROCESSED_EDGE / Math.max(srcW, srcH));
+  const width = Math.max(1, Math.round(srcW * scale));
+  const height = Math.max(1, Math.round(srcH * scale));
+
+  const canvas = document.createElement('canvas');
+  canvas.width = width;
+  canvas.height = height;
+  const ctx = canvas.getContext('2d');
+  if (!ctx) {
+    throw new Error('Image compression canvas is unavailable in this browser.');
+  }
+
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(0, 0, width, height);
+  ctx.drawImage(img, 0, 0, width, height);
+
+  // Use JPEG for oversized PNG/WebP or compress iteratively under 1.6 MB so multi-image vision stays reliable
+  const targetMaxBytes = 1550 * 1024;
+  let outMime: 'image/jpeg' | 'image/png' | 'image/webp' =
+    preferredMime === 'image/png' ? 'image/jpeg' : preferredMime;
+
+  const tryEncode = (mime: 'image/jpeg' | 'image/webp', quality: number) => {
+    const dataUrl = canvas.toDataURL(mime, quality);
+    const base64Data = dataUrl.split(',')[1] || '';
+    const byteSize = Math.ceil((base64Data.length * 3) / 4);
+    return { dataUrl, base64Data, byteSize };
+  };
+
+  if (preferredMime === 'image/png') {
+    const pngDataUrl = canvas.toDataURL('image/png');
+    const pngBase64 = pngDataUrl.split(',')[1] || '';
+    const pngBytes = Math.ceil((pngBase64.length * 3) / 4);
+    if (pngBytes <= targetMaxBytes) {
+      return {
+        fileName,
+        mimeType: 'image/png',
+        base64Data: pngBase64,
+        dataUrl: pngDataUrl,
+        width,
+        height,
+        byteSize: pngBytes,
+      };
+    }
+    outMime = 'image/jpeg';
+  }
+
+  const qualities = [0.88, 0.78, 0.68, 0.56];
+  let best = tryEncode(outMime === 'image/webp' ? 'image/webp' : 'image/jpeg', qualities[0]);
+  for (const q of qualities) {
+    best = tryEncode(outMime === 'image/webp' ? 'image/webp' : 'image/jpeg', q);
+    if (best.byteSize <= targetMaxBytes) break;
+  }
+
+  return {
+    fileName,
+    mimeType: outMime,
+    base64Data: best.base64Data,
+    dataUrl: best.dataUrl,
+    width,
+    height,
+    byteSize: best.byteSize,
+  };
+}
+
+export async function compressChatImageFile(file: File): Promise<CompressedChatImageResult> {
+  if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
+    throw new Error('Only PNG, JPEG, and WebP images are supported.');
+  }
+  if (file.size > 15 * 1024 * 1024) {
+    throw new Error(`"${file.name}" exceeds the 15 MB image limit.`);
+  }
+  const sourceDataUrl = await readImageFileAsDataUrl(file);
+  return compressChatImageDataUrl(
+    sourceDataUrl,
+    file.name,
+    file.type as 'image/jpeg' | 'image/png' | 'image/webp'
+  );
+}
+

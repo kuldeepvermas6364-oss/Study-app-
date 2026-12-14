@@ -130,6 +130,11 @@ export interface AiTeacherResponsePayload {
   generatedAt: string;
 }
 
+export interface AiImageAttachmentInput {
+  imageBase64: string;
+  imageMimeType: string;
+}
+
 export interface AiChatMessage {
   id: string;
   role: 'student' | 'assistant';
@@ -137,6 +142,7 @@ export interface AiChatMessage {
   toolMode: AiToolMode;
   createdAt: string;
   hasImageAttachment?: boolean;
+  imageCount?: number;
   responseMeta?: Omit<AiTeacherResponsePayload, 'answerMarkdown'>;
 }
 

@@ -150,6 +150,10 @@ export interface GenerateTeacherParams {
     base64Data: string;
     mimeType: string;
   };
+  imageAttachments?: Array<{
+    base64Data: string;
+    mimeType: string;
+  }>;
 }
 
 function normalizeSourceClassification(
@@ -322,11 +326,12 @@ function normalizeTeacherPayload(params: {
         : !hasVerified
         ? 'No published VidyaSetu material is stored for this chapter yet; this explanation uses general curriculum knowledge and should be cross-checked with your board textbook.'
         : undefined,
-    imageReadable: input.imageAttachment
-      ? typeof parsed.imageReadable === 'boolean'
-        ? parsed.imageReadable
-        : true
-      : undefined,
+    imageReadable:
+      input.imageAttachment || (input.imageAttachments && input.imageAttachments.length > 0)
+        ? typeof parsed.imageReadable === 'boolean'
+          ? parsed.imageReadable
+          : true
+        : undefined,
     imageReadabilityNote:
       typeof parsed.imageReadabilityNote === 'string' ? parsed.imageReadabilityNote : undefined,
     reviewStatus: 'ai_generated',
@@ -363,6 +368,14 @@ export async function generateAiTeacherResponse(
     .filter(Boolean)
     .join('\n\n---\n\n');
 
+  const normalizedImages =
+    params.imageAttachments && params.imageAttachments.length > 0
+      ? params.imageAttachments.slice(0, 4)
+      : params.imageAttachment
+      ? [params.imageAttachment]
+      : [];
+  const hasImage = normalizedImages.length > 0;
+
   // Primary Provider: Groq Free API
   if (isGroqConfigured()) {
     const jsonInstruction = [
@@ -371,7 +384,7 @@ export async function generateAiTeacherResponse(
       'OUTPUT FORMAT (STRICT JSON OBJECT ONLY):',
       'Return valid JSON matching this exact structure (no trailing commas or extra prose outside JSON):',
       '{',
-      '  "answerMarkdown": "Complete educational response in requested language with clear Markdown headings/steps",',
+      '  "answerMarkdown": "Well-structured response in requested language using Markdown headings (##, ###), bold key terms (**term**), bullet/numbered lists, GFM tables where comparing items, fenced code blocks with language tags for code, blockquotes (> **Important:** ...) for key takeaways, and LaTeX math ($...$ inline, $$...$$ block) for equations.",',
       '  "spokenSummary": "Plain natural-speech summary for screen readers & TTS without Markdown symbols",',
       '  "sourceClassification": "verified_vidyasetu" | "mixed_verified_and_general" | "general_knowledge_out_of_syllabus",',
       '  "isOutOfSyllabus": boolean,',
@@ -383,15 +396,14 @@ export async function generateAiTeacherResponse(
       '}',
     ].join('\n');
 
-    const hasImage = Boolean(params.imageAttachment);
     const userContent: GroqChatMessage['content'] = hasImage
       ? [
-          {
-            type: 'image_url',
+          ...normalizedImages.map((img) => ({
+            type: 'image_url' as const,
             image_url: {
-              url: `data:${params.imageAttachment!.mimeType};base64,${params.imageAttachment!.base64Data}`,
+              url: `data:${img.mimeType};base64,${img.base64Data}`,
             },
-          },
+          })),
           { type: 'text', text: fullUserPrompt },
         ]
       : fullUserPrompt;
@@ -404,7 +416,7 @@ export async function generateAiTeacherResponse(
       model: getActiveGroqModel(params.selectedModel, hasImage),
       hasVisionAttachment: hasImage,
       expectJsonObject: !hasImage,
-      dedupKeySeed: `${params.studentUidForDedup ?? 'anon'}:${params.toolMode}:${params.context.language}:${params.prompt.slice(0, 250)}:${hasImage ? 'img' : 'txt'}`,
+      dedupKeySeed: `${params.studentUidForDedup ?? 'anon'}:${params.toolMode}:${params.context.language}:${params.prompt.slice(0, 250)}:${hasImage ? `img${normalizedImages.length}` : 'txt'}`,
     });
 
     const parsedJson = extractJsonObjectFromText(result.rawText);
@@ -435,16 +447,15 @@ export async function generateAiTeacherResponse(
   }
 
   const ai = getGeminiClient();
-  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [];
-  if (params.imageAttachment) {
-    parts.push({
+  const parts: Array<{ text: string } | { inlineData: { mimeType: string; data: string } }> = [
+    ...normalizedImages.map((img) => ({
       inlineData: {
-        mimeType: params.imageAttachment.mimeType,
-        data: params.imageAttachment.base64Data,
+        mimeType: img.mimeType,
+        data: img.base64Data,
       },
-    });
-  }
-  parts.push({ text: fullUserPrompt });
+    })),
+    { text: fullUserPrompt },
+  ];
   const contents: ContentListUnion = { parts };
 
   const invokeWithTimeout = async () => {

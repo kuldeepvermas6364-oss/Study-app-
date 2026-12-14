@@ -3,11 +3,49 @@
 
 @layer base {
   :root {
-    --font-display: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
-    --font-sans: 'Inter', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-display: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+    --font-sans: 'Plus Jakarta Sans', 'Noto Sans Devanagari', system-ui, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
     --font-mono: 'IBM Plex Mono', 'Noto Sans Devanagari', ui-monospace, SFMono-Regular, monospace;
     --text-scale: 1;
     --reading-line-height: 1.72;
+
+    /* Centralized Vidya AI Color & Surface Tokens (Light) */
+    --vidya-primary: #1d4ed8;
+    --vidya-primary-hover: #1e40af;
+    --vidya-primary-foreground: #ffffff;
+    --vidya-secondary: #0f766e;
+    --vidya-bg: #f8fafc;
+    --vidya-surface: #ffffff;
+    --vidya-surface-elevated: #f1f5f9;
+    --vidya-text: #0f172a;
+    --vidya-text-muted: #475569;
+    --vidya-border: #e2e8f0;
+    --vidya-accent: #4f46e5;
+    --vidya-success: #047857;
+    --vidya-warning: #b45309;
+    --vidya-error: #b91c1c;
+    --vidya-code-bg: #0f172a;
+    --vidya-code-text: #e2e8f0;
+  }
+
+  .dark {
+    /* Centralized Vidya AI Color & Surface Tokens (Dark) */
+    --vidya-primary: #3b82f6;
+    --vidya-primary-hover: #60a5fa;
+    --vidya-primary-foreground: #090d16;
+    --vidya-secondary: #14b8a6;
+    --vidya-bg: #020617;
+    --vidya-surface: #0f172a;
+    --vidya-surface-elevated: #1e293b;
+    --vidya-text: #f8fafc;
+    --vidya-text-muted: #94a3b8;
+    --vidya-border: #1e293b;
+    --vidya-accent: #818cf8;
+    --vidya-success: #34d399;
+    --vidya-warning: #fbbf24;
+    --vidya-error: #f87171;
+    --vidya-code-bg: #090d16;
+    --vidya-code-text: #f1f5f9;
   }
 
   html {
@@ -40,7 +78,7 @@
 
   /* High-visibility WCAG 2.2 AA focus indicators */
   :focus-visible {
-    outline: 3px solid #1d4ed8;
+    outline: 3px solid var(--vidya-primary);
     outline-offset: 2px;
   }
 
@@ -50,7 +88,7 @@
 
   /* Keep normal letter-spacing neutral so Hindi Devanagari conjuncts and matras never break */
   body {
-    line-height: 1.6;
+    line-height: 1.62;
     font-kerning: normal;
   }
 
@@ -59,7 +97,7 @@
   .devanagari-safe {
     letter-spacing: 0 !important;
     word-spacing: 0.04em;
-    line-height: 1.78;
+    line-height: 1.8;
   }
 
   @media (prefers-reduced-motion: reduce) {
@@ -90,7 +128,53 @@
 }
 
 .reading-prose {
-  max-width: 70ch;
+  max-width: 72ch;
   line-height: var(--reading-line-height);
 }
+
+@keyframes vidyaMsgEnter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vidyaSheetUp {
+  from {
+    opacity: 0;
+    transform: translateY(16px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes vidyaTypingDot {
+  0%, 80%, 100% {
+    opacity: 0.35;
+    transform: scale(0.85);
+  }
+  40% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+.vidya-msg-enter {
+  animation: vidyaMsgEnter 200ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
+}
+
+.vidya-sheet-up {
+  animation: vidyaSheetUp 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.vidya-typing-dot {
+  animation: vidyaTypingDot 1.2s infinite ease-in-out;
+}
+
 

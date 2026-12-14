@@ -2,29 +2,30 @@ import {
   AlertTriangle,
   Bookmark,
   BookOpen,
+  Check,
   CheckCircle2,
+  ChevronDown,
+  ChevronUp,
   Copy,
+  Edit3,
   FileText,
   Flag,
   HelpCircle,
   History,
-  ImagePlus,
-  Loader2,
+  Image as ImageIcon,
   MessageSquarePlus,
-  Mic,
-  MicOff,
   Pause,
   Play,
   RefreshCw,
   RotateCcw,
-  Send,
+  SlidersHorizontal,
   Sparkles,
   Square,
   Trash2,
   UserCheck,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   clearStudentAiConversations,
@@ -32,6 +33,7 @@ import {
   deleteStudentAiConversation,
   fetchAiServiceStatus,
   fetchStudentAiConversations,
+  renameStudentAiConversation,
   reportAiResponseIssue,
   requestAiTeacherAssist,
   type AiServiceStatusResponse,
@@ -45,8 +47,9 @@ import {
   buildSelectedQuestionPayload,
   getFollowUpInstruction,
 } from '../../shared/domain/aiTeacher.ts';
-import { prepareSpeechSegments, type SpeechSegment } from '../../shared/domain/speechPreparation.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
+import { prepareSpeechSegments, type SpeechSegment } from '../../shared/domain/speechPreparation.ts';
+import { safelyExtractDocxPlainText } from '../../shared/domain/uploadSecurity.ts';
 import type {
   AcademicStream,
   Chapter,
@@ -72,9 +75,15 @@ import type {
   AiPracticeQuestionType,
   AiToolMode,
 } from '../../shared/types/ai.ts';
+import {
+  compressChatImageFile,
+  type CompressedChatImageResult,
+} from '../../utils/imageProcessing.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
-import { EmptyState } from '../design-system/EmptyState.tsx';
+import { VidyaAiComposer, type VidyaComposerAttachment } from './VidyaAiComposer.tsx';
+import { VidyaCameraModal } from './VidyaCameraModal.tsx';
+import { VidyaMarkdownRenderer } from './VidyaMarkdownRenderer.tsx';
 
 interface AiStudyAssistantProps {
   mode: LearningMode;
@@ -119,12 +128,12 @@ interface AiStudyAssistantProps {
 }
 
 const TOOL_TABS: Array<{ id: AiToolMode; label: string; description: string }> = [
-  { id: 'chat', label: 'AI Teacher Chat', description: 'Interactive Q&A & follow-ups' },
-  { id: 'concept_explainer', label: 'Concept Explainer', description: 'Definition, steps & summary' },
-  { id: 'notes_generator', label: 'Notes Generator', description: 'Short, revision & formula sheets' },
-  { id: 'question_explainer', label: 'Question Explainer', description: 'PYQ & step-by-step solutions' },
-  { id: 'doubt_solver', label: 'Doubt Solver', description: 'Text, pasted or image doubts' },
-  { id: 'practice_generator', label: 'Practice Generator', description: 'AI practice questions' },
+  { id: 'chat', label: 'AI Chat', description: 'Interactive Q&A & doubts' },
+  { id: 'concept_explainer', label: 'Concept Explainer', description: 'Definitions & steps' },
+  { id: 'notes_generator', label: 'Notes Generator', description: 'Revision & formula sheets' },
+  { id: 'question_explainer', label: 'PYQ Explainer', description: 'Board question solutions' },
+  { id: 'doubt_solver', label: 'Doubt Solver', description: 'Photo, text & derivations' },
+  { id: 'practice_generator', label: 'Practice Generator', description: 'AI practice sets' },
 ];
 
 const NOTES_FORMATS: Array<{ id: AiNotesFormat; label: string }> = [
@@ -143,6 +152,27 @@ const PRACTICE_TYPES: Array<{ id: AiPracticeQuestionType; label: string }> = [
   { id: 'long', label: 'Long Answer' },
   { id: 'numerical', label: 'Numerical' },
   { id: 'conceptual', label: 'Conceptual' },
+];
+
+const STARTER_SUGGESTIONS: Array<{ label: string; hiLabel: string; promptEn: string; promptHi: string }> = [
+  {
+    label: 'Explain a Law with Formula',
+    hiLabel: 'सूत्र सहित नियम समझाएँ',
+    promptEn: 'Explain Gauss Law with formula, SI units, derivation steps, and an exam example.',
+    promptHi: 'गॉस का नियम सूत्र, SI मात्रक और एक परीक्षा उदाहरण सहित समझाएँ।',
+  },
+  {
+    label: 'Compare Concepts Table',
+    hiLabel: 'तुलना तालिका बनाएँ',
+    promptEn: 'Create a comparison table of SN1 vs SN2 reactions with key conditions.',
+    promptHi: 'SN1 और SN2 अभिक्रियाओं के बीच अंतर की एक स्पष्ट तालिका बनाएँ।',
+  },
+  {
+    label: 'Write & Explain Code',
+    hiLabel: 'कोड लिखें और समझाएँ',
+    promptEn: 'Write a clean Python program for binary search and explain its time complexity.',
+    promptHi: 'बाइनरी सर्च का Python कोड लिखें और चरण-दर-चरण समझाएँ।',
+  },
 ];
 
 export function AiStudyAssistant({
@@ -199,19 +229,24 @@ export function AiStudyAssistant({
   const [selectedPyqId, setSelectedPyqId] = useState<string>(initialQuestionContext?.id || '');
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
   const [pastedMaterial, setPastedMaterial] = useState<string>(initialMaterialContext?.text || '');
+  const [attachedDoc, setAttachedDoc] = useState<{ fileName: string; charCount: number } | null>(null);
 
   const [promptInput, setPromptInput] = useState<string>('');
-  const [imagePreview, setImagePreview] = useState<{
-    fileName: string;
-    mimeType: string;
-    base64Data: string;
-    dataUrl: string;
-  } | null>(null);
+  const [attachments, setAttachments] = useState<VidyaComposerAttachment[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
 
   const [conversations, setConversations] = useState<AiConversationRecord[]>([]);
   const [activeConversationId, setActiveConversationId] = useState<string>('');
   const [localMessages, setLocalMessages] = useState<AiChatMessage[]>([]);
   const [remainingQuota, setRemainingQuota] = useState<number | null>(null);
+
+  // History management states (Rename + Delete confirmation + Mobile drawer toggle)
+  const [historyOpen, setHistoryOpen] = useState<boolean>(false);
+  const [contextExpanded, setContextExpanded] = useState<boolean>(false);
+  const [renamingConvId, setRenamingConvId] = useState<string>('');
+  const [renameDraft, setRenameDraft] = useState<string>('');
+  const [confirmDeleteConvId, setConfirmDeleteConvId] = useState<string>('');
+  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
   const [busy, setBusy] = useState(false);
   const [requestError, setRequestError] = useState<string | null>(null);
@@ -224,13 +259,14 @@ export function AiStudyAssistant({
   const [reportingMsgId, setReportingMsgId] = useState<string>('');
   const [reportReason, setReportReason] = useState<string>('');
   const [reportNotice, setReportNotice] = useState<string>('');
-  const [confirmClearAll, setConfirmClearAll] = useState(false);
 
-  // Voice recognition for explicit microphone doubt entry (never auto-starts)
   const [voiceListening, setVoiceListening] = useState(false);
   const [voiceFeedback, setVoiceFeedback] = useState<string>('');
 
   const abortRef = useRef<AbortController | null>(null);
+  const messagesEndRef = useRef<HTMLDivElement | null>(null);
+  const composerTextareaRef = useRef<HTMLTextAreaElement | null>(null);
+  const reducedMotion = prefs.reducedMotion === 'reduce';
 
   useEffect(() => {
     if (initialSubjectId) setSubjectId(initialSubjectId);
@@ -261,7 +297,7 @@ export function AiStudyAssistant({
         setStatusError(null);
       })
       .catch((err: unknown) => {
-        setStatusError(err instanceof Error ? err.message : 'Unable to check AI service status.');
+        setStatusError(err instanceof Error ? err.message : 'Unable to check Vidya AI status.');
       });
   }, []);
 
@@ -326,6 +362,15 @@ export function AiStudyAssistant({
   const activeConversation = conversations.find((c) => c.id === activeConversationId) ?? null;
   const displayedMessages = activeConversation ? activeConversation.messages : localMessages;
 
+  // Smooth auto-scroll on new messages or typing start
+  useEffect(() => {
+    if (displayedMessages.length === 0 && !busy) return;
+    messagesEndRef.current?.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'end',
+    });
+  }, [displayedMessages.length, busy, reducedMotion]);
+
   const buildCurrentContext = (): AiAcademicContext => ({
     boardId: selectedBoardId,
     boardName: activeBoard?.name || activeBoard?.code || selectedBoardId,
@@ -342,41 +387,155 @@ export function AiStudyAssistant({
     explanationLevel,
   });
 
-  const handleImageSelect = (file: File | undefined) => {
-    if (!file) return;
-    if (!['image/png', 'image/jpeg', 'image/webp'].includes(file.type)) {
-      setRequestError('Please upload a PNG, JPEG, or WebP image.');
+  const maxImages = aiStatus?.maxImagesPerMessage ?? 4;
+  const allowImageDoubts = aiStatus ? aiStatus.allowImageDoubts : true;
+
+  const processIncomingImageFile = async (file: File, tempId: string) => {
+    try {
+      const compressed = await compressChatImageFile(file);
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.id === tempId
+            ? {
+                ...item,
+                mimeType: compressed.mimeType,
+                base64Data: compressed.base64Data,
+                dataUrl: compressed.dataUrl,
+                byteSize: compressed.byteSize,
+                status: 'ready',
+                errorMessage: undefined,
+              }
+            : item
+        )
+      );
+      onAnnounce(`Attached ${file.name}.`, 'navigation');
+    } catch (err: unknown) {
+      const errMsg = err instanceof Error ? err.message : 'Unable to process image.';
+      setAttachments((prev) =>
+        prev.map((item) =>
+          item.id === tempId
+            ? { ...item, status: 'error', errorMessage: errMsg }
+            : item
+        )
+      );
+      setRequestError(errMsg);
+    }
+  };
+
+  const handleAddImageFiles = (files: FileList | File[]) => {
+    if (!allowImageDoubts) {
+      setRequestError('Image-based uploads are currently disabled by an administrator.');
       return;
     }
-    if (file.size > 3 * 1024 * 1024) {
-      setRequestError('Image must be 3 MB or smaller.');
+    const list = Array.from(files);
+    const availableSlots = Math.max(0, maxImages - attachments.length);
+    if (availableSlots <= 0) {
+      setRequestError(`You can attach up to ${maxImages} images per message.`);
       return;
     }
-    const reader = new FileReader();
-    reader.onload = () => {
-      const dataUrl = typeof reader.result === 'string' ? reader.result : '';
-      const base64Data = dataUrl.split(',')[1] || '';
-      if (!base64Data) {
-        setRequestError('Unable to read image file.');
+
+    const toProcess = list.slice(0, availableSlots);
+    const newEntries: VidyaComposerAttachment[] = toProcess.map((file, i) => ({
+      id: `img-${Date.now()}-${i}-${Math.random().toString(36).slice(2, 6)}`,
+      fileName: file.name,
+      mimeType: file.type || 'image/jpeg',
+      base64Data: '',
+      dataUrl: '',
+      byteSize: file.size,
+      status: 'compressing',
+      sourceFile: file,
+    }));
+
+    setAttachments((prev) => [...prev, ...newEntries]);
+    setRequestError(null);
+    newEntries.forEach((entry, idx) => {
+      void processIncomingImageFile(toProcess[idx], entry.id);
+    });
+  };
+
+  const handleRetryAttachment = (id: string) => {
+    const target = attachments.find((a) => a.id === id);
+    if (!target?.sourceFile) return;
+    setAttachments((prev) =>
+      prev.map((item) =>
+        item.id === id ? { ...item, status: 'compressing', errorMessage: undefined } : item
+      )
+    );
+    void processIncomingImageFile(target.sourceFile, id);
+  };
+
+  const handleCameraConfirm = (captured: CompressedChatImageResult) => {
+    if (attachments.length >= maxImages) {
+      setRequestError(`You can attach up to ${maxImages} images per message.`);
+      return;
+    }
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `cam-${Date.now()}`,
+        fileName: captured.fileName,
+        mimeType: captured.mimeType,
+        base64Data: captured.base64Data,
+        dataUrl: captured.dataUrl,
+        byteSize: captured.byteSize,
+        status: 'ready',
+      },
+    ]);
+    setRequestError(null);
+    onAnnounce('Camera photo attached and ready.', 'navigation');
+  };
+
+  const handlePickDocumentText = async (file: File) => {
+    try {
+      const lower = file.name.toLowerCase();
+      let extracted = '';
+      if (lower.endsWith('.docx')) {
+        const buf = new Uint8Array(await file.arrayBuffer());
+        extracted = await safelyExtractDocxPlainText(buf);
+      } else if (lower.endsWith('.txt') || lower.endsWith('.md')) {
+        extracted = (await file.text()).trim().slice(0, 6000);
+      } else {
+        setRequestError('Supported study documents for text extraction are .txt, .md, and .docx.');
         return;
       }
-      setImagePreview({
-        fileName: file.name,
-        mimeType: file.type,
-        base64Data,
-        dataUrl,
-      });
+
+      if (!extracted.trim()) {
+        setRequestError(`"${file.name}" contained no readable text.`);
+        return;
+      }
+      setPastedMaterial(extracted.slice(0, 3500));
+      setAttachedDoc({ fileName: file.name, charCount: Math.min(3500, extracted.length) });
       setRequestError(null);
-      onAnnounce(`Attached doubt image ${file.name}.`, 'navigation');
-    };
-    reader.readAsDataURL(file);
+      onAnnounce(`Extracted text from ${file.name} for Vidya AI context.`, 'navigation');
+    } catch (err: unknown) {
+      setRequestError(
+        err instanceof Error ? err.message : 'Unable to read text from selected document.'
+      );
+    }
+  };
+
+  const handleSpeakMessage = (msg: AiChatMessage) => {
+    const textToRead = msg.responseMeta?.spokenSummary || msg.text;
+    const segments = prepareSpeechSegments(textToRead, {
+      title: 'Vidya AI Response',
+      preferredLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+      mode: prefs.readingPreference,
+    });
+    onStartAudio(
+      `ai-msg-${msg.id}`,
+      'Vidya AI Response',
+      textToRead,
+      undefined,
+      'explanation',
+      segments
+    );
   };
 
   const submitToAiTeacher = async (customPrompt?: string, overrideTool?: AiToolMode) => {
     if (busy) return;
     const token = await getFreshToken();
     if (!token) {
-      onAnnounce('Please sign in to ask AI Teacher.', 'navigation');
+      onAnnounce('Please sign in to chat with Vidya AI.', 'navigation');
       onOpenProfile();
       return;
     }
@@ -387,6 +546,11 @@ export function AiStudyAssistant({
     const chosenNote = filteredNotes.find((n) => n.id === selectedNoteId);
     const selectedMaterial =
       pastedMaterial.trim() || chosenNote?.contentMarkdown || undefined;
+    const readyImages = customPrompt
+      ? []
+      : attachments
+          .filter((a) => a.status === 'ready' && a.base64Data)
+          .map((a) => ({ imageBase64: a.base64Data, imageMimeType: a.mimeType }));
 
     let finalPrompt = rawPrompt;
     if (!finalPrompt) {
@@ -400,12 +564,33 @@ export function AiStudyAssistant({
         }.`;
       } else if (effectiveTool === 'question_explainer' && chosenPyq) {
         finalPrompt = 'Explain this question, its solution steps, and the final answer clearly.';
-      } else if (effectiveTool === 'doubt_solver' && imagePreview) {
-        finalPrompt = 'Solve and explain the question shown in the attached image.';
+      } else if (readyImages.length > 0) {
+        finalPrompt =
+          readyImages.length > 1
+            ? `Examine these ${readyImages.length} attached images and solve/explain clearly.`
+            : 'Solve and explain the question or diagram shown in the attached image.';
+      } else if (attachedDoc) {
+        finalPrompt = `Summarize and explain the key points from ${attachedDoc.fileName}.`;
       } else {
-        setRequestError('Please enter a concept, question, or doubt first.');
+        setRequestError('Please enter a question, attach an image, or select a study mode.');
         return;
       }
+    }
+
+    // Snapshot previous attachments in case student stops or needs retry, and clear composer cleanly on custom/normal send
+    const sentPrompt = finalPrompt;
+    const optimisticUserMsg: AiChatMessage = {
+      id: `local-u-${Date.now()}`,
+      role: 'student',
+      text: sentPrompt,
+      toolMode: effectiveTool,
+      createdAt: new Date().toISOString(),
+      hasImageAttachment: readyImages.length > 0,
+      imageCount: readyImages.length || undefined,
+    };
+
+    if (!activeConversationId) {
+      setLocalMessages((prev) => [...prev, optimisticUserMsg]);
     }
 
     setBusy(true);
@@ -421,18 +606,17 @@ export function AiStudyAssistant({
         token,
         {
           toolMode: effectiveTool,
-          prompt: finalPrompt,
+          prompt: sentPrompt,
           context: buildCurrentContext(),
           conversationId: activeConversationId || undefined,
           notesFormat: effectiveTool === 'notes_generator' ? notesFormat : undefined,
           practiceType: effectiveTool === 'practice_generator' ? practiceType : undefined,
           difficulty: effectiveTool === 'practice_generator' ? difficulty : undefined,
-          selectedQuestion: chosenPyq
-            ? buildSelectedQuestionPayload('pyq', chosenPyq)
-            : undefined,
+          selectedQuestion: chosenPyq ? buildSelectedQuestionPayload('pyq', chosenPyq) : undefined,
           selectedMaterialText: selectedMaterial,
-          imageBase64: effectiveTool === 'doubt_solver' ? imagePreview?.base64Data : undefined,
-          imageMimeType: effectiveTool === 'doubt_solver' ? imagePreview?.mimeType : undefined,
+          imageBase64: readyImages[0]?.imageBase64,
+          imageMimeType: readyImages[0]?.imageMimeType,
+          images: readyImages.length > 0 ? readyImages : undefined,
         },
         controller.signal
       );
@@ -444,10 +628,12 @@ export function AiStudyAssistant({
       setActiveConversationId(res.conversation.id);
       setLocalMessages([]);
       setRemainingQuota(res.remainingQuotaToday);
-      if (!customPrompt) setPromptInput('');
-      setImagePreview(null);
+      if (!customPrompt) {
+        setPromptInput('');
+        setAttachments([]);
+      }
 
-      onAnnounce('AI Teacher response ready.', 'navigation');
+      onAnnounce('Vidya AI response ready.', 'navigation');
 
       if (prefs.ttsEnabled && prefs.aiVoiceRepliesEnabled && prefs.autoSpeakAiReplies) {
         const latestTeacherMsg = [...res.conversation.messages]
@@ -459,21 +645,28 @@ export function AiStudyAssistant({
       }
     } catch (err: unknown) {
       if (err instanceof DOMException && err.name === 'AbortError') {
-        setRequestError('AI request canceled.');
+        setRequestError('Response generation stopped.');
+        if (!customPrompt && !promptInput.trim()) {
+          setPromptInput(sentPrompt);
+        }
       } else {
-        const msg = err instanceof Error ? err.message : 'Unable to reach AI Teacher.';
+        const msg = err instanceof Error ? err.message : 'Unable to reach Vidya AI.';
         setRequestError(msg);
-        setLastFailedRequest({ prompt: finalPrompt, tool: effectiveTool });
-        onAnnounce(`AI Teacher error: ${msg}`, 'critical');
+        setLastFailedRequest({ prompt: sentPrompt, tool: effectiveTool });
+        onAnnounce(`Vidya AI error: ${msg}`, 'critical');
       }
     } finally {
       setBusy(false);
     }
   };
 
-  const handleFormSubmit = (e: FormEvent) => {
-    e.preventDefault();
-    void submitToAiTeacher();
+  const handleRegenerateMessage = (assistantMsgIndex: number) => {
+    if (busy) return;
+    const precedingStudent = [...displayedMessages.slice(0, assistantMsgIndex)]
+      .reverse()
+      .find((m) => m.role === 'student');
+    if (!precedingStudent) return;
+    void submitToAiTeacher(precedingStudent.text, precedingStudent.toolMode);
   };
 
   const handleFollowUp = (intent: AiFollowUpIntent) => {
@@ -486,8 +679,31 @@ export function AiStudyAssistant({
     setActiveConversationId('');
     setLocalMessages([]);
     setRequestError(null);
+    setLastFailedRequest(null);
     setReportNotice('');
-    onAnnounce('Started a new AI Teacher conversation.', 'navigation');
+    setHistoryOpen(false);
+    onAnnounce('Started a new Vidya AI conversation.', 'navigation');
+  };
+
+  const handleRenameSubmit = async (convId: string) => {
+    const cleaned = renameDraft.trim();
+    if (!cleaned) {
+      setRenamingConvId('');
+      return;
+    }
+    const token = await getFreshToken();
+    if (!token) return;
+    try {
+      const res = await renameStudentAiConversation(token, convId, cleaned);
+      setConversations((prev) =>
+        prev.map((c) => (c.id === convId ? res.conversation : c))
+      );
+      setRenamingConvId('');
+      setRenameDraft('');
+      onAnnounce(`Renamed chat to ${res.conversation.title}.`, 'navigation');
+    } catch (err: unknown) {
+      setRequestError(err instanceof Error ? err.message : 'Unable to rename conversation.');
+    }
   };
 
   const handleDeleteConversation = async (id: string) => {
@@ -495,6 +711,7 @@ export function AiStudyAssistant({
     if (!token) return;
     await deleteStudentAiConversation(token, id);
     setConversations((prev) => prev.filter((c) => c.id !== id));
+    setConfirmDeleteConvId('');
     if (activeConversationId === id) {
       setActiveConversationId('');
       setLocalMessages([]);
@@ -510,32 +727,15 @@ export function AiStudyAssistant({
     setActiveConversationId('');
     setLocalMessages([]);
     setConfirmClearAll(false);
-    onAnnounce('Cleared all AI Teacher chat history.', 'navigation');
-  };
-
-  const handleSpeakMessage = (msg: AiChatMessage) => {
-    const textToRead = msg.responseMeta?.spokenSummary || msg.text;
-    const segments = prepareSpeechSegments(textToRead, {
-      title: 'AI Teacher Response',
-      preferredLang: language === 'hi' ? 'hi-IN' : 'en-IN',
-      mode: prefs.readingPreference,
-    });
-    onStartAudio(
-      `ai-msg-${msg.id}`,
-      'AI Teacher Response',
-      textToRead,
-      undefined,
-      'explanation',
-      segments
-    );
+    onAnnounce('Cleared all Vidya AI chat history.', 'navigation');
   };
 
   const handleCopyMessage = async (msg: AiChatMessage) => {
     try {
       await navigator.clipboard.writeText(msg.text);
       setCopiedId(msg.id);
-      onAnnounce('Copied AI response to clipboard.', 'navigation');
-      window.setTimeout(() => setCopiedId(''), 2200);
+      onAnnounce('Copied Vidya AI response.', 'navigation');
+      window.setTimeout(() => setCopiedId(''), 2000);
     } catch {
       setRequestError('Clipboard copy failed in this browser.');
     }
@@ -544,16 +744,16 @@ export function AiStudyAssistant({
   const handleBookmarkMessage = async (msg: AiChatMessage) => {
     const token = await getFreshToken();
     if (!token) {
-      onAnnounce('Sign in to bookmark AI explanations.', 'navigation');
+      onAnnounce('Sign in to bookmark Vidya AI explanations.', 'navigation');
       onOpenProfile();
       return;
     }
     try {
-      const firstLine = msg.text.split('\n').find((l) => l.trim()) || 'AI Teacher Explanation';
+      const firstLine = msg.text.split('\n').find((l) => l.trim()) || 'Vidya AI Explanation';
       await createStudentBookmark(token, {
         resourceType: 'ai_explanation',
         resourceId: msg.id,
-        title: `AI Teacher: ${firstLine.replace(/^#+\s*/, '').slice(0, 80)}`,
+        title: `Vidya AI: ${firstLine.replace(/^#+\s*/, '').slice(0, 80)}`,
         subjectId: subjectId || undefined,
         chapterId: chapterId || undefined,
         topicId: topicId || undefined,
@@ -562,9 +762,9 @@ export function AiStudyAssistant({
         snippet: msg.text.slice(0, 220),
       });
       setBookmarkedMsgIds((prev) => ({ ...prev, [msg.id]: true }));
-      onAnnounce('Saved AI Teacher explanation to your bookmarks.', 'navigation');
+      onAnnounce('Saved Vidya AI explanation to bookmarks.', 'navigation');
     } catch (err: unknown) {
-      setRequestError(err instanceof Error ? err.message : 'Unable to bookmark AI explanation.');
+      setRequestError(err instanceof Error ? err.message : 'Unable to bookmark response.');
     }
   };
 
@@ -592,8 +792,8 @@ export function AiStudyAssistant({
     });
     setReportingMsgId('');
     setReportReason('');
-    setReportNotice('Response flagged for Administrator review. Thank you for helping keep content accurate.');
-    onAnnounce('Reported AI response for admin review.', 'navigation');
+    setReportNotice('Response flagged for Admin review. Thank you for helping keep explanations accurate.');
+    onAnnounce('Reported response for admin review.', 'navigation');
   };
 
   const handleToggleVoiceDoubt = () => {
@@ -609,12 +809,12 @@ export function AiStudyAssistant({
       return;
     }
     if (!isSpeechRecognitionSupported()) {
-      setVoiceFeedback('Voice input is not supported in this browser. Type your doubt below.');
+      setVoiceFeedback('Voice input is not supported in this browser. Type your question below.');
       return;
     }
     onStopAudio();
     setVoiceListening(true);
-    setVoiceFeedback('Listening for your doubt...');
+    setVoiceFeedback('Listening for your question...');
     void startExplicitVoiceRecognition({
       language: language === 'hi' ? 'hi-IN' : 'en-IN',
       onStatusChange: (statusMsg) => {
@@ -623,7 +823,7 @@ export function AiStudyAssistant({
       onResult: (transcript) => {
         setVoiceListening(false);
         setPromptInput((prev) => (prev ? `${prev} ${transcript}` : transcript));
-        setVoiceFeedback(`Captured voice doubt: "${transcript}"`);
+        setVoiceFeedback(`Captured voice question: "${transcript}"`);
         onAnnounce('Captured voice question. Review or press Send.', 'navigation');
       },
       onError: (msg) => {
@@ -636,36 +836,74 @@ export function AiStudyAssistant({
     });
   };
 
+  const handleAskAboutSelection = (selectedSnippet: string) => {
+    const prefix = language === 'hi'
+      ? `कृपया इसे और विस्तार से समझाएँ:\n"${selectedSnippet}"\n\n`
+      : `Explain this part in more detail:\n"${selectedSnippet}"\n\n`;
+    setPromptInput(prefix);
+    composerTextareaRef.current?.focus();
+    composerTextareaRef.current?.scrollIntoView({ block: 'nearest', behavior: reducedMotion ? 'auto' : 'smooth' });
+  };
+
   const accentBorder =
     mode === 'audio'
       ? 'border-teal-300 dark:border-teal-800'
-      : 'border-blue-200 dark:border-blue-900';
+      : 'border-[var(--vidya-border)]';
 
   return (
-    <div className="space-y-6">
-      {/* Header & Server Availability Notice */}
-      <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="ai-teacher-heading" className={`space-y-4 ${accentBorder}`}>
+    <div className="space-y-4">
+      {/* Header & Compact Academic Context */}
+      <SurfacePanel
+        highContrast={highContrast}
+        as="section"
+        ariaLabelledBy="ai-teacher-heading"
+        className={`space-y-3.5 bg-[var(--vidya-surface)] ${accentBorder}`}
+      >
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">
-            <p className="text-xs font-mono uppercase tracking-wider text-blue-700 dark:text-blue-400 flex items-center gap-1.5">
+            <p className="text-xs font-mono uppercase tracking-wider text-[var(--vidya-primary)] flex items-center gap-1.5">
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-              Personalized AI Teacher · {language === 'hi' ? 'हिन्दी' : 'English'} · Class {selectedClass}
+              <span>
+                Vidya AI · {activeBoard?.code || 'CBSE'} · Class {selectedClass} ·{' '}
+                {language === 'hi' ? 'हिन्दी' : 'English'}
+              </span>
             </p>
-            <h2 id="ai-teacher-heading" className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50">
-              VidyaSetu AI Study Assistant
+            <h2
+              id="ai-teacher-heading"
+              className="font-display text-xl sm:text-2xl font-bold text-[var(--vidya-text)] tracking-tight"
+            >
+              Vidya AI Study Assistant
             </h2>
-            <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-              Ask concepts, generate revision notes, solve image or text doubts, and practice questions grounded in your board syllabus.
+            <p className="text-xs sm:text-sm text-[var(--vidya-text-muted)]">
+              Ask concepts, analyze photos or camera captures, generate notes, and solve board questions step by step.
             </p>
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
             {remainingQuota !== null && (
-              <span className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 text-[11px] font-mono text-slate-700 dark:text-slate-300">
-                Quota today: {remainingQuota} left
+              <span className="px-2.5 py-1.5 rounded-lg border border-[var(--vidya-border)] bg-[var(--vidya-surface-elevated)] text-xs font-mono text-[var(--vidya-text-muted)] tabular-nums">
+                {remainingQuota} left today
               </span>
             )}
-            <Button variant="secondary" onClick={handleNewChat}>
+            <button
+              type="button"
+              onClick={() => setContextExpanded((prev) => !prev)}
+              aria-expanded={contextExpanded}
+              className="min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] hover:bg-[var(--vidya-surface-elevated)] text-xs font-semibold text-[var(--vidya-text)] inline-flex items-center gap-1.5 cursor-pointer"
+            >
+              <SlidersHorizontal className="w-4 h-4" aria-hidden="true" />
+              <span>Syllabus &amp; Depth</span>
+              {contextExpanded ? (
+                <ChevronUp className="w-3.5 h-3.5" aria-hidden="true" />
+              ) : (
+                <ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+              )}
+            </button>
+            <Button variant="secondary" onClick={() => setHistoryOpen((p) => !p)} className="lg:hidden">
+              <History className="w-4 h-4" aria-hidden="true" />
+              <span>Chats ({conversations.length})</span>
+            </Button>
+            <Button variant="primary" onClick={handleNewChat}>
               <MessageSquarePlus className="w-4 h-4" aria-hidden="true" />
               <span>New Chat</span>
             </Button>
@@ -674,170 +912,185 @@ export function AiStudyAssistant({
 
         {/* Service configuration / Admin disable notice */}
         {statusError && (
-          <div role="alert" className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-900 dark:text-red-200">
+          <div
+            role="alert"
+            className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-900 dark:text-red-200"
+          >
             {statusError}
           </div>
         )}
         {aiStatus && !aiStatus.aiEnabled && (
-          <div role="status" className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2">
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-center gap-2"
+          >
             <AlertTriangle className="w-4 h-4 shrink-0" aria-hidden="true" />
-            <span>The AI Study Assistant is currently disabled by an administrator.</span>
+            <span>Vidya AI is currently disabled by an administrator.</span>
           </div>
         )}
         {aiStatus && aiStatus.aiEnabled && !aiStatus.configured && (
-          <div role="status" className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2">
+          <div
+            role="status"
+            className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200 flex items-start gap-2"
+          >
             <AlertTriangle className="w-4 h-4 shrink-0 mt-0.5" aria-hidden="true" />
             <div>
               <p className="font-semibold">Live AI Provider Configuration Required</p>
               <p className="mt-0.5">
-                Server environment variable <code>GROQ_API_KEY</code> is not set yet. Configure it in <code>.env.local</code> or Vercel Environment Variables to activate live AI responses.
+                Server environment variable <code>GROQ_API_KEY</code> is not configured yet. Configure it on the server to enable live AI responses.
               </p>
             </div>
           </div>
         )}
 
-        {/* Academic Context Controls */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 pt-2 border-t border-slate-200 dark:border-slate-800">
-          <div>
-            <label htmlFor="ai-board-select" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Education Board
-            </label>
-            <select
-              id="ai-board-select"
-              value={selectedBoardId}
-              onChange={(e) => onSelectBoard?.(e.target.value)}
-              className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              {boards.map((b) => (
-                <option key={b.id} value={b.id}>
-                  {b.code} — {b.name}
-                </option>
-              ))}
-            </select>
-          </div>
+        {/* Collapsible Academic Context Controls (Expanded cleanly when toggled) */}
+        {contextExpanded && (
+          <div className="space-y-3 pt-3 border-t border-[var(--vidya-border)]">
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
+              <div>
+                <label htmlFor="ai-board-select" className="block text-[11px] font-semibold text-[var(--vidya-text-muted)] mb-1">
+                  Education Board
+                </label>
+                <select
+                  id="ai-board-select"
+                  value={selectedBoardId}
+                  onChange={(e) => onSelectBoard?.(e.target.value)}
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                >
+                  {boards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.code} — {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
 
-          <div>
-            <label htmlFor="ai-class-select" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Class &amp; Stream
-            </label>
-            <div className="flex gap-1.5">
-              <select
-                id="ai-class-select"
-                value={selectedClass}
-                onChange={(e) => onSelectClass?.(Number(e.target.value) as ClassLevel)}
-                className="min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value={10}>Class 10</option>
-                <option value={12}>Class 12</option>
-              </select>
-              <select
-                aria-label="Academic stream"
-                value={selectedStreamId}
-                onChange={(e) => onSelectStream?.(e.target.value)}
-                className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                {streams.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
+              <div>
+                <label htmlFor="ai-class-select" className="block text-[11px] font-semibold text-[var(--vidya-text-muted)] mb-1">
+                  Class &amp; Stream
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    id="ai-class-select"
+                    value={selectedClass}
+                    onChange={(e) => onSelectClass?.(Number(e.target.value) as ClassLevel)}
+                    className="min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    <option value={10}>Class 10</option>
+                    <option value={12}>Class 12</option>
+                  </select>
+                  <select
+                    aria-label="Academic stream"
+                    value={selectedStreamId}
+                    onChange={(e) => onSelectStream?.(e.target.value)}
+                    className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    {streams.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="ai-subject-select" className="block text-[11px] font-semibold text-[var(--vidya-text-muted)] mb-1">
+                  Subject &amp; Chapter
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    id="ai-subject-select"
+                    value={subjectId}
+                    onChange={(e) => {
+                      setSubjectId(e.target.value);
+                      setChapterId('');
+                      setTopicId('');
+                    }}
+                    className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    <option value="">All Subjects</option>
+                    {subjects.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
+                      </option>
+                    ))}
+                  </select>
+                  <select
+                    aria-label="Select Chapter"
+                    value={chapterId}
+                    onChange={(e) => {
+                      setChapterId(e.target.value);
+                      setTopicId('');
+                    }}
+                    className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    <option value="">All Chapters</option>
+                    {filteredChapters.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        Ch {c.chapterNumber}: {c.title}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              </div>
+
+              <div>
+                <label htmlFor="ai-language-select" className="block text-[11px] font-semibold text-[var(--vidya-text-muted)] mb-1">
+                  Language &amp; Depth
+                </label>
+                <div className="flex gap-1.5">
+                  <select
+                    id="ai-language-select"
+                    value={language}
+                    onChange={(e) => setLanguage(e.target.value === 'hi' ? 'hi' : 'en')}
+                    className="min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    <option value="en">English</option>
+                    <option value="hi">हिन्दी (Hindi)</option>
+                  </select>
+                  <select
+                    aria-label="Explanation depth level"
+                    value={explanationLevel}
+                    onChange={(e) => setExplanationLevel(e.target.value as AiExplanationLevel)}
+                    className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
+                  >
+                    <option value="very_simple">Very Simple</option>
+                    <option value="standard">Standard</option>
+                    <option value="detailed">Detailed</option>
+                  </select>
+                </div>
+              </div>
             </div>
-          </div>
 
-          <div>
-            <label htmlFor="ai-subject-select" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Subject &amp; Chapter
-            </label>
-            <div className="flex gap-1.5">
-              <select
-                id="ai-subject-select"
-                value={subjectId}
-                onChange={(e) => {
-                  setSubjectId(e.target.value);
-                  setChapterId('');
-                  setTopicId('');
-                }}
-                className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">All Subjects</option>
-                {subjects.map((s) => (
-                  <option key={s.id} value={s.id}>
-                    {s.name}
-                  </option>
-                ))}
-              </select>
-              <select
-                aria-label="Select Chapter"
-                value={chapterId}
-                onChange={(e) => {
-                  setChapterId(e.target.value);
-                  setTopicId('');
-                }}
-                className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">All Chapters</option>
-                {filteredChapters.map((c) => (
-                  <option key={c.id} value={c.id}>
-                    Ch {c.chapterNumber}: {c.title}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          <div>
-            <label htmlFor="ai-language-select" className="block text-[11px] font-semibold text-slate-700 dark:text-slate-300 mb-1">
-              Language &amp; Depth
-            </label>
-            <div className="flex gap-1.5">
-              <select
-                id="ai-language-select"
-                value={language}
-                onChange={(e) => setLanguage(e.target.value === 'hi' ? 'hi' : 'en')}
-                className="min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="en">English</option>
-                <option value="hi">हिन्दी (Hindi)</option>
-              </select>
-              <select
-                aria-label="Explanation depth level"
-                value={explanationLevel}
-                onChange={(e) => setExplanationLevel(e.target.value as AiExplanationLevel)}
-                className="flex-1 min-w-0 min-h-11 px-2.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="very_simple">Very Simple</option>
-                <option value="standard">Standard</option>
-                <option value="detailed">Detailed</option>
-              </select>
-            </div>
-          </div>
-        </div>
-
-        {/* Optional Topic selector when chapter is selected */}
-        {filteredTopics.length > 0 && (
-          <div className="flex flex-wrap items-center gap-2 text-xs">
-            <label htmlFor="ai-topic-select" className="font-semibold text-slate-700 dark:text-slate-300">
-              Topic focus:
-            </label>
-            <select
-              id="ai-topic-select"
-              value={topicId}
-              onChange={(e) => setTopicId(e.target.value)}
-              className="min-h-10 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-            >
-              <option value="">All Topics in Chapter</option>
-              {filteredTopics.map((t) => (
-                <option key={t.id} value={t.id}>
-                  {t.title}
-                </option>
-              ))}
-            </select>
+            {filteredTopics.length > 0 && (
+              <div className="flex flex-wrap items-center gap-2 text-xs">
+                <label htmlFor="ai-topic-select" className="font-semibold text-[var(--vidya-text-muted)]">
+                  Topic focus:
+                </label>
+                <select
+                  id="ai-topic-select"
+                  value={topicId}
+                  onChange={(e) => setTopicId(e.target.value)}
+                  className="min-h-10 px-3 py-1.5 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
+                >
+                  <option value="">All Topics in Chapter</option>
+                  {filteredTopics.map((t) => (
+                    <option key={t.id} value={t.id}>
+                      {t.title}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            )}
           </div>
         )}
 
-        {/* Tool Selector */}
-        <nav aria-label="AI Study Tools" className="flex flex-wrap gap-2 pt-1">
+        {/* Tool Mode Strip */}
+        <nav
+          aria-label="Vidya AI Study Modes"
+          className="flex items-center gap-2 overflow-x-auto pb-1 pt-1 border-t border-[var(--vidya-border)]"
+        >
           {TOOL_TABS.map((t) => {
             const disabled = aiStatus ? !aiStatus.enabledTools[t.id] : false;
             const selected = toolMode === t.id;
@@ -848,15 +1101,15 @@ export function AiStudyAssistant({
                 disabled={disabled}
                 onClick={() => {
                   setToolMode(t.id);
-                  onAnnounce(`Switched AI tool to ${t.label}.`, 'navigation');
+                  onAnnounce(`Switched Vidya AI mode to ${t.label}.`, 'navigation');
                 }}
                 aria-pressed={selected}
-                className={`min-h-11 px-3 py-2 rounded-lg text-left text-xs border transition-colors cursor-pointer disabled:opacity-40 ${
+                className={`min-h-11 px-3.5 py-2 rounded-xl text-left text-xs border whitespace-nowrap shrink-0 transition-colors cursor-pointer disabled:opacity-40 ${
                   selected
                     ? mode === 'audio'
                       ? 'bg-teal-700 text-white border-teal-700 dark:bg-teal-400 dark:text-slate-950 font-semibold'
-                      : 'bg-blue-700 text-white border-blue-700 dark:bg-blue-500 dark:text-slate-950 font-semibold'
-                    : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                      : 'bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] border-[var(--vidya-primary)] font-semibold'
+                    : 'bg-[var(--vidya-surface)] border-[var(--vidya-border)] text-[var(--vidya-text)] hover:bg-[var(--vidya-surface-elevated)]'
                 }`}
               >
                 <span className="block font-semibold">{t.label}</span>
@@ -869,12 +1122,17 @@ export function AiStudyAssistant({
 
       {/* Sign-in gate notice when visitor is not authenticated */}
       {!user && (
-        <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="ai-signin-heading" className="space-y-3">
-          <h3 id="ai-signin-heading" className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
-            Sign in with your Student Account to use AI Teacher
+        <SurfacePanel
+          highContrast={highContrast}
+          as="section"
+          ariaLabelledBy="ai-signin-heading"
+          className="space-y-3 bg-[var(--vidya-surface)]"
+        >
+          <h3 id="ai-signin-heading" className="font-display text-base font-bold text-[var(--vidya-text)]">
+            Sign in with your Student Account to use Vidya AI
           </h3>
-          <p className="text-xs sm:text-sm text-slate-600 dark:text-slate-300">
-            AI conversations, image doubts, and study progress personalization are private to your authenticated student account.
+          <p className="text-xs sm:text-sm text-[var(--vidya-text-muted)]">
+            Conversations, photo &amp; camera doubts, and curriculum-grounded study notes are saved privately to your student account.
           </p>
           <Button variant="primary" onClick={onOpenProfile}>
             <UserCheck className="w-4 h-4" aria-hidden="true" />
@@ -884,20 +1142,20 @@ export function AiStudyAssistant({
       )}
 
       {user && (
-        <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+        <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
           {/* Conversation History Sidebar */}
-          <aside className="lg:col-span-4 space-y-3">
-            <SurfacePanel highContrast={highContrast} className="space-y-3">
+          <aside className={`lg:col-span-4 space-y-3 ${historyOpen ? 'block' : 'hidden lg:block'}`}>
+            <SurfacePanel highContrast={highContrast} className="space-y-3 bg-[var(--vidya-surface)]">
               <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                  <History className="w-4 h-4" aria-hidden="true" />
-                  <span>Conversation History ({conversations.length})</span>
+                <h3 className="font-display text-sm font-bold text-[var(--vidya-text)] flex items-center gap-1.5">
+                  <History className="w-4 h-4 text-[var(--vidya-primary)]" aria-hidden="true" />
+                  <span>Chat History ({conversations.length})</span>
                 </h3>
                 {conversations.length > 0 && (
                   <button
                     type="button"
                     onClick={() => setConfirmClearAll(true)}
-                    className="text-xs text-red-700 dark:text-red-400 hover:underline cursor-pointer"
+                    className="text-xs font-semibold text-red-700 dark:text-red-400 hover:underline cursor-pointer"
                   >
                     Clear All
                   </button>
@@ -905,9 +1163,13 @@ export function AiStudyAssistant({
               </div>
 
               {confirmClearAll && (
-                <div role="alertdialog" aria-label="Confirm clearing chat history" className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-2.5 space-y-2 text-xs">
-                  <p className="text-red-900 dark:text-red-200">
-                    Delete all saved AI Teacher conversations?
+                <div
+                  role="alertdialog"
+                  aria-label="Confirm clearing chat history"
+                  className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 space-y-2 text-xs"
+                >
+                  <p className="text-red-900 dark:text-red-200 font-medium">
+                    Delete all saved Vidya AI conversations?
                   </p>
                   <div className="flex gap-2">
                     <Button variant="primary" onClick={() => void handleClearAllConversations()}>
@@ -921,42 +1183,127 @@ export function AiStudyAssistant({
               )}
 
               {conversations.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No saved AI conversations yet. Ask your first question to start a history thread.
+                <p className="text-xs text-[var(--vidya-text-muted)]">
+                  No saved conversations yet. Start asking questions to build your study history.
                 </p>
               ) : (
-                <ul className="space-y-2 max-h-80 overflow-y-auto pr-1">
+                <ul className="space-y-2 max-h-96 overflow-y-auto pr-1">
                   {conversations.map((conv) => {
                     const active = conv.id === activeConversationId;
+                    const isRenaming = renamingConvId === conv.id;
+                    const isConfirmingDelete = confirmDeleteConvId === conv.id;
+
                     return (
                       <li
                         key={conv.id}
-                        className={`rounded-lg border p-2.5 text-xs flex items-start justify-between gap-2 ${
+                        className={`rounded-xl border p-2.5 text-xs space-y-2 transition-colors ${
                           active
-                            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-400'
-                            : 'border-slate-200 dark:border-slate-800'
+                            ? 'border-[var(--vidya-primary)] bg-blue-50/70 dark:bg-blue-950/30'
+                            : 'border-[var(--vidya-border)] bg-[var(--vidya-surface)]'
                         }`}
                       >
-                        <button
-                          type="button"
-                          onClick={() => setActiveConversationId(conv.id)}
-                          className="text-left flex-1 min-w-0 cursor-pointer"
-                        >
-                          <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                            {conv.title}
-                          </p>
-                          <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
-                            Class {conv.context.classLevel} · {conv.messages.length} messages
-                          </p>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteConversation(conv.id)}
-                          aria-label={`Delete conversation ${conv.title}`}
-                          className="p-1 text-slate-500 hover:text-red-700 cursor-pointer shrink-0"
-                        >
-                          <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                        </button>
+                        {isRenaming ? (
+                          <div className="flex items-center gap-1.5">
+                            <input
+                              type="text"
+                              value={renameDraft}
+                              onChange={(e) => setRenameDraft(e.target.value)}
+                              onKeyDown={(e) => {
+                                if (e.key === 'Enter') void handleRenameSubmit(conv.id);
+                                if (e.key === 'Escape') setRenamingConvId('');
+                              }}
+                              aria-label="New conversation title"
+                              autoFocus
+                              maxLength={120}
+                              className="flex-1 min-w-0 min-h-9 px-2.5 py-1 rounded-lg border border-[var(--vidya-primary)] bg-[var(--vidya-surface)] text-xs"
+                            />
+                            <button
+                              type="button"
+                              onClick={() => void handleRenameSubmit(conv.id)}
+                              aria-label="Save conversation name"
+                              className="min-h-9 min-w-9 rounded-lg bg-[var(--vidya-primary)] text-white inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => setRenamingConvId('')}
+                              aria-label="Cancel rename"
+                              className="min-h-9 min-w-9 rounded-lg border border-[var(--vidya-border)] inline-flex items-center justify-center cursor-pointer"
+                            >
+                              <X className="w-3.5 h-3.5" aria-hidden="true" />
+                            </button>
+                          </div>
+                        ) : (
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setActiveConversationId(conv.id);
+                                setHistoryOpen(false);
+                              }}
+                              className="text-left flex-1 min-w-0 cursor-pointer"
+                            >
+                              <p className="font-semibold text-[var(--vidya-text)] truncate">
+                                {conv.title}
+                              </p>
+                              <p className="text-[11px] text-[var(--vidya-text-muted)] mt-0.5">
+                                Class {conv.context.classLevel} · {conv.messages.length} msgs
+                              </p>
+                            </button>
+                            <div className="flex items-center gap-1 shrink-0">
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setRenamingConvId(conv.id);
+                                  setRenameDraft(conv.title);
+                                  setConfirmDeleteConvId('');
+                                }}
+                                aria-label={`Rename conversation ${conv.title}`}
+                                title="Rename"
+                                className="min-h-8 min-w-8 rounded-lg text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] hover:text-[var(--vidya-text)] inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setConfirmDeleteConvId(isConfirmingDelete ? '' : conv.id);
+                                  setRenamingConvId('');
+                                }}
+                                aria-label={`Delete conversation ${conv.title}`}
+                                title="Delete"
+                                className="min-h-8 min-w-8 rounded-lg text-[var(--vidya-text-muted)] hover:text-red-700 dark:hover:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40 inline-flex items-center justify-center cursor-pointer"
+                              >
+                                <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        {isConfirmingDelete && (
+                          <div className="flex items-center justify-between gap-2 pt-1.5 border-t border-[var(--vidya-border)]">
+                            <span className="text-[11px] text-red-700 dark:text-red-300 font-medium">
+                              Delete this chat?
+                            </span>
+                            <div className="flex gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteConversation(conv.id)}
+                                className="px-2.5 py-1 rounded-lg bg-red-600 text-white text-[11px] font-semibold cursor-pointer"
+                              >
+                                Delete
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDeleteConvId('')}
+                                className="px-2.5 py-1 rounded-lg border border-[var(--vidya-border)] text-[11px] font-semibold cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        )}
                       </li>
                     );
                   })}
@@ -965,28 +1312,28 @@ export function AiStudyAssistant({
             </SurfacePanel>
 
             {/* Grounding Snapshot */}
-            <SurfacePanel highContrast={highContrast} className="space-y-2 text-xs">
-              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-1.5">
-                <BookOpen className="w-4 h-4" aria-hidden="true" />
-                <span>Verified Material Available</span>
+            <SurfacePanel highContrast={highContrast} className="space-y-2 text-xs bg-[var(--vidya-surface)]">
+              <h3 className="font-display text-sm font-bold text-[var(--vidya-text)] flex items-center gap-1.5">
+                <BookOpen className="w-4 h-4 text-[var(--vidya-secondary)]" aria-hidden="true" />
+                <span>Curriculum Grounding</span>
               </h3>
-              <p className="text-slate-600 dark:text-slate-300">
+              <p className="text-[var(--vidya-text-muted)]">
                 Notes: <strong>{filteredNotes.length}</strong> · PDFs/OCR:{' '}
                 <strong>{pdfDocuments.length}</strong> · Verified PYQs:{' '}
                 <strong>{filteredPyqs.length}</strong>
               </p>
-              <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                Responses prefer verified VidyaSetu content and clearly label general knowledge or AI-generated study aids.
+              <p className="text-[11px] text-[var(--vidya-text-muted)]">
+                Vidya AI prioritizes verified syllabus sources and clearly distinguishes general educational explanations.
               </p>
             </SurfacePanel>
           </aside>
 
-          {/* Main Teacher Workspace & Prompt Composer */}
-          <div className="lg:col-span-8 space-y-4">
+          {/* Main Chat Stream + Bottom-Pinned Smart Composer */}
+          <div className="lg:col-span-8 flex flex-col gap-3">
             {/* Tool-specific options panel */}
             {toolMode === 'notes_generator' && (
-              <SurfacePanel highContrast={highContrast} className="space-y-2">
-                <p className="text-xs font-semibold text-slate-800 dark:text-slate-200">
+              <SurfacePanel highContrast={highContrast} className="space-y-2 bg-[var(--vidya-surface)]">
+                <p className="text-xs font-semibold text-[var(--vidya-text)]">
                   AI Notes Format (Labeled AI-Generated until admin review)
                 </p>
                 <div className="flex flex-wrap gap-2">
@@ -995,10 +1342,10 @@ export function AiStudyAssistant({
                       key={nf.id}
                       type="button"
                       onClick={() => setNotesFormat(nf.id)}
-                      className={`min-h-10 px-3 py-1.5 rounded-lg text-xs border cursor-pointer ${
+                      className={`min-h-10 px-3 py-1.5 rounded-xl text-xs border cursor-pointer ${
                         notesFormat === nf.id
-                          ? 'bg-slate-900 text-white border-slate-900 dark:bg-slate-100 dark:text-slate-950 font-semibold'
-                          : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
+                          ? 'bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] border-[var(--vidya-primary)] font-semibold'
+                          : 'border-[var(--vidya-border)] text-[var(--vidya-text)] hover:bg-[var(--vidya-surface-elevated)]'
                       }`}
                     >
                       {nf.label}
@@ -1009,7 +1356,7 @@ export function AiStudyAssistant({
             )}
 
             {toolMode === 'practice_generator' && (
-              <SurfacePanel highContrast={highContrast} className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <SurfacePanel highContrast={highContrast} className="grid grid-cols-1 sm:grid-cols-2 gap-3 bg-[var(--vidya-surface)]">
                 <div>
                   <label htmlFor="ai-practice-type" className="block text-xs font-semibold mb-1">
                     Question Type
@@ -1018,7 +1365,7 @@ export function AiStudyAssistant({
                     id="ai-practice-type"
                     value={practiceType}
                     onChange={(e) => setPracticeType(e.target.value as AiPracticeQuestionType)}
-                    className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
                   >
                     {PRACTICE_TYPES.map((pt) => (
                       <option key={pt.id} value={pt.id}>
@@ -1035,7 +1382,7 @@ export function AiStudyAssistant({
                     id="ai-practice-diff"
                     value={difficulty}
                     onChange={(e) => setDifficulty(e.target.value as DifficultyLevel)}
-                    className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
                   >
                     <option value="easy">Easy</option>
                     <option value="medium">Medium</option>
@@ -1046,15 +1393,15 @@ export function AiStudyAssistant({
             )}
 
             {toolMode === 'question_explainer' && (
-              <SurfacePanel highContrast={highContrast} className="space-y-2">
-                <label htmlFor="ai-pyq-select" className="block text-xs font-semibold text-slate-800 dark:text-slate-200">
-                  Select Published PYQ to Explain (or paste your own question below)
+              <SurfacePanel highContrast={highContrast} className="space-y-2 bg-[var(--vidya-surface)]">
+                <label htmlFor="ai-pyq-select" className="block text-xs font-semibold text-[var(--vidya-text)]">
+                  Select Published PYQ to Explain (or type your question below)
                 </label>
                 <select
                   id="ai-pyq-select"
                   value={selectedPyqId}
                   onChange={(e) => setSelectedPyqId(e.target.value)}
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
                 >
                   <option value="">-- Choose a verified PYQ --</option>
                   {filteredPyqs.map((q) => (
@@ -1067,7 +1414,7 @@ export function AiStudyAssistant({
             )}
 
             {toolMode === 'doubt_solver' && (
-              <SurfacePanel highContrast={highContrast} className="space-y-3">
+              <SurfacePanel highContrast={highContrast} className="space-y-3 bg-[var(--vidya-surface)]">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
                   <div>
                     <label htmlFor="ai-ref-note" className="block text-xs font-semibold mb-1">
@@ -1077,7 +1424,7 @@ export function AiStudyAssistant({
                       id="ai-ref-note"
                       value={selectedNoteId}
                       onChange={(e) => setSelectedNoteId(e.target.value)}
-                      className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                      className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
                     >
                       <option value="">None selected</option>
                       {filteredNotes.map((n) => (
@@ -1087,189 +1434,71 @@ export function AiStudyAssistant({
                       ))}
                     </select>
                   </div>
-
                   <div>
-                    <label htmlFor="ai-image-upload" className="block text-xs font-semibold mb-1">
-                      Upload Doubt Photo (PNG/JPEG/WebP, max 3 MB)
+                    <label htmlFor="ai-pasted-material" className="block text-xs font-semibold mb-1">
+                      Pasted Excerpt / Context
                     </label>
-                    <div className="flex items-center gap-2">
-                      <label className="inline-flex items-center gap-2 min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800">
-                        <ImagePlus className="w-4 h-4" aria-hidden="true" />
-                        <span>{imagePreview ? imagePreview.fileName : 'Choose Image'}</span>
-                        <input
-                          id="ai-image-upload"
-                          type="file"
-                          accept="image/png,image/jpeg,image/webp"
-                          disabled={aiStatus ? !aiStatus.allowImageDoubts : false}
-                          onChange={(e) => handleImageSelect(e.target.files?.[0])}
-                          className="sr-only"
-                        />
-                      </label>
-                      {imagePreview && (
-                        <button
-                          type="button"
-                          onClick={() => setImagePreview(null)}
-                          aria-label="Remove attached image"
-                          className="p-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs cursor-pointer"
-                        >
-                          <X className="w-4 h-4" aria-hidden="true" />
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                </div>
-
-                {imagePreview && (
-                  <div className="flex items-center gap-3">
-                    <img
-                      src={imagePreview.dataUrl}
-                      alt="Uploaded student doubt"
-                      className="h-20 w-auto rounded-lg border border-slate-300 dark:border-slate-700 object-contain"
+                    <input
+                      id="ai-pasted-material"
+                      type="text"
+                      value={pastedMaterial}
+                      onChange={(e) => setPastedMaterial(e.target.value)}
+                      placeholder="Paste a paragraph, formula, or textbook line..."
+                      className="w-full min-h-11 px-3 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs"
                     />
-                    <span className="text-xs text-slate-600 dark:text-slate-400">
-                      Ready to analyze. If text is unclear, the AI Teacher will ask for a clearer photo.
-                    </span>
                   </div>
-                )}
-
-                <div>
-                  <label htmlFor="ai-pasted-material" className="block text-xs font-semibold mb-1">
-                    Pasted Question or Study Excerpt (Optional)
-                  </label>
-                  <textarea
-                    id="ai-pasted-material"
-                    rows={2}
-                    value={pastedMaterial}
-                    onChange={(e) => setPastedMaterial(e.target.value)}
-                    placeholder="Paste a textbook paragraph, formula, or problem here..."
-                    className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
                 </div>
               </SurfacePanel>
             )}
 
-            {/* Prompt Input + Explicit Voice Doubt Button */}
-            <SurfacePanel highContrast={highContrast} as="section" ariaLabelledBy="ai-composer-heading" className="space-y-3">
-              <h3 id="ai-composer-heading" className="sr-only">
-                Ask VidyaSetu AI Teacher
-              </h3>
-              <form onSubmit={handleFormSubmit} className="space-y-3">
-                <div>
-                  <label htmlFor="ai-prompt-input" className="block text-xs font-semibold text-slate-800 dark:text-slate-200 mb-1">
-                    {language === 'hi'
-                      ? 'अपना प्रश्न या विषय यहाँ लिखें (हिन्दी या English)'
-                      : 'Ask your question, concept, or instruction'}
-                  </label>
-                  <textarea
-                    id="ai-prompt-input"
-                    rows={3}
-                    value={promptInput}
-                    onChange={(e) => setPromptInput(e.target.value)}
-                    maxLength={aiStatus?.maxPromptChars || 3500}
-                    placeholder={
-                      toolMode === 'notes_generator'
-                        ? 'Optional focus area (or leave blank to generate notes for the selected chapter)...'
-                        : toolMode === 'practice_generator'
-                        ? 'Optional topic focus (or leave blank to generate chapter practice questions)...'
-                        : language === 'hi'
-                        ? 'उदाहरण: कूलॉम का नियम सरल उदाहरण सहित समझाएँ...'
-                        : 'Example: Explain Gauss Law step by step with an exam example...'
-                    }
-                    className="w-full px-3 py-2.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm"
-                  />
-                </div>
-
-                {voiceFeedback && (
-                  <p role="status" className="text-xs text-teal-800 dark:text-teal-300">
-                    {voiceFeedback}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Button
-                      type="button"
-                      variant={voiceListening ? 'primary' : 'secondary'}
-                      onClick={handleToggleVoiceDoubt}
-                    >
-                      {voiceListening ? (
-                        <>
-                          <MicOff className="w-4 h-4" aria-hidden="true" />
-                          <span>Stop Voice Input</span>
-                        </>
-                      ) : (
-                        <>
-                          <Mic className="w-4 h-4" aria-hidden="true" />
-                          <span>Ask by Voice</span>
-                        </>
-                      )}
-                    </Button>
-                    {busy && (
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        onClick={() => abortRef.current?.abort()}
-                      >
-                        <X className="w-4 h-4" aria-hidden="true" />
-                        <span>Cancel Request</span>
-                      </Button>
-                    )}
+            {/* Chat Stream Area */}
+            <div className="space-y-4 min-h-[260px]" aria-live="polite">
+              {displayedMessages.length === 0 ? (
+                <SurfacePanel
+                  highContrast={highContrast}
+                  className="bg-[var(--vidya-surface)] py-8 px-4 sm:px-6 text-center space-y-5"
+                >
+                  <div className="w-12 h-12 rounded-2xl bg-blue-50 dark:bg-blue-950/60 text-[var(--vidya-primary)] mx-auto flex items-center justify-center">
+                    <Sparkles className="w-6 h-6" aria-hidden="true" />
+                  </div>
+                  <div className="space-y-1.5 max-w-lg mx-auto">
+                    <h3 className="font-display text-lg font-bold text-[var(--vidya-text)]">
+                      {language === 'hi'
+                        ? 'Vidya AI के साथ अपनी पढ़ाई शुरू करें'
+                        : 'What would you like to master today?'}
+                    </h3>
+                    <p className="text-xs sm:text-sm text-[var(--vidya-text-muted)]">
+                      {language === 'hi'
+                        ? 'प्रश्न पूछें, किताब का फोटो अपलोड करें, कैमरा से स्कैन करें, या सूत्र और कोड चरण-दर-चरण समझें।'
+                        : 'Ask a concept question, upload study photos or camera captures, or generate syllabus-aligned notes and practice problems.'}
+                    </p>
                   </div>
 
-                  <Button
-                    type="submit"
-                    variant={mode === 'audio' ? 'audio' : 'primary'}
-                    disabled={busy || (aiStatus ? !aiStatus.aiEnabled || !aiStatus.configured : false)}
-                  >
-                    {busy ? (
-                      <>
-                        <Loader2 className="w-4 h-4 animate-spin" aria-hidden="true" />
-                        <span>Thinking...</span>
-                      </>
-                    ) : (
-                      <>
-                        <Send className="w-4 h-4" aria-hidden="true" />
-                        <span>Ask AI Teacher</span>
-                      </>
-                    )}
-                  </Button>
-                </div>
-              </form>
-
-              {requestError && (
-                <div role="alert" className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 dark:text-red-200">
-                  <span>{requestError}</span>
-                  {lastFailedRequest && (
-                    <Button
-                      variant="secondary"
-                      onClick={() => void submitToAiTeacher(lastFailedRequest.prompt, lastFailedRequest.tool)}
-                    >
-                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Retry</span>
-                    </Button>
-                  )}
-                </div>
-              )}
-
-              {reportNotice && (
-                <div role="status" className="rounded-lg border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2">
-                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{reportNotice}</span>
-                </div>
-              )}
-            </SurfacePanel>
-
-            {/* Chat & Teacher Explanation Stream */}
-            {displayedMessages.length === 0 ? (
-              <EmptyState
-                icon={<Sparkles className="w-5 h-5" />}
-                readinessLabel={`AI Teacher Ready · ${language === 'hi' ? 'हिन्दी' : 'English'}`}
-                title="Start Learning with VidyaSetu AI Teacher"
-                description="Choose a tool above, enter a concept or doubt, or generate revision notes grounded in your board curriculum."
-              />
-            ) : (
-              <div className="space-y-4" aria-live="polite">
-                {displayedMessages.map((msg) => {
+                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 text-left max-w-2xl mx-auto">
+                    {STARTER_SUGGESTIONS.map((s) => (
+                      <button
+                        key={s.label}
+                        type="button"
+                        onClick={() =>
+                          void submitToAiTeacher(
+                            language === 'hi' ? s.promptHi : s.promptEn,
+                            'chat'
+                          )
+                        }
+                        className="p-3 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface-elevated)] hover:border-[var(--vidya-primary)] text-xs transition-colors cursor-pointer space-y-1"
+                      >
+                        <p className="font-semibold text-[var(--vidya-text)]">
+                          {language === 'hi' ? s.hiLabel : s.label}
+                        </p>
+                        <p className="text-[11px] text-[var(--vidya-text-muted)] line-clamp-2">
+                          {language === 'hi' ? s.promptHi : s.promptEn}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                </SurfacePanel>
+              ) : (
+                displayedMessages.map((msg, msgIdx) => {
                   const isTrackActive = audioState.activeTrackId === `ai-msg-${msg.id}`;
                   const isPlaying = isTrackActive && audioState.status === 'playing';
                   const isPaused = isTrackActive && audioState.status === 'paused';
@@ -1277,53 +1506,57 @@ export function AiStudyAssistant({
 
                   if (msg.role === 'student') {
                     return (
-                      <div
-                        key={msg.id}
-                        className="rounded-xl border border-blue-200 dark:border-blue-900 bg-blue-50/60 dark:bg-blue-950/30 p-4 space-y-1"
-                      >
-                        <p className="text-[11px] font-mono uppercase text-blue-800 dark:text-blue-300">
-                          Student ({msg.toolMode.replace(/_/g, ' ')})
-                          {msg.hasImageAttachment ? ' · With Image Attachment' : ''}
-                        </p>
-                        <p className="text-sm text-slate-900 dark:text-slate-100 whitespace-pre-wrap">
-                          {msg.text}
-                        </p>
+                      <div key={msg.id} className="flex justify-end vidya-msg-enter">
+                        <div className="max-w-[88%] sm:max-w-[78%] rounded-2xl rounded-br-sm bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] px-4 py-3 shadow-xs space-y-1.5">
+                          {(msg.hasImageAttachment || msg.toolMode !== 'chat') && (
+                            <div className="flex flex-wrap items-center gap-2 text-[11px] opacity-90">
+                              <span>{msg.toolMode.replace(/_/g, ' ')}</span>
+                              {msg.hasImageAttachment && (
+                                <span className="inline-flex items-center gap-1">
+                                  <ImageIcon className="w-3 h-3" aria-hidden="true" />
+                                  {msg.imageCount && msg.imageCount > 1
+                                    ? `${msg.imageCount} images`
+                                    : 'Image attached'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          <p className="text-sm whitespace-pre-wrap leading-relaxed select-text">
+                            {msg.text}
+                          </p>
+                        </div>
                       </div>
                     );
                   }
 
                   return (
-                    <SurfacePanel key={msg.id} highContrast={highContrast} className="space-y-3">
-                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-2">
+                    <SurfacePanel
+                      key={msg.id}
+                      highContrast={highContrast}
+                      className="space-y-3 bg-[var(--vidya-surface)] vidya-msg-enter"
+                    >
+                      {/* Assistant Message Header & Actions */}
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--vidya-border)] pb-2.5">
                         <div className="flex flex-wrap items-center gap-2">
-                          <span className="text-xs font-bold text-slate-900 dark:text-slate-100">
-                            VidyaSetu AI Teacher
-                          </span>
-                          {meta && (
-                            <span
-                              className={`px-2 py-0.5 rounded border text-[11px] font-mono ${
-                                meta.sourceClassification === 'verified_vidyasetu'
-                                  ? 'border-emerald-300 bg-emerald-50 text-emerald-800 dark:bg-emerald-950/40 dark:text-emerald-300 dark:border-emerald-800'
-                                  : meta.isOutOfSyllabus
-                                  ? 'border-amber-300 bg-amber-50 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300 dark:border-amber-800'
-                                  : 'border-blue-300 bg-blue-50 text-blue-800 dark:bg-blue-950/40 dark:text-blue-300 dark:border-blue-800'
-                              }`}
-                            >
-                              {meta.contentLabel}
+                          <div className="w-7 h-7 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[var(--vidya-primary)] flex items-center justify-center shrink-0">
+                            <Sparkles className="w-4 h-4" aria-hidden="true" />
+                          </div>
+                          <div>
+                            <span className="text-xs font-bold text-[var(--vidya-text)] block leading-tight">
+                              Vidya AI
                             </span>
-                          )}
-                          {isTrackActive && (audioState.status === 'playing' || audioState.status === 'paused') && (
-                            <span
-                              role="status"
-                              className={`px-2 py-0.5 rounded font-mono text-[11px] ${
-                                audioState.status === 'playing'
-                                  ? 'bg-teal-100 text-teal-800 dark:bg-teal-950/60 dark:text-teal-300'
-                                  : 'bg-amber-100 text-amber-800 dark:bg-amber-950/60 dark:text-amber-300'
-                              }`}
-                            >
-                              {audioState.status === 'playing' ? 'Playing Audio' : 'Paused'}
-                            </span>
-                          )}
+                            {meta && (
+                              <span className="text-[11px] text-[var(--vidya-text-muted)] block leading-tight">
+                                {meta.contentLabel}
+                              </span>
+                            )}
+                          </div>
+                          {isTrackActive &&
+                            (audioState.status === 'playing' || audioState.status === 'paused') && (
+                              <span role="status" className="text-[11px] font-mono text-[var(--vidya-secondary)]">
+                                · {audioState.status === 'playing' ? 'Reading Aloud' : 'Paused'}
+                              </span>
+                            )}
                         </div>
 
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -1342,7 +1575,7 @@ export function AiStudyAssistant({
                               ) : (
                                 <Button variant="audio" onClick={() => handleSpeakMessage(msg)}>
                                   <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                                  <span>Read Aloud</span>
+                                  <span>Listen</span>
                                 </Button>
                               )}
                               {isTrackActive && (
@@ -1360,20 +1593,32 @@ export function AiStudyAssistant({
                             </>
                           )}
                           <Button variant="secondary" onClick={() => void handleCopyMessage(msg)}>
-                            <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            {copiedId === msg.id ? (
+                              <Check className="w-3.5 h-3.5 text-emerald-600" aria-hidden="true" />
+                            ) : (
+                              <Copy className="w-3.5 h-3.5" aria-hidden="true" />
+                            )}
                             <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                          </Button>
+                          <Button
+                            variant="secondary"
+                            disabled={busy}
+                            onClick={() => handleRegenerateMessage(msgIdx)}
+                          >
+                            <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Regenerate</span>
                           </Button>
                           <Button variant="secondary" onClick={() => void handleBookmarkMessage(msg)}>
                             <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>{bookmarkedMsgIds[msg.id] ? 'Bookmarked' : 'Bookmark'}</span>
+                            <span>{bookmarkedMsgIds[msg.id] ? 'Saved' : 'Bookmark'}</span>
                           </Button>
                           <button
                             type="button"
                             onClick={() =>
                               setReportingMsgId((prev) => (prev === msg.id ? '' : msg.id))
                             }
-                            aria-label="Report inaccurate AI answer"
-                            className="min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 text-xs text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800 inline-flex items-center gap-1 cursor-pointer"
+                            aria-label="Report inaccurate Vidya AI answer"
+                            className="min-h-10 px-2.5 py-1.5 rounded-xl border border-[var(--vidya-border)] text-xs text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] inline-flex items-center gap-1 cursor-pointer"
                           >
                             <Flag className="w-3.5 h-3.5" aria-hidden="true" />
                             <span>Report</span>
@@ -1382,41 +1627,49 @@ export function AiStudyAssistant({
                       </div>
 
                       {meta?.imageReadable === false && (
-                        <div role="alert" className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
+                        <div
+                          role="alert"
+                          className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
+                        >
                           <strong>Image Clarity Notice:</strong>{' '}
                           {meta.imageReadabilityNote ||
-                            'This image could not be read reliably. Please upload a sharper photo or type the question.'}
+                            'This image could not be read reliably. Capture a sharper photo or type the question.'}
                         </div>
                       )}
 
                       {meta?.isOutOfSyllabus && (
-                        <div role="status" className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200">
-                          <strong>Out-of-Syllabus Additional Information:</strong>{' '}
+                        <div
+                          role="status"
+                          className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 p-3 text-xs text-amber-900 dark:text-amber-200"
+                        >
+                          <strong>General Knowledge Notice:</strong>{' '}
                           {meta.syllabusNotice ||
-                            'This question appears outside the selected board/class/chapter syllabus. Treated as general educational knowledge.'}
+                            'This question falls outside the selected board/class/chapter syllabus.'}
                         </div>
                       )}
 
                       {!meta?.isOutOfSyllabus && meta?.syllabusNotice && (
-                        <p className="text-xs text-slate-600 dark:text-slate-400 italic">
+                        <p className="text-xs text-[var(--vidya-text-muted)] italic">
                           {meta.syllabusNotice}
                         </p>
                       )}
 
-                      {/* Main Answer Prose */}
-                      <div className="text-sm text-slate-800 dark:text-slate-200 whitespace-pre-wrap leading-relaxed">
-                        {msg.text}
-                      </div>
+                      {/* Rich Formatted Markdown, Math, Code & Table Response */}
+                      <VidyaMarkdownRenderer
+                        markdown={msg.text}
+                        isHindi={language === 'hi'}
+                        onAskAboutSelection={handleAskAboutSelection}
+                      />
 
                       {/* Structured Teacher Breakdown */}
                       {meta?.structured && (
-                        <div className="space-y-2.5 pt-2 border-t border-slate-200 dark:border-slate-800 text-xs">
+                        <div className="space-y-2.5 pt-3 border-t border-[var(--vidya-border)] text-xs">
                           {meta.structured.formulas && meta.structured.formulas.length > 0 && (
-                            <div className="rounded-lg bg-slate-100 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 p-3 space-y-1">
-                              <p className="font-semibold text-slate-900 dark:text-slate-100">
-                                Important Formulas
+                            <div className="rounded-xl bg-[var(--vidya-surface-elevated)] border border-[var(--vidya-border)] p-3 space-y-1.5">
+                              <p className="font-semibold text-[var(--vidya-text)]">
+                                Key Formulas
                               </p>
-                              <ul className="font-mono space-y-1">
+                              <ul className="font-mono space-y-1 text-[var(--vidya-text)]">
                                 {meta.structured.formulas.map((f, i) => (
                                   <li key={i}>{f}</li>
                                 ))}
@@ -1425,20 +1678,20 @@ export function AiStudyAssistant({
                           )}
 
                           {meta.structured.accessibleDiagramDescription && (
-                            <div className="rounded-lg bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 p-3">
+                            <div className="rounded-xl bg-teal-50/70 dark:bg-teal-950/30 border border-teal-200 dark:border-teal-800 p-3">
                               <p className="font-semibold text-teal-900 dark:text-teal-200">
                                 Accessible Diagram Description
                               </p>
-                              <p className="mt-1 text-teal-900 dark:text-teal-100">
+                              <p className="mt-1 text-teal-900 dark:text-teal-100 leading-relaxed">
                                 {meta.structured.accessibleDiagramDescription}
                               </p>
                             </div>
                           )}
 
                           {meta.structured.shortSummary && (
-                            <div className="rounded-lg bg-slate-50 dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3">
-                              <p className="font-semibold">Quick Revision Summary</p>
-                              <p className="mt-0.5 text-slate-700 dark:text-slate-300">
+                            <div className="rounded-xl bg-[var(--vidya-surface-elevated)] border border-[var(--vidya-border)] p-3">
+                              <p className="font-semibold text-[var(--vidya-text)]">Quick Revision Summary</p>
+                              <p className="mt-0.5 text-[var(--vidya-text-muted)] leading-relaxed">
                                 {meta.structured.shortSummary}
                               </p>
                             </div>
@@ -1448,7 +1701,7 @@ export function AiStudyAssistant({
 
                       {/* Generated Practice Questions */}
                       {meta?.generatedQuestions && meta.generatedQuestions.length > 0 && (
-                        <div className="space-y-3 pt-2 border-t border-slate-200 dark:border-slate-800">
+                        <div className="space-y-3 pt-3 border-t border-[var(--vidya-border)]">
                           <p className="text-xs font-bold uppercase tracking-wide text-amber-800 dark:text-amber-300 flex items-center gap-1.5">
                             <HelpCircle className="w-4 h-4" aria-hidden="true" />
                             <span>AI-Generated Practice Questions (Not Official PYQs)</span>
@@ -1456,18 +1709,18 @@ export function AiStudyAssistant({
                           {meta.generatedQuestions.map((gq, qIdx) => (
                             <div
                               key={gq.id}
-                              className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-2 text-xs"
+                              className="rounded-xl border border-[var(--vidya-border)] p-3 space-y-2 text-xs"
                             >
                               <div className="flex flex-wrap items-center justify-between gap-2">
-                                <span className="font-semibold text-slate-900 dark:text-slate-100">
+                                <span className="font-semibold text-[var(--vidya-text)]">
                                   Practice Q{qIdx + 1}: {gq.questionText}
                                 </span>
-                                <span className="px-2 py-0.5 rounded border border-slate-300 dark:border-slate-700 font-mono text-[11px]">
+                                <span className="font-mono text-[11px] text-[var(--vidya-text-muted)]">
                                   {gq.difficulty} · {gq.questionType}
                                 </span>
                               </div>
                               {gq.options.length > 0 && (
-                                <ul className="space-y-1 pl-3 list-disc text-slate-700 dark:text-slate-300">
+                                <ul className="space-y-1 pl-4 list-disc text-[var(--vidya-text-muted)]">
                                   {gq.options.map((opt, oi) => (
                                     <li key={oi}>
                                       {String.fromCharCode(65 + oi)}) {opt}
@@ -1476,21 +1729,18 @@ export function AiStudyAssistant({
                                 </ul>
                               )}
                               <details className="pt-1">
-                                <summary className="cursor-pointer font-semibold text-blue-700 dark:text-blue-400">
+                                <summary className="cursor-pointer font-semibold text-[var(--vidya-primary)]">
                                   Show Answer &amp; Explanation
                                 </summary>
-                                <div className="mt-2 space-y-1 text-slate-700 dark:text-slate-300">
+                                <div className="mt-2 space-y-1 text-[var(--vidya-text-muted)]">
                                   <p>
                                     <strong>Answer:</strong> {gq.correctAnswer}
                                   </p>
                                   <p>
                                     <strong>Explanation:</strong> {gq.explanation}
                                   </p>
-                                  <p className="text-[11px] text-slate-500">
+                                  <p className="text-[11px] opacity-80">
                                     Concept: {gq.concept} · {gq.relatedChapterOrTopic}
-                                    {gq.isSubjectiveModelFeedback
-                                      ? ' · Subjective guidance is model feedback, not officially graded marks.'
-                                      : ''}
                                   </p>
                                 </div>
                               </details>
@@ -1501,13 +1751,13 @@ export function AiStudyAssistant({
 
                       {/* Verified Sources Footer */}
                       {meta?.verifiedSourcesUsed && meta.verifiedSourcesUsed.length > 0 && (
-                        <div className="pt-2 border-t border-slate-200 dark:border-slate-800 text-[11px] text-slate-600 dark:text-slate-400 flex flex-wrap items-center gap-1.5">
+                        <div className="pt-2.5 border-t border-[var(--vidya-border)] text-[11px] text-[var(--vidya-text-muted)] flex flex-wrap items-center gap-1.5">
                           <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                          <span>Verified VidyaSetu Sources Referenced:</span>
+                          <span>Verified Sources:</span>
                           {meta.verifiedSourcesUsed.map((src) => (
                             <span
                               key={`${src.type}-${src.id}`}
-                              className="px-2 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-slate-800 dark:text-slate-200"
+                              className="px-2 py-0.5 rounded-md bg-[var(--vidya-surface-elevated)] text-[var(--vidya-text)]"
                             >
                               {src.title}
                             </span>
@@ -1517,7 +1767,7 @@ export function AiStudyAssistant({
 
                       {/* Report Inaccurate Response Inline Drawer */}
                       {reportingMsgId === msg.id && (
-                        <div className="rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2 text-xs">
+                        <div className="rounded-xl border border-amber-300 dark:border-amber-800 bg-amber-50/70 dark:bg-amber-950/30 p-3 space-y-2 text-xs">
                           <label htmlFor={`report-reason-${msg.id}`} className="block font-semibold">
                             Describe what looks inaccurate or needs syllabus verification:
                           </label>
@@ -1526,8 +1776,8 @@ export function AiStudyAssistant({
                             type="text"
                             value={reportReason}
                             onChange={(e) => setReportReason(e.target.value)}
-                            placeholder="e.g., Formula sign is incorrect or does not match UP Board chapter"
-                            className="w-full min-h-10 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950"
+                            placeholder="e.g., Formula sign is incorrect or does not match board chapter"
+                            className="w-full min-h-10 px-3 py-1.5 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)]"
                           />
                           <div className="flex gap-2">
                             <Button
@@ -1551,40 +1801,144 @@ export function AiStudyAssistant({
                       )}
                     </SurfacePanel>
                   );
-                })}
+                })
+              )}
 
-                {/* Personalized Quick Follow-up Actions */}
-                <SurfacePanel highContrast={highContrast} className="space-y-2">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                    Personalized Follow-up Actions
-                  </p>
-                  <div className="flex flex-wrap gap-2">
-                    {(
-                      [
-                        ['explain_simpler', 'Explain More Simply'],
-                        ['another_example', 'Give Another Example'],
-                        ['step_by_step', 'Explain Step by Step'],
-                        ['summarize_topic', 'Summarize This Topic'],
-                        ['give_practice_questions', 'Give Practice Questions'],
-                        ['explain_my_mistake', 'Explain My Mistake'],
-                      ] as Array<[AiFollowUpIntent, string]>
-                    ).map(([intent, label]) => (
-                      <Button
-                        key={intent}
-                        variant="secondary"
-                        disabled={busy}
-                        onClick={() => handleFollowUp(intent)}
-                      >
-                        {label}
-                      </Button>
-                    ))}
+              {/* Honest Active Request Indicator */}
+              {busy && (
+                <div
+                  role="status"
+                  className="rounded-2xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] px-4 py-3.5 flex items-center gap-3 text-xs sm:text-sm text-[var(--vidya-text-muted)] vidya-msg-enter"
+                >
+                  <div className="flex items-center gap-1" aria-hidden="true">
+                    <span className="w-2 h-2 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot" />
+                    <span
+                      className="w-2 h-2 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot"
+                      style={{ animationDelay: '180ms' }}
+                    />
+                    <span
+                      className="w-2 h-2 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot"
+                      style={{ animationDelay: '360ms' }}
+                    />
                   </div>
-                </SurfacePanel>
-              </div>
-            )}
+                  <span>Vidya AI is analyzing and preparing your answer...</span>
+                </div>
+              )}
+
+              {/* Personalized Quick Follow-up Actions */}
+              {displayedMessages.length > 0 && (
+                <div className="flex flex-wrap gap-2 pt-1">
+                  {(
+                    [
+                      ['explain_simpler', 'Explain More Simply'],
+                      ['another_example', 'Another Example'],
+                      ['step_by_step', 'Step by Step'],
+                      ['summarize_topic', 'Summarize'],
+                      ['give_practice_questions', 'Practice Questions'],
+                      ['explain_my_mistake', 'Check Mistake'],
+                    ] as Array<[AiFollowUpIntent, string]>
+                  ).map(([intent, label]) => (
+                    <button
+                      key={intent}
+                      type="button"
+                      disabled={busy}
+                      onClick={() => handleFollowUp(intent)}
+                      className="min-h-10 px-3 py-1.5 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] hover:bg-[var(--vidya-surface-elevated)] text-xs font-semibold text-[var(--vidya-text)] transition-colors cursor-pointer disabled:opacity-45"
+                    >
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              <div ref={messagesEndRef} />
+            </div>
+
+            {/* Sticky Smart Bottom Composer */}
+            <div className="sticky bottom-16 sm:bottom-2 z-20 space-y-2 pt-1 bg-[var(--vidya-bg)]/85 backdrop-blur-xs">
+              {voiceFeedback && (
+                <p role="status" className="text-xs font-medium text-[var(--vidya-secondary)] px-1">
+                  {voiceFeedback}
+                </p>
+              )}
+
+              {requestError && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-red-900 dark:text-red-200"
+                >
+                  <span>{requestError}</span>
+                  {lastFailedRequest && (
+                    <Button
+                      variant="secondary"
+                      onClick={() => void submitToAiTeacher(lastFailedRequest.prompt, lastFailedRequest.tool)}
+                    >
+                      <RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Retry</span>
+                    </Button>
+                  )}
+                </div>
+              )}
+
+              {reportNotice && (
+                <div
+                  role="status"
+                  className="rounded-xl border border-emerald-300 dark:border-emerald-800 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-900 dark:text-emerald-200 flex items-center gap-2"
+                >
+                  <CheckCircle2 className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{reportNotice}</span>
+                </div>
+              )}
+
+              <VidyaAiComposer
+                composerRef={composerTextareaRef}
+                value={promptInput}
+                onChange={setPromptInput}
+                onSubmit={() => void submitToAiTeacher()}
+                onStop={() => abortRef.current?.abort()}
+                busy={busy}
+                disabled={aiStatus ? !aiStatus.aiEnabled || !aiStatus.configured : false}
+                maxLength={aiStatus?.maxPromptChars || 3500}
+                allowImages={allowImageDoubts}
+                maxImages={maxImages}
+                attachments={attachments}
+                onAddImageFiles={handleAddImageFiles}
+                onRetryAttachment={handleRetryAttachment}
+                onRemoveAttachment={(id) =>
+                  setAttachments((prev) => prev.filter((item) => item.id !== id))
+                }
+                onOpenCamera={() => setCameraOpen(true)}
+                attachedDoc={attachedDoc}
+                onPickDocFile={(file) => void handlePickDocumentText(file)}
+                onClearDoc={() => {
+                  setAttachedDoc(null);
+                  setPastedMaterial('');
+                }}
+                voiceListening={voiceListening}
+                onToggleVoice={handleToggleVoiceDoubt}
+                voiceDisabled={!prefs.speechRecognitionEnabled}
+                placeholder={
+                  toolMode === 'notes_generator'
+                    ? 'Optional topic focus (or press Send to generate notes)...'
+                    : toolMode === 'practice_generator'
+                    ? 'Optional topic focus (or press Send to generate practice questions)...'
+                    : language === 'hi'
+                    ? 'अपना प्रश्न लिखें, फ़ोटो या कैमरा जोड़ें, या माइक से बोलें...'
+                    : 'Message Vidya AI, attach photos, or open camera...'
+                }
+                sendLabel="Send message to Vidya AI"
+              />
+            </div>
           </div>
         </div>
       )}
+
+      <VidyaCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onConfirmCapture={handleCameraConfirm}
+        onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
+      />
     </div>
   );
 }

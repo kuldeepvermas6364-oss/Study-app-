@@ -242,6 +242,26 @@ export function createOrAppendConversation(params: {
   return conv;
 }
 
+export function renameStudentConversation(
+  studentId: string,
+  conversationId: string,
+  newTitle: string
+): AiConversationRecord | null {
+  ensureLoaded();
+  const existing = state.conversations[conversationId];
+  if (!existing || existing.studentId !== studentId) return null;
+  const cleaned = newTitle.trim().slice(0, 120);
+  if (!cleaned) return null;
+  const updated: AiConversationRecord = {
+    ...existing,
+    title: cleaned,
+    updatedAt: new Date().toISOString(),
+  };
+  state.conversations[conversationId] = updated;
+  flushToDisk();
+  return updated;
+}
+
 export function deleteStudentConversation(studentId: string, conversationId: string): boolean {
   ensureLoaded();
   const conv = state.conversations[conversationId];

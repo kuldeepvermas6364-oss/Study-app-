@@ -1809,6 +1809,9 @@ export interface AiServiceStatusResponse {
   configured: boolean;
   provider?: 'groq' | 'gemini' | 'unconfigured';
   activeModel?: string | null;
+  visionModel?: string | null;
+  supportsMultipleImages?: boolean;
+  maxImagesPerMessage?: number;
   enabledTools: Record<AiToolMode, boolean>;
   allowImageDoubts: boolean;
   dailyStudentLimit: number;
@@ -1883,6 +1886,18 @@ export async function createStudentAiConversation(
   });
 }
 
+export async function renameStudentAiConversation(
+  token: string,
+  id: string,
+  title: string
+): Promise<{ conversation: AiConversationRecord }> {
+  return apiJson(`/api/ai/conversations/${encodeURIComponent(id)}`, {
+    method: 'PATCH',
+    headers: authHeaders(token),
+    body: JSON.stringify({ title }),
+  });
+}
+
 export async function deleteStudentAiConversation(token: string, id: string): Promise<void> {
   await apiJson(`/api/ai/conversations/${encodeURIComponent(id)}`, {
     method: 'DELETE',
@@ -1911,6 +1926,7 @@ export async function requestAiTeacherAssist(
     selectedMaterialText?: string;
     imageBase64?: string;
     imageMimeType?: string;
+    images?: Array<{ imageBase64: string; imageMimeType: string }>;
   },
   signal?: AbortSignal
 ): Promise<{

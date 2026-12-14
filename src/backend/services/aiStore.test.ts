@@ -16,6 +16,7 @@ import {
   listStudentSavedScans,
   listSubmittedScansForAdmin,
   recordAiUsageEvent,
+  renameStudentConversation,
   reviewStudentScanAsAdmin,
   saveGeneratedAiContentForReview,
   saveOrUpdateStudentScan,
@@ -57,15 +58,21 @@ test('AI conversation store strictly isolates chats by verified student UID', ()
     ],
   });
 
-  // Student B cannot read or delete Student A's conversation
+  // Student B cannot read, rename, or delete Student A's conversation
   assert.equal(getStudentConversation(uidB, convA.id), null);
+  assert.equal(renameStudentConversation(uidB, convA.id, 'Hacked Title'), null);
   assert.equal(deleteStudentConversation(uidB, convA.id), false);
   assert.equal(listStudentConversations(uidB).length, 0);
 
-  // Student A can read & delete
+  // Student A can read, rename, & delete
   const fetched = getStudentConversation(uidA, convA.id);
   assert.ok(fetched);
   assert.equal(fetched.messages.length, 1);
+
+  const renamed = renameStudentConversation(uidA, convA.id, 'Gauss Law Deep Dive');
+  assert.ok(renamed);
+  assert.equal(renamed.title, 'Gauss Law Deep Dive');
+  assert.equal(getStudentConversation(uidA, convA.id)?.title, 'Gauss Law Deep Dive');
 
   assert.equal(deleteStudentConversation(uidA, convA.id), true);
   assert.equal(listStudentConversations(uidA).length, 0);

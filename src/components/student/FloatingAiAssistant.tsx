@@ -1,19 +1,20 @@
 import {
-  Bot,
-  Mic,
-  MicOff,
+  Check,
+  Copy,
+  Image as ImageIcon,
   Pause,
   Play,
+  RefreshCw,
   RotateCcw,
-  Send,
   Sparkles,
   Square,
+  Trash2,
   Volume2,
   X,
 } from 'lucide-react';
-import { useEffect, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
-import { requestAiTeacherAssist } from '../../services/apiClient.ts';
+import { fetchAiServiceStatus, requestAiTeacherAssist } from '../../services/apiClient.ts';
 import {
   isSpeechRecognitionSupported,
   startExplicitVoiceRecognition,
@@ -21,7 +22,13 @@ import {
 } from '../../services/voiceRecognitionBridge.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import type { AccessibilityPreferences, AudioSourceType } from '../../shared/types/accessibility.ts';
-import { Button } from '../design-system/Button.tsx';
+import {
+  compressChatImageFile,
+  type CompressedChatImageResult,
+} from '../../utils/imageProcessing.ts';
+import { VidyaAiComposer, type VidyaComposerAttachment } from './VidyaAiComposer.tsx';
+import { VidyaCameraModal } from './VidyaCameraModal.tsx';
+import { VidyaMarkdownRenderer } from './VidyaMarkdownRenderer.tsx';
 
 interface FloatingAiAssistantProps {
   highContrast: boolean;
@@ -50,6 +57,22 @@ interface FloatingMessage {
   id: string;
   role: 'user' | 'assistant';
   text: string;
+  imageCount?: number;
+  isError?: boolean;
+}
+
+const WELCOME_MSG: FloatingMessage = {
+  id: 'welcome',
+  role: 'assistant',
+  text: 'Namaste! I am **Vidya AI**, your study assistant.\n\nAsk any question in **English or हिन्दी**, attach textbook photos, or capture a problem with your camera.',
+};
+
+function clampMascotPosition(x: number, y: number): { x: number; y: number } {
+  if (typeof window === 'undefined') return { x, y };
+  return {
+    x: Math.max(12, Math.min(Math.max(12, window.innerWidth - 76), x)),
+    y: Math.max(76, Math.min(Math.max(76, window.innerHeight - 96), y)),
+  };
 }
 
 export function FloatingAiAssistant({
@@ -70,17 +93,18 @@ export function FloatingAiAssistant({
 }: FloatingAiAssistantProps) {
   const { getFreshToken } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
+  const [isMinimized, setIsMinimized] = useState(false);
   const [position, setPosition] = useState<{ x: number; y: number }>(() => {
     try {
       const saved = sessionStorage.getItem('vidyasetu_mascot_pos');
       if (saved) {
         const parsed = JSON.parse(saved);
         if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
-          return parsed;
+          return clampMascotPosition(parsed.x, parsed.y);
         }
       }
     } catch {}
-    return { x: window.innerWidth - 88, y: window.innerHeight - 140 };
+    return clampMascotPosition(window.innerWidth - 84, window.innerHeight - 148);
   });
 
   const [isDragging, setIsDragging] = useState(false);
@@ -93,17 +117,17 @@ export function FloatingAiAssistant({
   const hasMovedRef = useRef(false);
 
   const [prompt, setPrompt] = useState('');
+  const [attachments, setAttachments] = useState<VidyaComposerAttachment[]>([]);
+  const [cameraOpen, setCameraOpen] = useState(false);
+  const [allowImages, setAllowImages] = useState(true);
   const [loading, setLoading] = useState(false);
-  const [conversation, setConversation] = useState<FloatingMessage[]>([
-    {
-      id: 'welcome',
-      role: 'assistant',
-      text: 'Namaste! Main VidyaBot hoon, aapka AI Study Companion. Bataiye, aaj main aapki kya madad karoon?',
-    },
-  ]);
+  const [conversation, setConversation] = useState<FloatingMessage[]>([WELCOME_MSG]);
+  const [copiedId, setCopiedId] = useState('');
   const [isListening, setIsListening] = useState(false);
   const [voiceNotice, setVoiceNotice] = useState('');
-  const [isMinimized, setIsMinimized] = useState(false);
+
+  const abortRef = useRef<AbortController | null>(null);
+  const scrollEndRef = useRef<HTMLDivElement | null>(null);
 
   const reducedMotion = prefs?.reducedMotion === 'reduce';
   const ttsEnabled = prefs ? prefs.ttsEnabled : true;
@@ -118,7 +142,23 @@ export function FloatingAiAssistant({
   }, [position]);
 
   useEffect(() => {
+    const onResize = () => {
+      setPosition((prev) => clampMascotPosition(prev.x, prev.y));
+    };
+    window.addEventListener('resize', onResize);
+    return () => window.removeEventListener('resize', onResize);
+  }, []);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    fetchAiServiceStatus()
+      .then((res) => setAllowImages(res.allowImageDoubts))
+      .catch(() => {});
+  }, [isOpen]);
+
+  useEffect(() => {
     return () => {
+      abortRef.current?.abort();
       stopExplicitVoiceRecognition();
     };
   }, []);
@@ -129,6 +169,14 @@ export function FloatingAiAssistant({
       setIsListening(false);
     }
   }, [isOpen, isListening]);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    scrollEndRef.current?.scrollIntoView({
+      behavior: reducedMotion ? 'auto' : 'smooth',
+      block: 'end',
+    });
+  }, [conversation.length, loading, isOpen, reducedMotion]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
     setIsDragging(true);
@@ -162,75 +210,201 @@ export function FloatingAiAssistant({
   };
 
   const handleResetPosition = () => {
-    const defaultPos = { x: window.innerWidth - 88, y: window.innerHeight - 140 };
-    setPosition(defaultPos);
-    onAnnounce('VidyaBot mascot position reset.', 'navigation');
+    setPosition({ x: window.innerWidth - 88, y: window.innerHeight - 140 });
+    onAnnounce('Vidya AI launcher position reset.', 'navigation');
   };
 
   const maybeAutoSpeakReply = (msgId: string, spokenText: string) => {
     if (ttsEnabled && aiVoiceRepliesEnabled && autoSpeakAiReplies && spokenText.trim()) {
-      onStartAudio(`vidyabot-${msgId}`, 'VidyaBot Answer', spokenText, undefined, 'explanation');
+      onStartAudio(`vidyabot-${msgId}`, 'Vidya AI Answer', spokenText, undefined, 'explanation');
     }
   };
 
-  const handleSendMessage = async (e?: FormEvent) => {
-    if (e) e.preventDefault();
-    if (!prompt.trim() || loading) return;
+  const processImageFile = async (file: File, tempId: string) => {
+    try {
+      const compressed = await compressChatImageFile(file);
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.id === tempId
+            ? {
+                ...a,
+                mimeType: compressed.mimeType,
+                base64Data: compressed.base64Data,
+                dataUrl: compressed.dataUrl,
+                byteSize: compressed.byteSize,
+                status: 'ready',
+              }
+            : a
+        )
+      );
+    } catch (err: unknown) {
+      setAttachments((prev) =>
+        prev.map((a) =>
+          a.id === tempId
+            ? {
+                ...a,
+                status: 'error',
+                errorMessage: err instanceof Error ? err.message : 'Image failed',
+              }
+            : a
+        )
+      );
+    }
+  };
 
-    const userText = prompt.trim();
-    const userMsgId = `u-${Date.now()}`;
-    setPrompt('');
+  const handleAddFiles = (files: FileList | File[]) => {
+    const list = Array.from(files).slice(0, Math.max(0, 4 - attachments.length));
+    const entries: VidyaComposerAttachment[] = list.map((file, idx) => ({
+      id: `fimg-${Date.now()}-${idx}`,
+      fileName: file.name,
+      mimeType: file.type || 'image/jpeg',
+      base64Data: '',
+      dataUrl: '',
+      byteSize: file.size,
+      status: 'compressing',
+      sourceFile: file,
+    }));
+    setAttachments((prev) => [...prev, ...entries]);
+    entries.forEach((entry, idx) => {
+      void processImageFile(list[idx], entry.id);
+    });
+  };
+
+  const handleCameraConfirm = (captured: CompressedChatImageResult) => {
+    if (attachments.length >= 4) return;
+    setAttachments((prev) => [
+      ...prev,
+      {
+        id: `fcam-${Date.now()}`,
+        fileName: captured.fileName,
+        mimeType: captured.mimeType,
+        base64Data: captured.base64Data,
+        dataUrl: captured.dataUrl,
+        byteSize: captured.byteSize,
+        status: 'ready',
+      },
+    ]);
+  };
+
+  const sendToVidyaAi = async (customText?: string) => {
+    if (loading) return;
+    const readyImages = customText
+      ? []
+      : attachments
+          .filter((a) => a.status === 'ready' && a.base64Data)
+          .map((a) => ({ imageBase64: a.base64Data, imageMimeType: a.mimeType }));
+
+    const userText =
+      (customText ?? prompt).trim() ||
+      (readyImages.length > 0
+        ? 'Please examine the attached study image and explain clearly.'
+        : '');
+    if (!userText) return;
+
+    if (!customText) {
+      setPrompt('');
+      setAttachments([]);
+    }
     setVoiceNotice('');
-    setConversation((prev) => [...prev, { id: userMsgId, role: 'user', text: userText }]);
+
+    const userMsgId = `u-${Date.now()}`;
+    setConversation((prev) => [
+      ...prev,
+      {
+        id: userMsgId,
+        role: 'user',
+        text: userText,
+        imageCount: readyImages.length || undefined,
+      },
+    ]);
     setLoading(true);
+
+    abortRef.current?.abort();
+    const controller = new AbortController();
+    abortRef.current = controller;
 
     try {
       const token = await getFreshToken();
       if (!token) {
-        const replyId = `a-auth-${Date.now()}`;
-        const replyText = 'Please log in to chat with VidyaBot AI.';
         setConversation((prev) => [
           ...prev,
-          { id: replyId, role: 'assistant', text: replyText },
+          {
+            id: `a-auth-${Date.now()}`,
+            role: 'assistant',
+            text: 'Please sign in with your Student Account to chat with Vidya AI.',
+          },
         ]);
         setLoading(false);
         return;
       }
 
-      const res = await requestAiTeacherAssist(token, {
-        toolMode: 'chat',
-        prompt: userText,
-        context: {
-          boardId,
-          classLevel,
-          streamId: streamId || undefined,
-          subjectId: '',
-          chapterId: '',
-          language,
-          explanationLevel: 'standard',
+      const res = await requestAiTeacherAssist(
+        token,
+        {
+          toolMode: 'chat',
+          prompt: userText,
+          context: {
+            boardId,
+            classLevel,
+            streamId: streamId || undefined,
+            subjectId: '',
+            chapterId: '',
+            language,
+            explanationLevel: 'standard',
+          },
+          selectedMaterialText: currentContextText,
+          imageBase64: readyImages[0]?.imageBase64,
+          imageMimeType: readyImages[0]?.imageMimeType,
+          images: readyImages.length > 0 ? readyImages : undefined,
         },
-        selectedMaterialText: currentContextText,
-      });
+        controller.signal
+      );
 
       const reply =
         res.response.answerMarkdown ||
         res.response.spokenSummary ||
-        'Maine aapka question samajh liya hai.';
+        'Here is your study explanation.';
       const spoken = res.response.spokenSummary || reply;
       const replyId = `a-${Date.now()}`;
       setConversation((prev) => [...prev, { id: replyId, role: 'assistant', text: reply }]);
-      onAnnounce('VidyaBot responded to your question.', 'navigation');
+      onAnnounce('Vidya AI responded to your question.', 'navigation');
       maybeAutoSpeakReply(replyId, spoken);
     } catch (err: unknown) {
-      const msg =
-        err instanceof Error && err.message
-          ? err.message
-          : 'Maaf kijiye, abhi AI server se connect nahi ho pa rahe hain. Kripya punah prayas karein.';
-      const errId = `err-${Date.now()}`;
-      setConversation((prev) => [...prev, { id: errId, role: 'assistant', text: msg }]);
+      if (err instanceof DOMException && err.name === 'AbortError') {
+        setConversation((prev) => [
+          ...prev,
+          { id: `stop-${Date.now()}`, role: 'assistant', text: 'Generation stopped.', isError: true },
+        ]);
+      } else {
+        const msg =
+          err instanceof Error && err.message
+            ? err.message
+            : 'Unable to reach Vidya AI right now. Please try again.';
+        setConversation((prev) => [
+          ...prev,
+          { id: `err-${Date.now()}`, role: 'assistant', text: msg, isError: true },
+        ]);
+      }
     } finally {
       setLoading(false);
     }
+  };
+
+  const handleRegenerate = (msgIdx: number) => {
+    const prevUser = [...conversation.slice(0, msgIdx)]
+      .reverse()
+      .find((m) => m.role === 'user');
+    if (prevUser) {
+      void sendToVidyaAi(prevUser.text);
+    }
+  };
+
+  const handleCopy = async (msg: FloatingMessage) => {
+    try {
+      await navigator.clipboard.writeText(msg.text);
+      setCopiedId(msg.id);
+      window.setTimeout(() => setCopiedId(''), 1800);
+    } catch {}
   };
 
   const toggleVoice = () => {
@@ -250,18 +424,13 @@ export function FloatingAiAssistant({
       stopExplicitVoiceRecognition();
       setIsListening(false);
       setVoiceNotice('Voice recognition stopped.');
-      onAnnounce('Voice recognition stopped.', 'navigation');
     } else {
       onStopAudio?.();
       setIsListening(true);
-      setVoiceNotice('Listening for your question...');
-      onAnnounce('Listening for your question...', 'navigation');
+      setVoiceNotice('Listening...');
       void startExplicitVoiceRecognition({
         language: language === 'hi' ? 'hi-IN' : 'en-IN',
-        onStatusChange: (st) => {
-          setVoiceNotice(st);
-          onAnnounce(st, 'navigation');
-        },
+        onStatusChange: (st) => setVoiceNotice(st),
         onResult: (transcript) => {
           setPrompt((prev) => (prev ? `${prev} ${transcript}` : transcript));
           setVoiceNotice(`Captured: "${transcript}"`);
@@ -269,7 +438,6 @@ export function FloatingAiAssistant({
         },
         onError: (err) => {
           setVoiceNotice(err);
-          onAnnounce(err, 'critical');
           setIsListening(false);
         },
         onEnd: () => setIsListening(false),
@@ -279,16 +447,14 @@ export function FloatingAiAssistant({
 
   if (isMinimized) {
     return (
-      <aside aria-label="Minimized AI Assistant" className="fixed z-50 bottom-4 right-4">
+      <aside aria-label="Minimized Vidya AI Assistant" className="fixed z-50 bottom-20 right-4">
         <button
           type="button"
           onClick={() => setIsMinimized(false)}
-          aria-label="Restore VidyaBot AI Assistant"
-          className={`w-12 h-12 rounded-full bg-gradient-to-br from-violet-600 to-indigo-700 text-white shadow-xl flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer hover:scale-105 transition-transform ${
-            reducedMotion ? '' : 'animate-bounce'
-          }`}
+          aria-label="Open Vidya AI"
+          className="w-12 h-12 rounded-2xl bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-lg flex items-center justify-center border border-white/20 cursor-pointer hover:scale-105 transition-transform"
         >
-          <Bot className="w-6 h-6" aria-hidden="true" />
+          <Sparkles className="w-5 h-5" aria-hidden="true" />
         </button>
       </aside>
     );
@@ -297,14 +463,13 @@ export function FloatingAiAssistant({
   return (
     <>
       <aside
-        aria-label="Floating Cartoon AI Assistant"
+        aria-label="Floating Vidya AI Launcher"
         style={{ left: `${position.x}px`, top: `${position.y}px` }}
         className="fixed z-50 select-none touch-none"
       >
-        <div
-          role="button"
-          tabIndex={0}
-          aria-label="VidyaBot AI Assistant. Drag to move or click to open."
+        <button
+          type="button"
+          aria-label="Open Vidya AI assistant. Drag to reposition or click to toggle."
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
@@ -312,166 +477,209 @@ export function FloatingAiAssistant({
             if (!hasMovedRef.current) {
               setIsOpen((prev) => !prev);
               onAnnounce(
-                isOpen ? 'Closed VidyaBot panel.' : 'Opened VidyaBot AI assistant panel.',
+                isOpen ? 'Closed Vidya AI panel.' : 'Opened Vidya AI assistant panel.',
                 'navigation'
               );
             }
           }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              setIsOpen((prev) => !prev);
-            }
-          }}
-          className="group relative flex flex-col items-center cursor-pointer focus:outline-none focus:ring-2 focus:ring-violet-500 rounded-full"
+          className="group flex flex-col items-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--vidya-primary)] rounded-2xl"
         >
-          <div className="w-16 h-16 rounded-full bg-gradient-to-tr from-violet-600 via-purple-600 to-indigo-600 text-white shadow-2xl flex items-center justify-center border-3 border-white dark:border-slate-900 transform transition-transform group-hover:scale-110">
-            <Bot
-              className={`w-8 h-8 text-white ${reducedMotion ? '' : 'animate-pulse'}`}
-              aria-hidden="true"
-            />
+          <div className="w-14 h-14 rounded-2xl bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-xl flex items-center justify-center border-2 border-white dark:border-slate-900 transition-transform group-hover:scale-105">
+            <Sparkles className="w-6 h-6" aria-hidden="true" />
           </div>
-          <span className="mt-1 px-2.5 py-0.5 rounded-full bg-violet-900/95 text-white text-[11px] font-bold shadow-md whitespace-nowrap">
-            VidyaBot ✨
+          <span className="mt-1 px-2 py-0.5 rounded-lg bg-slate-900/90 dark:bg-slate-800 text-white text-[11px] font-semibold shadow-sm whitespace-nowrap">
+            Vidya AI
           </span>
-        </div>
+        </button>
       </aside>
 
       {isOpen && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="VidyaBot AI Study Assistant Panel"
-          className={`fixed z-50 inset-y-0 right-0 w-full sm:w-96 bg-white dark:bg-slate-950 border-l shadow-2xl flex flex-col ${
+          aria-label="Vidya AI Quick Assistant"
+          className={`fixed z-50 inset-y-0 right-0 w-full sm:w-[420px] bg-[var(--vidya-bg)] border-l shadow-2xl flex flex-col vidya-sheet-up ${
             highContrast
               ? 'border-slate-900 dark:border-slate-100'
-              : 'border-slate-200 dark:border-slate-800'
+              : 'border-[var(--vidya-border)]'
           }`}
         >
-          <div className="p-4 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between bg-violet-700 text-white">
-            <div className="flex items-center gap-2.5">
-              <div className="w-9 h-9 rounded-full bg-white/20 flex items-center justify-center">
-                <Bot className="w-5 h-5" aria-hidden="true" />
+          {/* Drawer Header */}
+          <div className="px-4 py-3 border-b border-[var(--vidya-border)] bg-[var(--vidya-surface)] flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <div className="w-9 h-9 rounded-xl bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] flex items-center justify-center shrink-0">
+                <Sparkles className="w-4 h-4" aria-hidden="true" />
               </div>
-              <div>
-                <h2 className="font-display font-bold text-sm">VidyaBot AI Teacher</h2>
-                <p className="text-[11px] text-violet-100">
-                  {currentContextTitle
-                    ? `Context: ${currentContextTitle}`
-                    : 'Ready to help with your studies'}
+              <div className="min-w-0">
+                <h2 className="font-display font-bold text-sm text-[var(--vidya-text)] truncate">
+                  Vidya AI
+                </h2>
+                <p className="text-[11px] text-[var(--vidya-text-muted)] truncate">
+                  {currentContextTitle || `Class ${classLevel} Study Assistant`}
                 </p>
               </div>
             </div>
-            <div className="flex items-center gap-1">
+
+            <div className="flex items-center gap-1 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  abortRef.current?.abort();
+                  setConversation([WELCOME_MSG]);
+                }}
+                title="Clear quick chat"
+                aria-label="Clear quick chat"
+                className="min-h-10 min-w-10 rounded-xl text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] inline-flex items-center justify-center cursor-pointer"
+              >
+                <Trash2 className="w-4 h-4" aria-hidden="true" />
+              </button>
               <button
                 type="button"
                 onClick={handleResetPosition}
-                title="Reset Mascot Position"
-                aria-label="Reset Mascot Position"
-                className="p-1.5 rounded-lg text-white/80 hover:bg-white/10 cursor-pointer"
+                title="Reset launcher position"
+                aria-label="Reset launcher position"
+                className="min-h-10 min-w-10 rounded-xl text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] inline-flex items-center justify-center cursor-pointer"
               >
                 <RotateCcw className="w-4 h-4" aria-hidden="true" />
               </button>
               <button
                 type="button"
                 onClick={() => setIsMinimized(true)}
-                title="Minimize Mascot"
-                aria-label="Minimize Mascot"
-                className="p-1.5 rounded-lg text-white/80 hover:bg-white/10 cursor-pointer"
+                title="Minimize launcher"
+                aria-label="Minimize launcher"
+                className="min-h-10 min-w-10 rounded-xl text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] inline-flex items-center justify-center font-bold cursor-pointer"
               >
-                <span className="text-xs font-bold">—</span>
+                —
               </button>
               <button
                 type="button"
                 onClick={() => setIsOpen(false)}
-                aria-label="Close panel"
-                className="p-1.5 rounded-lg text-white/80 hover:bg-white/10 cursor-pointer"
+                aria-label="Close Vidya AI panel"
+                className="min-h-10 min-w-10 rounded-xl text-[var(--vidya-text-muted)] hover:bg-[var(--vidya-surface-elevated)] inline-flex items-center justify-center cursor-pointer"
               >
                 <X className="w-5 h-5" aria-hidden="true" />
               </button>
             </div>
           </div>
 
-          <div className="flex-1 overflow-y-auto p-4 space-y-3">
-            {conversation.map((msg) => {
+          {/* Scrollable Messages */}
+          <div className="flex-1 overflow-y-auto p-3.5 sm:p-4 space-y-3">
+            {conversation.map((msg, idx) => {
               const trackId = `vidyabot-${msg.id}`;
               const isTrackActive = audioState?.activeTrackId === trackId;
               const isPlaying = isTrackActive && audioState?.status === 'playing';
               const isPaused = isTrackActive && audioState?.status === 'paused';
 
-              return (
-                <div
-                  key={msg.id}
-                  className={`flex gap-2.5 ${msg.role === 'user' ? 'justify-end' : 'justify-start'}`}
-                >
-                  {msg.role === 'assistant' && (
-                    <div className="w-7 h-7 rounded-full bg-violet-100 dark:bg-violet-950 text-violet-700 dark:text-violet-300 flex items-center justify-center shrink-0 mt-1">
-                      <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+              if (msg.role === 'user') {
+                return (
+                  <div key={msg.id} className="flex justify-end vidya-msg-enter">
+                    <div className="max-w-[85%] rounded-2xl rounded-br-sm bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] px-3.5 py-2.5 text-xs sm:text-[13px] space-y-1">
+                      {msg.imageCount && (
+                        <div className="flex items-center gap-1 text-[11px] opacity-90">
+                          <ImageIcon className="w-3 h-3" aria-hidden="true" />
+                          <span>
+                            {msg.imageCount > 1 ? `${msg.imageCount} images` : 'Image attached'}
+                          </span>
+                        </div>
+                      )}
+                      <p className="whitespace-pre-wrap leading-relaxed select-text">{msg.text}</p>
                     </div>
-                  )}
+                  </div>
+                );
+              }
+
+              return (
+                <div key={msg.id} className="flex gap-2 justify-start vidya-msg-enter">
+                  <div className="w-7 h-7 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-[var(--vidya-primary)] flex items-center justify-center shrink-0 mt-1">
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                  </div>
                   <div
-                    className={`max-w-[82%] rounded-2xl px-3.5 py-2.5 text-xs ${
-                      msg.role === 'user'
-                        ? 'bg-blue-700 text-white rounded-br-xs'
-                        : 'bg-slate-100 dark:bg-slate-900 text-slate-900 dark:text-slate-100 rounded-bl-xs border border-slate-200 dark:border-slate-800'
+                    className={`flex-1 min-w-0 rounded-2xl rounded-bl-sm border px-3.5 py-2.5 ${
+                      msg.isError
+                        ? 'border-red-300 dark:border-red-800 bg-red-50/70 dark:bg-red-950/30 text-red-900 dark:text-red-200'
+                        : 'border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-[var(--vidya-text)]'
                     }`}
                   >
-                    <p className="whitespace-pre-wrap leading-relaxed">{msg.text}</p>
-                    {msg.role === 'assistant' && ttsEnabled && (
-                      <div className="mt-2 pt-2 border-t border-slate-200/60 dark:border-slate-800 flex flex-wrap items-center gap-2">
-                        {isPlaying ? (
-                          <button
-                            type="button"
-                            onClick={() => onPauseAudio?.()}
-                            className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 inline-flex items-center gap-1 hover:underline cursor-pointer"
-                          >
-                            <Pause className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Pause</span>
-                          </button>
-                        ) : isPaused && onResumeAudio ? (
-                          <button
-                            type="button"
-                            onClick={onResumeAudio}
-                            className="text-[11px] font-semibold text-teal-700 dark:text-teal-300 inline-flex items-center gap-1 hover:underline cursor-pointer"
-                          >
-                            <Play className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Resume</span>
-                          </button>
-                        ) : (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onStartAudio(trackId, 'VidyaBot Answer', msg.text, undefined, 'explanation')
-                            }
-                            className="text-[11px] font-semibold text-violet-700 dark:text-violet-300 inline-flex items-center gap-1 hover:underline cursor-pointer"
-                          >
-                            <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
-                            <span>Listen</span>
-                          </button>
-                        )}
+                    <VidyaMarkdownRenderer
+                      markdown={msg.text}
+                      compact
+                      isHindi={language === 'hi'}
+                    />
 
-                        {isTrackActive && (
+                    {msg.id !== 'welcome' && (
+                      <div className="mt-2 pt-2 border-t border-[var(--vidya-border)] flex flex-wrap items-center gap-2.5">
+                        <button
+                          type="button"
+                          onClick={() => void handleCopy(msg)}
+                          className="text-[11px] font-semibold text-[var(--vidya-text-muted)] hover:text-[var(--vidya-text)] inline-flex items-center gap-1 cursor-pointer"
+                        >
+                          {copiedId === msg.id ? (
+                            <Check className="w-3 h-3 text-emerald-600" aria-hidden="true" />
+                          ) : (
+                            <Copy className="w-3 h-3" aria-hidden="true" />
+                          )}
+                          <span>{copiedId === msg.id ? 'Copied' : 'Copy'}</span>
+                        </button>
+
+                        <button
+                          type="button"
+                          disabled={loading}
+                          onClick={() => handleRegenerate(idx)}
+                          className="text-[11px] font-semibold text-[var(--vidya-text-muted)] hover:text-[var(--vidya-text)] inline-flex items-center gap-1 cursor-pointer disabled:opacity-45"
+                        >
+                          <RefreshCw className="w-3 h-3" aria-hidden="true" />
+                          <span>{msg.isError ? 'Retry' : 'Regenerate'}</span>
+                        </button>
+
+                        {ttsEnabled && !msg.isError && (
                           <>
-                            <button
-                              type="button"
-                              onClick={() =>
-                                onStartAudio(trackId, 'VidyaBot Answer', msg.text, undefined, 'explanation')
-                              }
-                              className="text-[11px] font-medium text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <RotateCcw className="w-3 h-3" aria-hidden="true" />
-                              <span>Replay</span>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => onStopAudio?.()}
-                              className="text-[11px] font-medium text-slate-600 dark:text-slate-300 inline-flex items-center gap-1 hover:underline cursor-pointer"
-                            >
-                              <Square className="w-3 h-3" aria-hidden="true" />
-                              <span>Stop</span>
-                            </button>
-                            <span className="ml-auto text-[11px] font-mono text-teal-700 dark:text-teal-300">
-                              {isPlaying ? 'Playing' : isPaused ? 'Paused' : ''}
-                            </span>
+                            {isPlaying ? (
+                              <button
+                                type="button"
+                                onClick={() => onPauseAudio?.()}
+                                className="text-[11px] font-semibold text-[var(--vidya-primary)] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Pause className="w-3 h-3" aria-hidden="true" />
+                                <span>Pause</span>
+                              </button>
+                            ) : isPaused && onResumeAudio ? (
+                              <button
+                                type="button"
+                                onClick={onResumeAudio}
+                                className="text-[11px] font-semibold text-[var(--vidya-secondary)] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Play className="w-3 h-3" aria-hidden="true" />
+                                <span>Resume</span>
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  onStartAudio(
+                                    trackId,
+                                    'Vidya AI Answer',
+                                    msg.text,
+                                    undefined,
+                                    'explanation'
+                                  )
+                                }
+                                className="text-[11px] font-semibold text-[var(--vidya-primary)] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Volume2 className="w-3 h-3" aria-hidden="true" />
+                                <span>Listen</span>
+                              </button>
+                            )}
+
+                            {isTrackActive && (
+                              <button
+                                type="button"
+                                onClick={() => onStopAudio?.()}
+                                className="text-[11px] font-medium text-[var(--vidya-text-muted)] inline-flex items-center gap-1 hover:underline cursor-pointer"
+                              >
+                                <Square className="w-3 h-3" aria-hidden="true" />
+                                <span>Stop</span>
+                              </button>
+                            )}
                           </>
                         )}
                       </div>
@@ -480,66 +688,71 @@ export function FloatingAiAssistant({
                 </div>
               );
             })}
+
             {loading && (
-              <div className="flex gap-2.5 items-center text-xs text-slate-500 italic">
-                <Bot className="w-4 h-4 animate-spin text-violet-600" aria-hidden="true" />
-                <span>VidyaBot is thinking...</span>
+              <div
+                role="status"
+                className="flex gap-2.5 items-center rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] px-3 py-2.5 text-xs text-[var(--vidya-text-muted)] vidya-msg-enter"
+              >
+                <div className="flex items-center gap-1" aria-hidden="true">
+                  <span className="w-1.5 h-1.5 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot" />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot"
+                    style={{ animationDelay: '180ms' }}
+                  />
+                  <span
+                    className="w-1.5 h-1.5 rounded-full bg-[var(--vidya-primary)] vidya-typing-dot"
+                    style={{ animationDelay: '360ms' }}
+                  />
+                </div>
+                <span>Vidya AI is thinking...</span>
               </div>
             )}
+            <div ref={scrollEndRef} />
           </div>
 
-          <form
-            onSubmit={(e) => void handleSendMessage(e)}
-            className="p-3 border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 space-y-2"
-          >
+          {/* Bottom Composer */}
+          <div className="p-3 border-t border-[var(--vidya-border)] bg-[var(--vidya-surface)] space-y-2">
             {voiceNotice && (
-              <p role="status" className="text-[11px] text-teal-800 dark:text-teal-300">
+              <p role="status" className="text-[11px] text-[var(--vidya-secondary)]">
                 {voiceNotice}
               </p>
             )}
-            <div className="flex items-center gap-2">
-              <input
-                type="text"
-                value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
-                placeholder="Ask VidyaBot any academic doubt..."
-                className="flex-1 min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:ring-2 focus:ring-violet-600"
-              />
-              <button
-                type="button"
-                onClick={toggleVoice}
-                aria-label={isListening ? 'Stop voice input' : 'Start voice input'}
-                title={
-                  speechRecognitionEnabled
-                    ? 'Ask by voice'
-                    : 'Speech recognition is disabled in Settings'
-                }
-                className={`min-h-11 min-w-11 rounded-xl border flex items-center justify-center cursor-pointer ${
-                  isListening
-                    ? 'bg-red-600 text-white border-red-600 animate-pulse'
-                    : !speechRecognitionEnabled
-                    ? 'border-slate-200 dark:border-slate-800 text-slate-400 opacity-60'
-                    : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                }`}
-              >
-                {isListening ? (
-                  <MicOff className="w-4 h-4" aria-hidden="true" />
-                ) : (
-                  <Mic className="w-4 h-4" aria-hidden="true" />
-                )}
-              </button>
-              <Button
-                type="submit"
-                variant="primary"
-                disabled={loading || !prompt.trim()}
-                aria-label="Send message"
-              >
-                <Send className="w-4 h-4" aria-hidden="true" />
-              </Button>
-            </div>
-          </form>
+            <VidyaAiComposer
+              compact
+              inputId="floating-vidya-composer"
+              value={prompt}
+              onChange={setPrompt}
+              onSubmit={() => void sendToVidyaAi()}
+              onStop={() => abortRef.current?.abort()}
+              busy={loading}
+              allowImages={allowImages}
+              attachments={attachments}
+              onAddImageFiles={handleAddFiles}
+              onRemoveAttachment={(id) =>
+                setAttachments((prev) => prev.filter((item) => item.id !== id))
+              }
+              onOpenCamera={() => setCameraOpen(true)}
+              voiceListening={isListening}
+              onToggleVoice={toggleVoice}
+              voiceDisabled={!speechRecognitionEnabled}
+              placeholder={
+                language === 'hi'
+                  ? 'Vidya AI से प्रश्न पूछें या फ़ोटो जोड़ें...'
+                  : 'Ask Vidya AI or attach a photo...'
+              }
+              sendLabel="Send message to Vidya AI"
+            />
+          </div>
         </div>
       )}
+
+      <VidyaCameraModal
+        open={cameraOpen}
+        onClose={() => setCameraOpen(false)}
+        onConfirmCapture={handleCameraConfirm}
+        onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
+      />
     </>
   );
 }
