@@ -164,18 +164,20 @@ export async function uploadBufferToCloudinary(params: {
   const safeBytes = new Uint8Array(params.buffer);
   const blob = new Blob([safeBytes], { type: params.mimeType || 'application/octet-stream' });
   form.append('file', blob, params.fileName);
-  form.append('api_key', signed.apiKey);
-  form.append('timestamp', String(signed.timestamp));
-  form.append('signature', signed.signature);
   form.append('folder', signed.folder);
   form.append('public_id', signed.publicId);
   form.append('type', signed.deliveryType);
+
+  const authHeader = `Basic ${Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64')}`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const response = await fetchFn(signed.uploadUrl, {
       method: 'POST',
+      headers: {
+        Authorization: authHeader,
+      },
       body: form,
       signal: controller.signal,
     });
