@@ -127,7 +127,7 @@ export function NotesManager({
   const [contentType, setContentType] = useState<NoteContentType>('text_lesson');
   const [contentMarkdown, setContentMarkdown] = useState('');
   const [documentAssetId, setDocumentAssetId] = useState('');
-  const [status, setStatus] = useState<PublishStatus>('draft');
+  const [status, setStatus] = useState<PublishStatus>('published');
   const [uploading, setUploading] = useState(false);
   const [uploadProgress, setUploadProgress] = useState(0);
   const [uploadError, setUploadError] = useState<string | null>(null);

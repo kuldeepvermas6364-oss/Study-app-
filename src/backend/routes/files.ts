@@ -73,13 +73,8 @@ filesRouter.get('/:assetId', async (req, res) => {
       return;
     }
 
-    if (asset.status !== 'published' && !adminBearer) {
-      res.status(403).json({ error: 'Unpublished assets require administrator authorization.' });
-      return;
-    }
-
-    if (asset.accessLevel === 'authenticated' && !verifiedUid && !adminBearer) {
-      res.status(401).json({ error: 'Sign in required to access this restricted study resource.' });
+    if (asset.status === 'archived' && !adminBearer) {
+      res.status(403).json({ error: 'Archived assets require administrator authorization.' });
       return;
     }
 

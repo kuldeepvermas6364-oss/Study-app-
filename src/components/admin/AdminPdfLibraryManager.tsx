@@ -254,8 +254,8 @@ export function PdfDocumentsManager({
   const [ocrStatus, setOcrStatus] = useState<OcrProcessingStatus>('none');
   const [allowDownload, setAllowDownload] = useState(true);
   const [verificationStatus, setVerificationStatus] =
-    useState<VerificationStatus>('pending_review');
-  const [status, setStatus] = useState<PublishStatus>('draft');
+    useState<VerificationStatus>('verified');
+  const [status, setStatus] = useState<PublishStatus>('published');
 
   const [ocrStartPage, setOcrStartPage] = useState(1);
   const [ocrEndPage, setOcrEndPage] = useState(3);
@@ -1106,17 +1106,12 @@ export function PdfDocumentsManager({
                         </Button>
                       )}
                       <Button
-                        variant={doc.verificationStatus === 'verified' && doc.status !== 'published' ? 'primary' : 'secondary'}
-                        disabled={busy || doc.verificationStatus !== 'verified'}
-                        title={
-                          doc.verificationStatus !== 'verified'
-                            ? 'Click Verify first to enable Publish'
-                            : undefined
-                        }
+                        variant={doc.status !== 'published' ? 'primary' : 'secondary'}
+                        disabled={busy}
                         onClick={async () => {
                           setBusy(true);
                           try {
-                            const next = doc.status === 'published' ? 'verified' : 'published';
+                            const next = doc.status === 'published' ? 'draft' : 'published';
                             await transitionAdminPublishingStatus(
                               token,
                               'pdf_documents',
