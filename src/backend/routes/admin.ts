@@ -3608,22 +3608,28 @@ adminRouter.post(
 
     let chunks: string[] = [];
     if (useCloudinary) {
-      const uploaded = await uploadBufferToCloudinary({
-        kind,
-        assetId,
-        fileName: validation.sanitizedFileName!,
-        mimeType: mimeType || 'application/octet-stream',
-        buffer,
-        accessLevel: meta.accessLevel,
-      });
-      storageProvider = 'cloudinary';
-      cloudinaryMeta = {
-        cloudinaryPublicId: uploaded.publicId,
-        cloudinaryResourceType: uploaded.resourceType,
-        cloudinaryFormat: uploaded.format,
-        cloudinarySecureUrl: uploaded.secureUrl,
-      };
-    } else {
+      try {
+        const uploaded = await uploadBufferToCloudinary({
+          kind,
+          assetId,
+          fileName: validation.sanitizedFileName!,
+          mimeType: mimeType || 'application/octet-stream',
+          buffer,
+          accessLevel: meta.accessLevel,
+        });
+        storageProvider = 'cloudinary';
+        cloudinaryMeta = {
+          cloudinaryPublicId: uploaded.publicId,
+          cloudinaryResourceType: uploaded.resourceType,
+          cloudinaryFormat: uploaded.format,
+          cloudinarySecureUrl: uploaded.secureUrl,
+        };
+      } catch {
+        storageProvider = 'firestore_chunked';
+      }
+    }
+
+    if (storageProvider !== 'cloudinary') {
       chunks = splitBase64IntoChunks(strippedBase64, CHUNK_CHAR_LIMIT);
       if (chunks.length > MAX_FIRESTORE_CHUNKS) {
         res.status(400).json({ error: 'File exceeds maximum chunked storage capacity.' });
@@ -3834,22 +3840,28 @@ adminRouter.put(
           deliveryType: current.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
         }).catch(() => {});
       }
-      const uploaded = await uploadBufferToCloudinary({
-        kind,
-        assetId,
-        fileName: validation.sanitizedFileName!,
-        mimeType: mimeType || 'application/octet-stream',
-        buffer,
-        accessLevel: current.accessLevel ?? 'public',
-      });
-      storageProvider = 'cloudinary';
-      cloudinaryMeta = {
-        cloudinaryPublicId: uploaded.publicId,
-        cloudinaryResourceType: uploaded.resourceType,
-        cloudinaryFormat: uploaded.format,
-        cloudinarySecureUrl: uploaded.secureUrl,
-      };
-    } else {
+      try {
+        const uploaded = await uploadBufferToCloudinary({
+          kind,
+          assetId,
+          fileName: validation.sanitizedFileName!,
+          mimeType: mimeType || 'application/octet-stream',
+          buffer,
+          accessLevel: current.accessLevel ?? 'public',
+        });
+        storageProvider = 'cloudinary';
+        cloudinaryMeta = {
+          cloudinaryPublicId: uploaded.publicId,
+          cloudinaryResourceType: uploaded.resourceType,
+          cloudinaryFormat: uploaded.format,
+          cloudinarySecureUrl: uploaded.secureUrl,
+        };
+      } catch {
+        storageProvider = 'firestore_chunked';
+      }
+    }
+
+    if (storageProvider !== 'cloudinary') {
       chunks = splitBase64IntoChunks(strippedBase64, CHUNK_CHAR_LIMIT);
       if (chunks.length > MAX_FIRESTORE_CHUNKS) {
         res.status(400).json({ error: 'Replacement file exceeds chunk capacity.' });

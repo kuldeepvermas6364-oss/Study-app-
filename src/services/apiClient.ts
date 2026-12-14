@@ -5,6 +5,11 @@
 
 import type { ServiceStatusDescriptor } from '../backend/services/interfaces.ts';
 import type { DatabaseTableSpec } from '../shared/database/schema.ts';
+import {
+  extractErrorMessageFromBody,
+  readSafeJsonResponse,
+  safeParseJsonText,
+} from '../shared/domain/jsonResponse.ts';
 import type {
   BoardFiveYearWindow,
   BoardPyqAnalyticsSummary,
@@ -180,13 +185,13 @@ export interface UploadAssetResponse {
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   const res = await fetch(url, options);
-  const body = await res.json().catch(() => ({}));
+  const parsed = await readSafeJsonResponse<Record<string, unknown>>(res, `API (${url})`);
+  if (!parsed.ok) {
+    throw new Error(parsed.errorMessage || `Request failed (${res.status})`);
+  }
+  const body = parsed.data ?? {};
   if (!res.ok) {
-    const message =
-      (typeof body.error === 'string' && body.error) ||
-      (typeof body.message === 'string' && body.message) ||
-      `Request failed (${res.status})`;
-    throw new Error(message);
+    throw new Error(extractErrorMessageFromBody(body, `Request failed (${res.status})`));
   }
   return body as T;
 }
@@ -293,7 +298,8 @@ export async function probeAdminAuthGuard(): Promise<{
   message: string;
 }> {
   const res = await fetch('/api/admin/overview');
-  const body = await res.json().catch(() => ({}));
+  const parsed = await readSafeJsonResponse<Record<string, unknown>>(res, 'Admin auth probe');
+  const body = parsed.data ?? {};
   return {
     status: res.status,
     message: typeof body.message === 'string' ? body.message : 'Authorization enforced.',
@@ -1335,12 +1341,17 @@ function sendUploadWithProgress<T>(params: {
     };
 
     xhr.onload = () => {
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
-      } catch {
-        parsed = {};
+      const contentType = xhr.getResponseHeader('content-type') || '';
+      const safe = safeParseJsonText<Record<string, unknown>>(
+        xhr.responseText || '',
+        contentType,
+        'Server upload'
+      );
+      if (!safe.ok) {
+        reject(new Error(safe.errorMessage || `Upload failed (${xhr.status})`));
+        return;
       }
+      const parsed = safe.data ?? {};
       if (xhr.status >= 200 && xhr.status < 300) {
         params.onProgress?.(100);
         resolve(parsed as T);
@@ -1348,9 +1359,7 @@ function sendUploadWithProgress<T>(params: {
         const msg =
           xhr.status === 413
             ? 'Upload payload exceeded single-request capacity. Retry using chunked upload or reduce file size.'
-            : (typeof parsed.error === 'string' && parsed.error) ||
-              (typeof parsed.message === 'string' && parsed.message) ||
-              `Upload failed (${xhr.status})`;
+            : extractErrorMessageFromBody(parsed, `Upload failed (${xhr.status})`);
         reject(new Error(msg));
       }
     };
@@ -1515,6 +1524,7 @@ function uploadFormDataToCloudinaryWithProgress(params: {
 
     const xhr = new XMLHttpRequest();
     xhr.open('POST', params.uploadUrl, true);
+    xhr.timeout = 90_000;
     xhr.upload.onprogress = (ev) => {
       if (ev.lengthComputable && params.onProgress) {
         const pct = Math.min(92, Math.max(8, Math.round((ev.loaded / ev.total) * 90)));
@@ -1522,12 +1532,17 @@ function uploadFormDataToCloudinaryWithProgress(params: {
       }
     };
     xhr.onload = () => {
-      let parsed: Record<string, unknown> = {};
-      try {
-        parsed = JSON.parse(xhr.responseText || '{}') as Record<string, unknown>;
-      } catch {
-        parsed = {};
+      const contentType = xhr.getResponseHeader('content-type') || '';
+      const safe = safeParseJsonText<Record<string, unknown>>(
+        xhr.responseText || '',
+        contentType,
+        'Cloudinary upload'
+      );
+      if (!safe.ok) {
+        reject(new Error(safe.errorMessage || `Cloudinary upload failed (${xhr.status}).`));
+        return;
       }
+      const parsed = safe.data ?? {};
       if (xhr.status >= 200 && xhr.status < 300 && typeof parsed.secure_url === 'string') {
         resolve(
           parsed as {
@@ -1539,12 +1554,18 @@ function uploadFormDataToCloudinaryWithProgress(params: {
           }
         );
       } else {
-        const errObj = parsed.error as { message?: string } | undefined;
-        reject(new Error(errObj?.message || `Cloudinary upload failed (${xhr.status}).`));
+        reject(
+          new Error(
+            extractErrorMessageFromBody(parsed, `Cloudinary upload failed (${xhr.status}).`)
+          )
+        );
       }
     };
     xhr.onerror = () => {
-      reject(new Error('Network error while uploading to Cloudinary. Check connection and retry.'));
+      reject(new Error('Network error while uploading to Cloudinary.'));
+    };
+    xhr.ontimeout = () => {
+      reject(new Error('Cloudinary upload timed out.'));
     };
     params.onProgress?.(10);
     xhr.send(form);
@@ -1572,53 +1593,79 @@ export async function uploadAdminAsset(
   };
 
   if (kind !== 'docx') {
-    const sigRes = await fetch('/api/admin/cloudinary/signature', {
-      method: 'POST',
-      headers: authHeaders(token),
-      body: JSON.stringify({
-        kind,
-        fileName: file.name,
-        mimeType: file.type || 'application/octet-stream',
-        byteSize: file.size,
-        accessLevel: syllabusMeta.accessLevel,
-      }),
-    });
+    let shouldTryDirectCloudinary = true;
+    let signed: SignedCloudinaryPayloadResponse | null = null;
 
-    if (sigRes.ok) {
-      const signed = (await sigRes.json()) as SignedCloudinaryPayloadResponse;
-      const cldResult = await uploadFormDataToCloudinaryWithProgress({
-        uploadUrl: signed.uploadUrl,
-        signed,
-        file,
-        onProgress: options?.onProgress,
-      });
-      options?.onProgress?.(96);
-      const registered = await apiJson<UploadAssetResponse>('/api/admin/cloudinary/register', {
+    try {
+      const sigRes = await fetch('/api/admin/cloudinary/signature', {
         method: 'POST',
         headers: authHeaders(token),
         body: JSON.stringify({
-          assetId: signed.assetId,
           kind,
-          fileName: signed.sanitizedFileName || file.name,
+          fileName: file.name,
           mimeType: file.type || 'application/octet-stream',
-          byteSize: cldResult.bytes ?? file.size,
-          cloudinaryPublicId: cldResult.public_id || `${signed.folder}/${signed.publicId}`,
-          cloudinaryResourceType:
-            (cldResult.resource_type as 'image' | 'video' | 'raw') || signed.resourceType,
-          cloudinaryFormat: cldResult.format || '',
-          cloudinarySecureUrl: cldResult.secure_url,
-          ...syllabusMeta,
+          byteSize: file.size,
+          accessLevel: syllabusMeta.accessLevel,
         }),
       });
-      options?.onProgress?.(100);
-      return registered;
-    } else if (sigRes.status !== 503) {
-      const errBody = await sigRes.json().catch(() => ({}));
-      throw new Error(
-        (typeof errBody.error === 'string' && errBody.error) ||
-          (typeof errBody.message === 'string' && errBody.message) ||
-          `Upload validation failed (${sigRes.status})`
-      );
+
+      const sigParsed = await readSafeJsonResponse<
+        SignedCloudinaryPayloadResponse & { error?: string; message?: string }
+      >(sigRes, 'Upload signature');
+
+      if (!sigParsed.ok) {
+        // If a proxy/SPA returned HTML or malformed text for the signature endpoint, fall back to server/chunked upload
+        shouldTryDirectCloudinary = false;
+      } else if (sigRes.ok && sigParsed.data && typeof sigParsed.data.uploadUrl === 'string') {
+        signed = sigParsed.data;
+      } else if (sigRes.status === 503) {
+        shouldTryDirectCloudinary = false;
+      } else {
+        // Real validation or authorization JSON error (400/401/403) should surface immediately
+        throw new Error(
+          extractErrorMessageFromBody(sigParsed.data, `Upload validation failed (${sigRes.status})`)
+        );
+      }
+    } catch (err) {
+      if (err instanceof Error && !/Failed to fetch|NetworkError|load failed/i.test(err.message)) {
+        throw err;
+      }
+      shouldTryDirectCloudinary = false;
+    }
+
+    if (shouldTryDirectCloudinary && signed) {
+      try {
+        const cldResult = await uploadFormDataToCloudinaryWithProgress({
+          uploadUrl: signed.uploadUrl,
+          signed,
+          file,
+          onProgress: options?.onProgress,
+        });
+        options?.onProgress?.(96);
+        const registered = await apiJson<UploadAssetResponse>('/api/admin/cloudinary/register', {
+          method: 'POST',
+          headers: authHeaders(token),
+          body: JSON.stringify({
+            assetId: signed.assetId,
+            kind,
+            fileName: signed.sanitizedFileName || file.name,
+            mimeType: file.type || 'application/octet-stream',
+            byteSize: cldResult.bytes ?? file.size,
+            cloudinaryPublicId: cldResult.public_id || `${signed.folder}/${signed.publicId}`,
+            cloudinaryResourceType:
+              (cldResult.resource_type as 'image' | 'video' | 'raw') || signed.resourceType,
+            cloudinaryFormat: cldResult.format || '',
+            cloudinarySecureUrl: cldResult.secure_url,
+            ...syllabusMeta,
+          }),
+        });
+        options?.onProgress?.(100);
+        return registered;
+      } catch {
+        // Direct browser-to-Cloudinary upload can be blocked by mobile ISP/adblocker/CORS/timeout;
+        // automatically fall back to server-proxied /api/admin/uploads or chunked upload below.
+        options?.onProgress?.(5);
+      }
     }
   }
 

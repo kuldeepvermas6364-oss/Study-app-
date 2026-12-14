@@ -25,6 +25,38 @@ test('validates PDF, PNG icon, and rejects mismatched executable headers', () =>
   });
   assert.equal(pdfResult.valid, true);
 
+  // Android file pickers often report application/octet-stream or parameterized MIME, and some PDFs have leading UTF-8 BOM
+  const bomPdfBytes = new Uint8Array([0xef, 0xbb, 0xbf, 0x25, 0x50, 0x44, 0x46, 0x2d, 0x31, 0x2e, 0x37]);
+  const androidPdfResult = validateUploadBuffer({
+    kind: 'pdf',
+    fileName: 'notes-whatsapp.pdf',
+    mimeType: 'application/octet-stream; charset=binary',
+    bytes: bomPdfBytes,
+  });
+  assert.equal(androidPdfResult.valid, true);
+
+  const gifBytes = new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61, 0x01, 0x00]);
+  assert.equal(
+    validateUploadBuffer({
+      kind: 'image',
+      fileName: 'diagram.gif',
+      mimeType: 'image/gif',
+      bytes: gifBytes,
+    }).valid,
+    true
+  );
+
+  const flacBytes = new Uint8Array([0x66, 0x4c, 0x61, 0x43, 0x00, 0x00, 0x00, 0x22]);
+  assert.equal(
+    validateUploadBuffer({
+      kind: 'audio',
+      fileName: 'lecture.flac',
+      mimeType: 'audio/flac',
+      bytes: flacBytes,
+    }).valid,
+    true
+  );
+
   const fakeHtmlAsPdf = new TextEncoder().encode('<script>alert(1)</script>');
   const rejected = validateUploadBuffer({
     kind: 'pdf',

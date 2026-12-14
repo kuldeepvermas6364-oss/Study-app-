@@ -46,10 +46,14 @@ export interface CloudinaryUploadResult {
 
 const REQUEST_TIMEOUT_MS = 30_000;
 
+function cleanEnvCredential(value: string | undefined): string {
+  return (value || '').trim().replace(/^['"]|['"]$/g, '').trim();
+}
+
 export function getCloudinaryConfig(): CloudinaryConfig | null {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
-  const apiKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
-  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+  const cloudName = cleanEnvCredential(process.env.CLOUDINARY_CLOUD_NAME);
+  const apiKey = cleanEnvCredential(process.env.CLOUDINARY_API_KEY);
+  const apiSecret = cleanEnvCredential(process.env.CLOUDINARY_API_SECRET);
   if (!cloudName || !apiKey || !apiSecret) {
     return null;
   }
@@ -61,9 +65,9 @@ export function isCloudinaryConfigured(): boolean {
 }
 
 export function getCloudinaryStatus(): CloudinaryServiceStatus {
-  const cloudName = process.env.CLOUDINARY_CLOUD_NAME?.trim() || '';
-  const apiKey = process.env.CLOUDINARY_API_KEY?.trim() || '';
-  const apiSecret = process.env.CLOUDINARY_API_SECRET?.trim() || '';
+  const cloudName = cleanEnvCredential(process.env.CLOUDINARY_CLOUD_NAME);
+  const apiKey = cleanEnvCredential(process.env.CLOUDINARY_API_KEY);
+  const apiSecret = cleanEnvCredential(process.env.CLOUDINARY_API_SECRET);
   return {
     configured: Boolean(cloudName && apiKey && apiSecret),
     cloudName: cloudName || null,
@@ -164,25 +168,29 @@ export async function uploadBufferToCloudinary(params: {
   const safeBytes = new Uint8Array(params.buffer);
   const blob = new Blob([safeBytes], { type: params.mimeType || 'application/octet-stream' });
   form.append('file', blob, params.fileName);
+  form.append('api_key', signed.apiKey);
+  form.append('timestamp', String(signed.timestamp));
+  form.append('signature', signed.signature);
   form.append('folder', signed.folder);
   form.append('public_id', signed.publicId);
   form.append('type', signed.deliveryType);
-
-  const authHeader = `Basic ${Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64')}`;
 
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
   try {
     const response = await fetchFn(signed.uploadUrl, {
       method: 'POST',
-      headers: {
-        Authorization: authHeader,
-      },
       body: form,
       signal: controller.signal,
     });
-    const body = (await response.json().catch(() => ({}))) as Record<string, unknown>;
-    if (!response.ok) {
+    const rawText = await response.text();
+    let body: Record<string, unknown> = {};
+    try {
+      body = rawText.trim() ? (JSON.parse(rawText) as Record<string, unknown>) : {};
+    } catch {
+      body = {};
+    }
+    if (!response.ok || typeof body.secure_url !== 'string') {
       const errObj = body.error as Record<string, unknown> | undefined;
       const errMsg =
         (typeof errObj?.message === 'string' && errObj.message) ||

@@ -151,6 +151,11 @@ describe('cloudinaryService', () => {
 
     assert.equal(capturedUrl, 'https://api.cloudinary.com/v1_1/vidyasetu-test-cloud/raw/upload');
     assert.ok(capturedBody instanceof FormData);
+    assert.equal(capturedBody.get('api_key'), '1234567890');
+    assert.equal(typeof capturedBody.get('timestamp'), 'string');
+    assert.equal(typeof capturedBody.get('signature'), 'string');
+    assert.equal(capturedBody.get('public_id'), 'ast_pdf_99');
+    assert.equal(capturedBody.get('type'), 'upload');
     assert.equal(result.publicId, 'vidyasetu/pdf/2026/ast_pdf_99');
     assert.equal(result.resourceType, 'raw');
     assert.equal(result.format, 'pdf');

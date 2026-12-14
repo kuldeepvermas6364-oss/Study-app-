@@ -19,7 +19,17 @@ export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB for video lessons
 export const MAX_CLOUDINARY_DOC_BYTES = 50 * 1024 * 1024; // 50 MB default for Cloudinary PDFs & audio
 
 const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
-  pdf: ['application/pdf', 'application/x-pdf', 'application/acrobat', 'applications/pdf', 'text/pdf'],
+  pdf: [
+    'application/pdf',
+    'application/x-pdf',
+    'application/acrobat',
+    'applications/pdf',
+    'text/pdf',
+    'application/octet-stream',
+    'binary/octet-stream',
+    'application/download',
+    'application/force-download',
+  ],
   docx: [
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/zip',
@@ -29,16 +39,22 @@ const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
   ],
   audio: [
     'audio/mpeg',
+    'audio/mpeg3',
+    'audio/x-mpeg-3',
     'audio/mp3',
     'audio/wav',
     'audio/x-wav',
     'audio/wave',
     'audio/ogg',
+    'audio/opus',
     'audio/mp4',
     'audio/m4a',
     'audio/x-m4a',
     'audio/webm',
     'audio/aac',
+    'audio/x-aac',
+    'audio/flac',
+    'audio/x-flac',
     'application/octet-stream',
   ],
   video: [
@@ -49,17 +65,35 @@ const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
     'video/x-matroska',
     'application/octet-stream',
   ],
-  icon: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
-  image: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
+  icon: [
+    'image/png',
+    'image/x-png',
+    'image/jpeg',
+    'image/pjpeg',
+    'image/jpg',
+    'image/webp',
+    'image/gif',
+    'application/octet-stream',
+  ],
+  image: [
+    'image/png',
+    'image/x-png',
+    'image/jpeg',
+    'image/pjpeg',
+    'image/jpg',
+    'image/webp',
+    'image/gif',
+    'application/octet-stream',
+  ],
 };
 
 const ALLOWED_EXT_MAP: Record<UploadAssetKind, readonly string[]> = {
   pdf: ['.pdf'],
   docx: ['.docx'],
-  audio: ['.mp3', '.wav', '.ogg', '.m4a', '.webm'],
-  video: ['.mp4', '.webm', '.mov'],
-  icon: ['.png', '.jpg', '.jpeg', '.webp'],
-  image: ['.png', '.jpg', '.jpeg', '.webp'],
+  audio: ['.mp3', '.wav', '.ogg', '.m4a', '.webm', '.aac', '.opus', '.flac'],
+  video: ['.mp4', '.webm', '.mov', '.m4v', '.mkv'],
+  icon: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
+  image: ['.png', '.jpg', '.jpeg', '.webp', '.gif'],
 };
 
 export function normalizeConfiguredMaxMegabytes(raw?: number | null): number {
@@ -77,6 +111,10 @@ export function formatBytesLimitLabel(bytes: number): string {
   return `${Math.max(1, Math.round(bytes / 1024))} KB`;
 }
 
+export function normalizeMimeType(mimeType = ''): string {
+  return mimeType.split(';')[0].trim().toLowerCase();
+}
+
 export function detectUploadAssetKind(
   fileName: string,
   mimeType = ''
@@ -88,12 +126,14 @@ export function detectUploadAssetKind(
   if (ALLOWED_EXT_MAP.video.some((ext) => lower.endsWith(ext))) return 'video';
   if (ALLOWED_EXT_MAP.image.some((ext) => lower.endsWith(ext))) return 'image';
 
-  const mime = mimeType.trim().toLowerCase();
-  if (mime === 'application/pdf') return 'pdf';
+  const mime = normalizeMimeType(mimeType);
+  if (mime === 'application/pdf' || mime === 'application/x-pdf') return 'pdf';
   if (mime.includes('wordprocessingml')) return 'docx';
   if (mime.startsWith('audio/')) return 'audio';
   if (mime.startsWith('video/')) return 'video';
-  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp') return 'image';
+  if (mime === 'image/png' || mime === 'image/jpeg' || mime === 'image/webp' || mime === 'image/gif') {
+    return 'image';
+  }
   return null;
 }
 
@@ -114,7 +154,19 @@ export function splitBase64IntoChunks(
 export function hasMagicHeader(kind: UploadAssetKind, bytes: Uint8Array): boolean {
   if (bytes.length < 4) return false;
   if (kind === 'pdf') {
-    return bytes[0] === 0x25 && bytes[1] === 0x50 && bytes[2] === 0x44 && bytes[3] === 0x46; // %PDF
+    // PDF spec permits %PDF- anywhere within the first 1024 bytes (e.g. after UTF-8 BOM or whitespace)
+    const searchLimit = Math.min(bytes.length - 3, 1024);
+    for (let i = 0; i < searchLimit; i += 1) {
+      if (
+        bytes[i] === 0x25 &&
+        bytes[i + 1] === 0x50 &&
+        bytes[i + 2] === 0x44 &&
+        bytes[i + 3] === 0x46
+      ) {
+        return true;
+      }
+    }
+    return false;
   }
   if (kind === 'docx') {
     return bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 0x03 && bytes[3] === 0x04; // PK\x03\x04
@@ -122,6 +174,14 @@ export function hasMagicHeader(kind: UploadAssetKind, bytes: Uint8Array): boolea
   if (kind === 'icon' || kind === 'image') {
     const isPng = bytes[0] === 0x89 && bytes[1] === 0x50 && bytes[2] === 0x4e && bytes[3] === 0x47;
     const isJpg = bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff;
+    const isGif =
+      bytes.length >= 6 &&
+      bytes[0] === 0x47 &&
+      bytes[1] === 0x49 &&
+      bytes[2] === 0x46 &&
+      bytes[3] === 0x38 &&
+      (bytes[4] === 0x37 || bytes[4] === 0x39) &&
+      bytes[5] === 0x61;
     const isWebp =
       bytes.length >= 12 &&
       bytes[0] === 0x52 &&
@@ -132,23 +192,29 @@ export function hasMagicHeader(kind: UploadAssetKind, bytes: Uint8Array): boolea
       bytes[9] === 0x45 &&
       bytes[10] === 0x42 &&
       bytes[11] === 0x50;
-    return isPng || isJpg || isWebp;
+    return isPng || isJpg || isGif || isWebp;
   }
   if (kind === 'video') {
     const isEbml = bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
-    const isFtyp =
-      bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
-    return isEbml || isFtyp;
+    const isIsoBmff =
+      bytes.length >= 8 &&
+      ((bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70) || // ftyp
+        (bytes[4] === 0x6d && bytes[5] === 0x6f && bytes[6] === 0x6f && bytes[7] === 0x76) || // moov
+        (bytes[4] === 0x6d && bytes[5] === 0x64 && bytes[6] === 0x61 && bytes[7] === 0x74) || // mdat
+        (bytes[4] === 0x77 && bytes[5] === 0x69 && bytes[6] === 0x64 && bytes[7] === 0x65) || // wide
+        (bytes[4] === 0x66 && bytes[5] === 0x72 && bytes[6] === 0x65 && bytes[7] === 0x65)); // free
+    return isEbml || isIsoBmff;
   }
-  // Audio: ID3, MPEG frame sync (FF FB / FF F3 / FF F2), RIFF (WAV), OggS, ftyp (M4A), EBML (WebM)
+  // Audio: ID3, MPEG/ADTS sync (FF Ex / FF Fx), RIFF (WAV), OggS, fLaC, ftyp (M4A/MP4), EBML (WebM)
   const isId3 = bytes[0] === 0x49 && bytes[1] === 0x44 && bytes[2] === 0x33;
-  const isMp3Sync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
+  const isMp3OrAdtsSync = bytes[0] === 0xff && (bytes[1] & 0xe0) === 0xe0;
   const isRiff = bytes[0] === 0x52 && bytes[1] === 0x49 && bytes[2] === 0x46 && bytes[3] === 0x46;
   const isOgg = bytes[0] === 0x4f && bytes[1] === 0x67 && bytes[2] === 0x67 && bytes[3] === 0x53;
+  const isFlac = bytes[0] === 0x66 && bytes[1] === 0x4c && bytes[2] === 0x61 && bytes[3] === 0x43;
   const isEbml = bytes[0] === 0x1a && bytes[1] === 0x45 && bytes[2] === 0xdf && bytes[3] === 0xa3;
   const isFtyp =
     bytes.length >= 8 && bytes[4] === 0x66 && bytes[5] === 0x74 && bytes[6] === 0x79 && bytes[7] === 0x70;
-  return isId3 || isMp3Sync || isRiff || isOgg || isEbml || isFtyp;
+  return isId3 || isMp3OrAdtsSync || isRiff || isOgg || isFlac || isEbml || isFtyp;
 }
 
 export function buildSecureStoragePath(
@@ -216,7 +282,7 @@ export function validateUploadMetadata(params: {
     };
   }
 
-  const normalizedMime = params.mimeType.trim().toLowerCase();
+  const normalizedMime = normalizeMimeType(params.mimeType);
   if (normalizedMime && !ALLOWED_MIME_MAP[params.kind].includes(normalizedMime)) {
     return {
       valid: false,

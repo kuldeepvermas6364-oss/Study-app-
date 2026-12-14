@@ -30,6 +30,7 @@ import {
   setVoiceNavigationEnabled,
 } from '../../shared/domain/accessibility.ts';
 import { createDefaultNotificationPreferences } from '../../shared/domain/notifications.ts';
+import { readSafeJsonResponse } from '../../shared/domain/jsonResponse.ts';
 import type {
   AccessibilityPreferences,
   AudioInterruptionPolicy,
@@ -79,16 +80,19 @@ export function SettingsPanel({
     try {
       const pubRes = await fetch('/api/notifications/push-config');
       if (pubRes.ok) {
-        const pubData = (await pubRes.json()) as {
+        const parsedPub = await readSafeJsonResponse<{
           webPushConfigured: boolean;
           vapidPublicKey: string | null;
-        };
-        setPushConfig((prev) => ({
-          webPushConfigured: pubData.webPushConfigured,
-          vapidPublicKey: pubData.vapidPublicKey,
-          subscribedCount: prev?.subscribedCount ?? 0,
-          subscriptions: prev?.subscriptions ?? [],
-        }));
+        }>(pubRes, 'Push config');
+        if (parsedPub.ok && parsedPub.data) {
+          const pubData = parsedPub.data;
+          setPushConfig((prev) => ({
+            webPushConfigured: pubData.webPushConfigured,
+            vapidPublicKey: pubData.vapidPublicKey,
+            subscribedCount: prev?.subscribedCount ?? 0,
+            subscriptions: prev?.subscriptions ?? [],
+          }));
+        }
       }
     } catch {
       // Non-blocking
@@ -102,7 +106,14 @@ export function SettingsPanel({
         fetchStudentNotificationPreferences(token),
         fetch('/api/notifications/push-subscription', {
           headers: { Authorization: `Bearer ${token}` },
-        }).then((r) => (r.ok ? r.json() : null)),
+        }).then(async (r) => {
+          if (!r.ok) return null;
+          const parsedSub = await readSafeJsonResponse<{ pushStatus?: NotificationPushStatus }>(
+            r,
+            'Push subscription'
+          );
+          return parsedSub.ok ? parsedSub.data : null;
+        }),
       ]);
       setNotifPrefs(prefRes.preferences);
       saveStoredNotificationPrefs(prefRes.preferences);

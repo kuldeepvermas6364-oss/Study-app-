@@ -3,7 +3,7 @@
  * Shared between local/Node server.ts and Vercel serverless api/index.ts.
  */
 
-import express from 'express';
+import express, { type NextFunction, type Request, type Response } from 'express';
 import { createRateLimiter } from './middleware/rateLimit.ts';
 import { adminRouter } from './routes/admin.ts';
 import { aiRouter } from './routes/ai.ts';
@@ -41,6 +41,23 @@ export function createApiApp() {
 
   app.use('/api', (_req, res) => {
     res.status(404).json({ error: 'API endpoint not found' });
+  });
+
+  app.use((err: unknown, _req: Request, res: Response, _next: NextFunction) => {
+    if (res.headersSent) return;
+    const status =
+      typeof (err as { status?: number })?.status === 'number'
+        ? (err as { status: number }).status
+        : typeof (err as { statusCode?: number })?.statusCode === 'number'
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    const message =
+      status === 413
+        ? 'Upload payload exceeded single-request capacity. Use chunked or direct upload.'
+        : err instanceof Error && err.message
+        ? err.message
+        : 'Unexpected API server error.';
+    res.status(status).json({ error: message });
   });
 
   return app;
