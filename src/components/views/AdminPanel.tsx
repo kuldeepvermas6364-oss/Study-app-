@@ -2,6 +2,7 @@ import {
   Activity,
   Bell,
   BookOpen,
+  Bot,
   CheckSquare,
   ClipboardCheck,
   FileText,
@@ -94,6 +95,7 @@ import {
 } from '../admin/AdminTestsAndAssetsManagers.tsx';
 import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
+import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
 
 type AdminModuleId =
@@ -117,6 +119,7 @@ type AdminModuleId =
   | 'students'
   | 'team'
   | 'ai_management'
+  | 'personal_ai'
   | 'settings'
   | 'logs';
 
@@ -165,6 +168,12 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     label: 'AI Management',
     group: 'operations',
     icon: Sparkles,
+  },
+  {
+    id: 'personal_ai',
+    label: 'Personal Admin AI',
+    group: 'operations',
+    icon: Bot,
   },
   {
     id: 'settings',
@@ -627,6 +636,15 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               adminRole={adminProfile.role}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'personal_ai' && (
+            <PersonalAdminAiAgent
+              highContrast={highContrast}
+              token={activeToken}
+              data={bundle}
+              onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
           )}
