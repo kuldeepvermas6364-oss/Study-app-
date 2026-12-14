@@ -19,16 +19,38 @@ export const MAX_VIDEO_BYTES = 100 * 1024 * 1024; // 100 MB for video lessons
 export const MAX_CLOUDINARY_DOC_BYTES = 50 * 1024 * 1024; // 50 MB default for Cloudinary PDFs & audio
 
 const ALLOWED_MIME_MAP: Record<UploadAssetKind, readonly string[]> = {
-  pdf: ['application/pdf'],
+  pdf: ['application/pdf', 'application/x-pdf', 'application/acrobat', 'applications/pdf', 'text/pdf'],
   docx: [
     'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
     'application/zip',
+    'application/x-zip',
+    'application/x-zip-compressed',
     'application/octet-stream',
   ],
-  audio: ['audio/mpeg', 'audio/mp3', 'audio/wav', 'audio/x-wav', 'audio/ogg', 'audio/mp4', 'audio/webm'],
-  video: ['video/mp4', 'video/webm', 'video/quicktime'],
-  icon: ['image/png', 'image/jpeg', 'image/webp'],
-  image: ['image/png', 'image/jpeg', 'image/webp'],
+  audio: [
+    'audio/mpeg',
+    'audio/mp3',
+    'audio/wav',
+    'audio/x-wav',
+    'audio/wave',
+    'audio/ogg',
+    'audio/mp4',
+    'audio/m4a',
+    'audio/x-m4a',
+    'audio/webm',
+    'audio/aac',
+    'application/octet-stream',
+  ],
+  video: [
+    'video/mp4',
+    'video/webm',
+    'video/quicktime',
+    'video/x-m4v',
+    'video/x-matroska',
+    'application/octet-stream',
+  ],
+  icon: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
+  image: ['image/png', 'image/jpeg', 'image/jpg', 'image/webp', 'application/octet-stream'],
 };
 
 const ALLOWED_EXT_MAP: Record<UploadAssetKind, readonly string[]> = {
