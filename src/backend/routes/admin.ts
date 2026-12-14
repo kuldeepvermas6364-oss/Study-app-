@@ -3083,11 +3083,13 @@ adminRouter.patch(
 // ---------------------------------------------------------------------------
 
 import {
+  buildCloudinaryDeliveryCandidates,
   createSignedCloudinaryUploadPayload,
   deleteFromCloudinary,
   getCloudinaryStatus,
   isCloudinaryConfigured,
   pingCloudinaryConnection,
+  probeCloudinaryDelivery,
   uploadBufferToCloudinary,
 } from '../services/cloudinaryService.ts';
 import {
@@ -3226,6 +3228,29 @@ adminRouter.post(
     }
 
     const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
+    if (kind === 'pdf' || kind === 'docx') {
+      const candidates = buildCloudinaryDeliveryCandidates({
+        publicId: cloudinaryPublicId,
+        resourceType: cloudinaryResourceType,
+        format: cloudinaryFormat,
+        deliveryType: meta.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
+        secureUrl: cloudinarySecureUrl,
+      });
+      const probe = await probeCloudinaryDelivery(candidates);
+      if (!probe.deliverable && probe.blockedByAccountSecurity) {
+        await deleteFromCloudinary({
+          publicId: cloudinaryPublicId,
+          resourceType: cloudinaryResourceType,
+          deliveryType: meta.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
+        }).catch(() => {});
+        res.status(422).json({
+          code: 'CLOUDINARY_PDF_DELIVERY_BLOCKED',
+          error:
+            'Cloudinary blocked PDF delivery on this account. Switching automatically to backup storage.',
+        });
+        return;
+      }
+    }
     const storagePath = buildSecureStoragePath(kind, assetId, fileName || assetId);
 
     const recordData: Record<string, unknown> = {
@@ -3591,8 +3616,9 @@ adminRouter.post(
       cloudinarySecureUrl?: string;
     } = {};
 
+    const preferFallbackStorage = req.body?.preferFallbackStorage === true;
     let chunks: string[] = [];
-    if (useCloudinary) {
+    if (useCloudinary && !preferFallbackStorage) {
       try {
         const uploaded = await uploadBufferToCloudinary({
           kind,
@@ -3602,13 +3628,35 @@ adminRouter.post(
           buffer,
           accessLevel: meta.accessLevel,
         });
-        storageProvider = 'cloudinary';
-        cloudinaryMeta = {
-          cloudinaryPublicId: uploaded.publicId,
-          cloudinaryResourceType: uploaded.resourceType,
-          cloudinaryFormat: uploaded.format,
-          cloudinarySecureUrl: uploaded.secureUrl,
-        };
+        let allowCloudinaryRecord = true;
+        if (kind === 'pdf' || kind === 'docx') {
+          const probe = await probeCloudinaryDelivery(
+            buildCloudinaryDeliveryCandidates({
+              publicId: uploaded.publicId,
+              resourceType: uploaded.resourceType,
+              format: uploaded.format,
+              deliveryType: uploaded.deliveryType,
+              secureUrl: uploaded.secureUrl,
+            })
+          );
+          if (!probe.deliverable && probe.blockedByAccountSecurity) {
+            allowCloudinaryRecord = false;
+            await deleteFromCloudinary({
+              publicId: uploaded.publicId,
+              resourceType: uploaded.resourceType,
+              deliveryType: uploaded.deliveryType,
+            }).catch(() => {});
+          }
+        }
+        if (allowCloudinaryRecord) {
+          storageProvider = 'cloudinary';
+          cloudinaryMeta = {
+            cloudinaryPublicId: uploaded.publicId,
+            cloudinaryResourceType: uploaded.resourceType,
+            cloudinaryFormat: uploaded.format,
+            cloudinarySecureUrl: uploaded.secureUrl,
+          };
+        }
       } catch {
         storageProvider = 'firestore_chunked';
       }

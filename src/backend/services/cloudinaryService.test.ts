@@ -3,6 +3,7 @@ import crypto from 'node:crypto';
 import { afterEach, describe, it } from 'node:test';
 import { validateUploadBuffer } from '../../shared/domain/uploadSecurity.ts';
 import {
+  buildCloudinaryDeliveryCandidates,
   buildCloudinaryDeliveryUrl,
   buildCloudinaryFolder,
   createSignedCloudinaryUploadPayload,
@@ -11,9 +12,11 @@ import {
   getCloudinaryStatus,
   isCloudinaryConfigured,
   pingCloudinaryConnection,
+  probeCloudinaryDelivery,
   signCloudinaryParams,
   uploadBufferToCloudinary,
 } from './cloudinaryService.ts';
+import { resolveCloudinaryAssetDelivery } from './cloudinaryDelivery.ts';
 
 const ORIGINAL_ENV = {
   CLOUDINARY_CLOUD_NAME: process.env.CLOUDINARY_CLOUD_NAME,
@@ -237,5 +240,118 @@ describe('cloudinaryService', () => {
       maxBytesOverride: 50 * 1024 * 1024,
     });
     assert.equal(badCheck.valid, false);
+  });
+
+  it('builds ordered Cloudinary delivery candidates and probes security blocks accurately', async () => {
+    setTestCloudinaryEnv();
+    const publicCandidates = buildCloudinaryDeliveryCandidates({
+      publicId: 'vidyasetu/pdf/2026/ast_pdf_1',
+      resourceType: 'raw',
+      format: 'pdf',
+      deliveryType: 'upload',
+      secureUrl: 'https://res.cloudinary.com/vidyasetu-test-cloud/raw/upload/v1/ast_pdf_1.pdf',
+    });
+    assert.equal(publicCandidates.length, 3);
+    assert.equal(
+      publicCandidates[0],
+      'https://res.cloudinary.com/vidyasetu-test-cloud/raw/upload/v1/ast_pdf_1.pdf'
+    );
+    assert.match(publicCandidates[1], /api\.cloudinary\.com\/v1_1\/vidyasetu-test-cloud\/raw\/download\?/);
+    assert.match(publicCandidates[1], /format=pdf/);
+    assert.equal(publicCandidates[2].includes('format=pdf'), false);
+
+    const authCandidates = buildCloudinaryDeliveryCandidates({
+      publicId: 'vidyasetu/pdf/2026/ast_pdf_2',
+      resourceType: 'raw',
+      deliveryType: 'authenticated',
+      secureUrl: 'https://res.cloudinary.com/vidyasetu-test-cloud/raw/authenticated/v1/ast_pdf_2.pdf',
+    });
+    assert.equal(
+      authCandidates.some((u) => u.startsWith('https://res.cloudinary.com/')),
+      false
+    );
+
+    const blockedProbe = await probeCloudinaryDelivery(publicCandidates, async () => {
+      return new Response('Unauthorized', { status: 401 });
+    });
+    assert.equal(blockedProbe.deliverable, false);
+    assert.equal(blockedProbe.blockedByAccountSecurity, true);
+    assert.equal(blockedProbe.status, 401);
+
+    const fallbackProbe = await probeCloudinaryDelivery(publicCandidates, async (url) => {
+      if (String(url).startsWith('https://res.cloudinary.com/')) {
+        return new Response('Unauthorized', { status: 401 });
+      }
+      return new Response('%PDF-1.7', { status: 206 });
+    });
+    assert.equal(fallbackProbe.deliverable, true);
+    assert.equal(fallbackProbe.blockedByAccountSecurity, false);
+    assert.equal(fallbackProbe.workingUrl, publicCandidates[1]);
+  });
+
+  it('resolves PDF delivery by falling back to signed download URL when Cloudinary CDN returns 401', async () => {
+    setTestCloudinaryEnv();
+    const pdfAsset = {
+      id: 'ast-pdf-117',
+      kind: 'pdf' as const,
+      fileName: '117.pdf',
+      mimeType: 'application/pdf',
+      byteSize: 12000,
+      chunkCount: 0,
+      storageProvider: 'cloudinary' as const,
+      storagePath: 'vidyasetu/pdf/2026/ast-pdf-117',
+      cloudinaryPublicId: 'vidyasetu/pdf/2026/ast-pdf-117',
+      cloudinaryResourceType: 'raw' as const,
+      cloudinaryFormat: 'pdf',
+      cloudinarySecureUrl:
+        'https://res.cloudinary.com/vidyasetu-test-cloud/raw/upload/v1/117.pdf',
+      accessLevel: 'public' as const,
+      uploadedByUid: 'admin-1',
+      status: 'published' as const,
+      createdAt: '2026-12-14T00:00:00Z',
+    };
+
+    const recovered = await resolveCloudinaryAssetDelivery({
+      asset: pdfAsset,
+      fetchImpl: async (url) => {
+        if (String(url).startsWith('https://res.cloudinary.com/')) {
+          return new Response('Customer is untrusted', { status: 401 });
+        }
+        return new Response(Buffer.from('%PDF-1.7-ok'), {
+          status: 200,
+          headers: { 'Content-Type': 'application/pdf' },
+        });
+      },
+    });
+    assert.equal(recovered.action, 'stream');
+    if (recovered.action === 'stream') {
+      assert.equal(recovered.status, 200);
+      assert.equal(recovered.buffer.toString('utf8'), '%PDF-1.7-ok');
+    }
+
+    const completelyBlocked = await resolveCloudinaryAssetDelivery({
+      asset: pdfAsset,
+      fetchImpl: async () => new Response('Blocked', { status: 401 }),
+    });
+    assert.deepEqual(completelyBlocked, {
+      action: 'unavailable',
+      lastStatus: 401,
+      blockedByAccountSecurity: true,
+    });
+
+    const videoRedirect = await resolveCloudinaryAssetDelivery({
+      asset: {
+        ...pdfAsset,
+        id: 'ast-vid-1',
+        kind: 'video',
+        fileName: 'lecture.mp4',
+        mimeType: 'video/mp4',
+        cloudinaryResourceType: 'video',
+        cloudinaryFormat: 'mp4',
+        cloudinarySecureUrl:
+          'https://res.cloudinary.com/vidyasetu-test-cloud/video/upload/v1/lecture.mp4',
+      },
+    });
+    assert.equal(videoRedirect.action, 'redirect');
   });
 });

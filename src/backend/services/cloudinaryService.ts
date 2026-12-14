@@ -212,6 +212,41 @@ export async function uploadBufferToCloudinary(params: {
   }
 }
 
+export function buildSignedCloudinaryDownloadUrl(params: {
+  publicId: string;
+  resourceType: CloudinaryResourceType;
+  format?: string;
+  deliveryType?: 'upload' | 'authenticated';
+  expiresInSeconds?: number;
+}): string | null {
+  const cfg = getCloudinaryConfig();
+  if (!cfg || !params.publicId) {
+    return null;
+  }
+
+  const timestamp = Math.floor(Date.now() / 1000);
+  const fmt = params.format || '';
+  const deliveryType = params.deliveryType ?? 'upload';
+  const sigParams: Record<string, string | number> = {
+    public_id: params.publicId,
+    timestamp,
+    type: deliveryType,
+    ...(fmt ? { format: fmt } : {}),
+  };
+  const signature = signCloudinaryParams(sigParams, cfg.apiSecret);
+  const qs = new URLSearchParams({
+    public_id: params.publicId,
+    timestamp: String(timestamp),
+    type: deliveryType,
+    api_key: cfg.apiKey,
+    signature,
+    ...(fmt ? { format: fmt } : {}),
+  });
+  return `https://api.cloudinary.com/v1_1/${encodeURIComponent(
+    cfg.cloudName
+  )}/${params.resourceType}/download?${qs.toString()}`;
+}
+
 /**
  * Generates an authenticated or download-signed URL for server-side streaming proxy.
  */
@@ -229,29 +264,104 @@ export function buildCloudinaryDeliveryUrl(params: {
   }
 
   if (params.deliveryType === 'authenticated' || !params.secureUrl) {
-    const expiresAt = Math.floor(Date.now() / 1000) + (params.expiresInSeconds ?? 300);
-    const fmt = params.format || '';
-    const sigParams: Record<string, string | number> = {
-      public_id: params.publicId,
-      timestamp: expiresAt,
-      type: params.deliveryType ?? 'upload',
-      ...(fmt ? { format: fmt } : {}),
-    };
-    const signature = signCloudinaryParams(sigParams, cfg.apiSecret);
-    const qs = new URLSearchParams({
-      public_id: params.publicId,
-      timestamp: String(expiresAt),
-      type: params.deliveryType ?? 'upload',
-      api_key: cfg.apiKey,
-      signature,
-      ...(fmt ? { format: fmt } : {}),
-    });
-    return `https://api.cloudinary.com/v1_1/${encodeURIComponent(
-      cfg.cloudName
-    )}/${params.resourceType}/download?${qs.toString()}`;
+    return buildSignedCloudinaryDownloadUrl(params);
   }
 
   return params.secureUrl;
+}
+
+export function buildCloudinaryDeliveryCandidates(params: {
+  publicId: string;
+  resourceType: CloudinaryResourceType;
+  format?: string;
+  deliveryType?: 'upload' | 'authenticated';
+  secureUrl?: string;
+}): string[] {
+  const candidates: string[] = [];
+  const pushUnique = (url: string | null | undefined) => {
+    if (url && !candidates.includes(url)) {
+      candidates.push(url);
+    }
+  };
+
+  if (params.deliveryType !== 'authenticated' && params.secureUrl) {
+    pushUnique(params.secureUrl);
+  }
+
+  pushUnique(
+    buildSignedCloudinaryDownloadUrl({
+      publicId: params.publicId,
+      resourceType: params.resourceType,
+      format: params.format,
+      deliveryType: params.deliveryType,
+    })
+  );
+
+  if (params.format) {
+    pushUnique(
+      buildSignedCloudinaryDownloadUrl({
+        publicId: params.publicId,
+        resourceType: params.resourceType,
+        format: '',
+        deliveryType: params.deliveryType,
+      })
+    );
+  }
+
+  return candidates;
+}
+
+export interface CloudinaryProbeResult {
+  deliverable: boolean;
+  workingUrl: string | null;
+  status: number;
+  blockedByAccountSecurity: boolean;
+}
+
+export async function probeCloudinaryDelivery(
+  candidateUrls: string[],
+  fetchImpl: typeof fetch = fetch
+): Promise<CloudinaryProbeResult> {
+  let lastStatus = 0;
+  let sawSecurityBlock = false;
+
+  for (const url of candidateUrls) {
+    try {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 8_000);
+      try {
+        const res = await fetchImpl(url, {
+          method: 'GET',
+          headers: { Range: 'bytes=0-15' },
+          signal: controller.signal,
+        });
+        lastStatus = res.status;
+        await res.body?.cancel().catch(() => {});
+        if (res.ok || res.status === 206) {
+          return {
+            deliverable: true,
+            workingUrl: url,
+            status: res.status,
+            blockedByAccountSecurity: false,
+          };
+        }
+        if (res.status === 401 || res.status === 403) {
+          sawSecurityBlock = true;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // Try next candidate URL
+    }
+  }
+
+  return {
+    deliverable: false,
+    workingUrl: null,
+    status: lastStatus,
+    blockedByAccountSecurity: sawSecurityBlock,
+  };
 }
 
 export async function deleteFromCloudinary(params: {

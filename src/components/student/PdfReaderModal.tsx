@@ -18,12 +18,18 @@ import {
 } from 'lucide-react';
 import * as pdfjsLib from 'pdfjs-dist';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useOptionalAuth } from '../../context/AuthContext.tsx';
+import { readSafeJsonResponse } from '../../shared/domain/jsonResponse.ts';
 import {
   prepareOcrPagesSpeechSegments,
   prepareSpeechSegments,
   type SpeechSegment,
 } from '../../shared/domain/speechPreparation.ts';
-import { clampPdfPage, computeReadingProgressPercent } from '../../shared/domain/studyMaterials.ts';
+import {
+  clampPdfPage,
+  computeReadingProgressPercent,
+  formatPdfLoadErrorMessage,
+} from '../../shared/domain/studyMaterials.ts';
 import type { OcrPageExtraction, OcrProcessingStatus } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 
@@ -98,8 +104,10 @@ export function PdfReaderModal({
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
 
+  const auth = useOptionalAuth();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [reloadAttempt, setReloadAttempt] = useState(0);
   const [numPages, setNumPages] = useState(1);
   const [currentPage, setCurrentPage] = useState(Math.max(1, initialPage));
   const [jumpInput, setJumpInput] = useState(String(Math.max(1, initialPage)));
@@ -127,13 +135,31 @@ export function PdfReaderModal({
 
     const loadPdf = async () => {
       try {
-        const headers: Record<string, string> = {};
-        if (token) headers.Authorization = `Bearer ${token}`;
-
-        const res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, { headers });
-        if (!res.ok) {
-          throw new Error(`Unable to open PDF (${res.status}). Verify publication or permissions.`);
+        let resolvedToken = token ?? null;
+        if (!resolvedToken && auth) {
+          resolvedToken = await auth.getFreshToken().catch(() => null);
         }
+
+        const headers: Record<string, string> = {};
+        if (resolvedToken) {
+          headers.Authorization = `Bearer ${resolvedToken}`;
+        }
+
+        let res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, { headers });
+        if (res.status === 401 && auth) {
+          const refreshedToken = await auth.getFreshToken().catch(() => null);
+          if (refreshedToken && refreshedToken !== resolvedToken) {
+            res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, {
+              headers: { Authorization: `Bearer ${refreshedToken}` },
+            });
+          }
+        }
+
+        if (!res.ok) {
+          const parsed = await readSafeJsonResponse<Record<string, unknown>>(res, 'PDF file');
+          throw new Error(formatPdfLoadErrorMessage(res.status, parsed.data, parsed.isHtml));
+        }
+
         const buf = await res.arrayBuffer();
         if (!active) return;
 
@@ -187,7 +213,7 @@ export function PdfReaderModal({
         URL.revokeObjectURL(objectUrl);
       }
     };
-  }, [assetId, token, allowDownload, initialPage]);
+  }, [assetId, token, auth, allowDownload, initialPage, reloadAttempt]);
 
   useEffect(() => {
     const doc = pdfDocRef.current;
@@ -517,17 +543,17 @@ export function PdfReaderModal({
           isExpanded ? 'rounded-none' : 'rounded-2xl max-w-6xl w-full mx-auto'
         }`}
       >
-        <header className="flex flex-wrap items-center justify-between gap-2 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
-          <div className="min-w-0 flex-1">
+        <header className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2.5 px-3 sm:px-4 py-2.5 border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950">
+          <div className="w-full sm:w-auto sm:min-w-0 sm:flex-1">
             <h2 className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-100 truncate">
               {title}
             </h2>
-            <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums">
+            <p className="text-[11px] font-mono text-slate-600 dark:text-slate-400 tabular-nums whitespace-nowrap">
               Page {currentPage} of {numPages} · {progressPct}% read
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
+          <div className="w-full sm:w-auto flex flex-wrap items-center justify-start sm:justify-end gap-1.5 shrink-0">
             <Button
               variant={searchOpen ? 'primary' : 'secondary'}
               onClick={() => setSearchOpen((v) => !v)}
@@ -642,9 +668,9 @@ export function PdfReaderModal({
                 value={jumpInput}
                 onChange={(e) => setJumpInput(e.target.value)}
                 onBlur={() => goToPage(Number(jumpInput))}
-                className="w-16 min-h-11 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-center font-mono text-xs text-slate-900 dark:text-slate-100"
+                className="w-14 min-h-11 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-center font-mono text-xs text-slate-900 dark:text-slate-100"
               />
-              <span className="font-mono text-slate-500 dark:text-slate-400">/ {numPages}</span>
+              <span className="font-mono text-slate-500 dark:text-slate-400 whitespace-nowrap shrink-0">/ {numPages}</span>
             </form>
 
             <Button
@@ -790,10 +816,20 @@ export function PdfReaderModal({
           ) : error ? (
             <div
               role="alert"
-              className="my-auto max-w-md rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-5 text-sm text-red-800 dark:text-red-200 space-y-2"
+              className="my-auto max-w-md rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-5 text-sm text-red-800 dark:text-red-200 space-y-3"
             >
               <p className="font-semibold">Unable to display PDF</p>
-              <p className="text-xs">{error}</p>
+              <p className="text-xs leading-relaxed">{error}</p>
+              <div className="pt-1">
+                <Button
+                  variant="secondary"
+                  onClick={() => setReloadAttempt((n) => n + 1)}
+                  className="text-xs"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Retry Loading PDF</span>
+                </Button>
+              </div>
             </div>
           ) : showTextView ? (
             <article className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">

@@ -4,6 +4,7 @@ import {
   clampPdfPage,
   combineOcrPagesToMarkdown,
   computeReadingProgressPercent,
+  formatPdfLoadErrorMessage,
   mergeRecentMaterial,
   normalizeMultilingualQuery,
   searchStudyMaterials,
@@ -173,4 +174,23 @@ test('validatePdfDocumentInput enforces verification before publishing PDF docum
     status: 'published',
   });
   assert.equal(verified.ok, true);
+});
+
+test('formatPdfLoadErrorMessage surfaces backend JSON error reasons and helpful status fallbacks', () => {
+  assert.equal(
+    formatPdfLoadErrorMessage(401, {
+      error: 'Sign in required to access this restricted study resource.',
+    }),
+    'Sign in required to access this restricted study resource.'
+  );
+  assert.equal(
+    formatPdfLoadErrorMessage(502, {
+      code: 'CLOUDINARY_PDF_BLOCKED',
+      error: 'Cloudinary blocked PDF delivery (401).',
+    }),
+    'Cloudinary blocked PDF delivery (401).'
+  );
+  assert.match(formatPdfLoadErrorMessage(401, null), /Sign in is required/i);
+  assert.match(formatPdfLoadErrorMessage(403, null), /draft or restricted/i);
+  assert.match(formatPdfLoadErrorMessage(500, null, true), /HTML page/i);
 });

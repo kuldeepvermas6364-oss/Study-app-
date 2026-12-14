@@ -1592,6 +1592,7 @@ export async function uploadAdminAsset(
     studyCategory: options?.studyCategory,
   };
 
+  let skipDirectCloudinaryFallback = false;
   if (kind !== 'docx') {
     let shouldTryDirectCloudinary = true;
     let signed: SignedCloudinaryPayloadResponse | null = null;
@@ -1661,9 +1662,16 @@ export async function uploadAdminAsset(
         });
         options?.onProgress?.(100);
         return registered;
-      } catch {
-        // Direct browser-to-Cloudinary upload can be blocked by mobile ISP/adblocker/CORS/timeout;
+      } catch (err) {
+        // Direct browser-to-Cloudinary upload can be blocked by mobile ISP/adblocker/CORS/timeout,
+        // or Cloudinary may block PDF delivery on the account security settings;
         // automatically fall back to server-proxied /api/admin/uploads or chunked upload below.
+        if (
+          err instanceof Error &&
+          /Cloudinary blocked PDF delivery/i.test(err.message)
+        ) {
+          skipDirectCloudinaryFallback = true;
+        }
         options?.onProgress?.(5);
       }
     }
@@ -1685,6 +1693,7 @@ export async function uploadAdminAsset(
       fileName: file.name,
       mimeType: file.type || 'application/octet-stream',
       contentBase64,
+      ...(skipDirectCloudinaryFallback ? { preferFallbackStorage: true } : {}),
       ...syllabusMeta,
     }),
   });
@@ -1753,7 +1762,13 @@ export async function fetchProtectedAssetObjectUrl(
   }
   const res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, { headers });
   if (!res.ok) {
-    throw new Error(`Unable to preview asset (${res.status}).`);
+    const parsed = await readSafeJsonResponse<{ error?: string; message?: string }>(
+      res,
+      'Asset preview'
+    );
+    throw new Error(
+      extractErrorMessageFromBody(parsed.data, `Unable to preview asset (${res.status}).`)
+    );
   }
   const blob = await res.blob();
   return URL.createObjectURL(blob);

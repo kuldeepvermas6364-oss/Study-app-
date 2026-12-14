@@ -13,6 +13,7 @@ import type {
   Subject,
   Topic,
 } from '../types/academic.ts';
+import { extractErrorMessageFromBody } from './jsonResponse.ts';
 
 export type SearchResourceKind = 'subject' | 'chapter' | 'topic' | 'note' | 'pdf' | 'ocr' | 'paper';
 
@@ -380,4 +381,30 @@ export function combineOcrPagesToMarkdown(pages: OcrPageExtraction[]): string {
     })
     .join('\n\n')
     .trim();
+}
+
+export function formatPdfLoadErrorMessage(
+  status: number,
+  body: unknown,
+  isHtml = false
+): string {
+  if (isHtml) {
+    return `Unable to open PDF (${status}). The file delivery API returned an unexpected HTML page instead of PDF data.`;
+  }
+
+  const extracted = extractErrorMessageFromBody(body, '');
+  if (extracted) {
+    return extracted;
+  }
+
+  if (status === 401) {
+    return 'Sign in is required to open this restricted PDF, or ask the administrator to set Access Policy to Public.';
+  }
+  if (status === 403) {
+    return 'This PDF is still in draft or restricted. Ask an administrator to publish it before opening.';
+  }
+  if (status === 404) {
+    return 'PDF file was not found in storage. It may need to be re-uploaded.';
+  }
+  return `Unable to open PDF (${status}). Verify publication or permissions.`;
 }

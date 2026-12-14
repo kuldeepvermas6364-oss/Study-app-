@@ -127,7 +127,7 @@ export function NormalLearningDashboard({
   onAnnounce,
   onNavigate: _onNavigate,
 }: NormalLearningDashboardProps) {
-  const { user, getFreshToken } = useAuth();
+  const { user, idToken, getFreshToken } = useAuth();
   const [boards, setBoards] = useState<EducationBoard[]>([]);
   const [streams, setStreams] = useState<AcademicStream[]>([]);
   const [contentState, setContentState] = useState<CurriculumContentResponse | null>(null);
@@ -488,6 +488,7 @@ export function NormalLearningDashboard({
           ocrStatus={previewPdf.ocrStatus}
           allowDownload={previewPdf.allowDownload}
           initialPage={previewPdf.initialPage}
+          token={idToken}
           bookmarkedPages={bookmarks
             .filter(
               (b) =>

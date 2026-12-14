@@ -252,7 +252,7 @@ export function AudioLearningDashboard({
   onStopVoiceListening,
   onAnnounce,
 }: AudioLearningDashboardProps) {
-  const { user, getFreshToken } = useAuth();
+  const { user, idToken, getFreshToken } = useAuth();
 
   const [audioTab, setAudioTab] = useState<AudioDashboardTab>(() =>
     mapSectionToAudioTab(activeSection)
@@ -1209,6 +1209,7 @@ export function AudioLearningDashboard({
           ocrStatus={pdfModalTarget.ocrStatus}
           allowDownload={pdfModalTarget.allowDownload}
           initialPage={pdfModalTarget.initialPage}
+          token={idToken}
           bookmarkedPages={bookmarks
             .filter(
               (b) =>

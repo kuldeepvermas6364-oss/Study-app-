@@ -14,7 +14,10 @@ import {
   resolveAdminRole,
   verifyFirebaseIdToken,
 } from '../middleware/auth.ts';
-import { buildCloudinaryDeliveryUrl } from '../services/cloudinaryService.ts';
+import {
+  resolveCloudinaryAssetDelivery,
+  type CloudinaryDeliveryOutcome,
+} from '../services/cloudinaryDelivery.ts';
 import {
   firestoreGetDocument,
   firestoreQueryPublished,
@@ -80,85 +83,50 @@ filesRouter.get('/:assetId', async (req, res) => {
       return;
     }
 
+    let cloudinaryOutcome: CloudinaryDeliveryOutcome | null = null;
     if (asset.storageProvider === 'cloudinary' && asset.cloudinaryPublicId) {
-      const deliveryUrl = buildCloudinaryDeliveryUrl({
-        publicId: asset.cloudinaryPublicId,
-        resourceType:
-          asset.cloudinaryResourceType ??
-          (asset.kind === 'audio' || asset.kind === 'video'
-            ? 'video'
-            : asset.kind === 'image' || asset.kind === 'icon'
-            ? 'image'
-            : 'raw'),
-        format: asset.cloudinaryFormat,
-        deliveryType: asset.accessLevel === 'authenticated' ? 'authenticated' : 'upload',
-        secureUrl: asset.cloudinarySecureUrl,
+      cloudinaryOutcome = await resolveCloudinaryAssetDelivery({
+        asset,
+        rangeHeader: typeof req.headers.range === 'string' ? req.headers.range : undefined,
       });
 
-      if (!deliveryUrl) {
-        res.status(404).json({ error: 'Cloudinary delivery URL unavailable for this asset.' });
+      if (cloudinaryOutcome.action === 'redirect') {
+        res.redirect(302, cloudinaryOutcome.redirectUrl);
         return;
       }
 
-      // Public published Cloudinary assets stream straight from Cloudinary CDN
-      // with full byte-range support and zero Vercel 4.5 MB payload overhead.
-      if (
-        asset.accessLevel !== 'authenticated' &&
-        asset.status === 'published' &&
-        deliveryUrl.startsWith('https://res.cloudinary.com/')
-      ) {
-        res.redirect(302, deliveryUrl);
+      if (cloudinaryOutcome.action === 'stream') {
+        res.status(cloudinaryOutcome.status);
+        res.setHeader('Content-Type', cloudinaryOutcome.contentType);
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        res.setHeader(
+          'Content-Disposition',
+          asset.kind === 'docx'
+            ? `attachment; filename="${asset.fileName}"`
+            : `inline; filename="${asset.fileName}"`
+        );
+        if (cloudinaryOutcome.acceptRanges) {
+          res.setHeader('Accept-Ranges', cloudinaryOutcome.acceptRanges);
+        }
+        if (cloudinaryOutcome.contentRange) {
+          res.setHeader('Content-Range', cloudinaryOutcome.contentRange);
+        }
+        if (cloudinaryOutcome.contentLength) {
+          res.setHeader('Content-Length', cloudinaryOutcome.contentLength);
+        }
+        if (asset.accessLevel === 'authenticated' || asset.status !== 'published') {
+          res.setHeader('Cache-Control', 'private, no-store');
+        }
+        res.send(cloudinaryOutcome.buffer);
         return;
       }
-
-      const upstreamHeaders: Record<string, string> = {};
-      if (typeof req.headers.range === 'string') {
-        upstreamHeaders.Range = req.headers.range;
-      }
-
-      const cloudRes = await fetch(deliveryUrl, { headers: upstreamHeaders });
-      if (!cloudRes.ok && cloudRes.status !== 206) {
-        res.status(cloudRes.status === 404 ? 404 : 502).json({
-          error: `Unable to stream asset from media storage (${cloudRes.status}).`,
-        });
-        return;
-      }
-
-      const contentLengthHeader = cloudRes.headers.get('content-length');
-      const declaredBytes = contentLengthHeader ? Number(contentLengthHeader) : 0;
-      if (Number.isFinite(declaredBytes) && declaredBytes > 3_800_000) {
-        await cloudRes.body?.cancel().catch(() => {});
-        res.redirect(302, deliveryUrl);
-        return;
-      }
-
-      const contentType =
-        asset.mimeType || cloudRes.headers.get('content-type') || 'application/octet-stream';
-      res.status(cloudRes.status === 206 ? 206 : 200);
-      res.setHeader('Content-Type', contentType);
-      res.setHeader('X-Content-Type-Options', 'nosniff');
-      res.setHeader(
-        'Content-Disposition',
-        asset.kind === 'docx'
-          ? `attachment; filename="${asset.fileName}"`
-          : `inline; filename="${asset.fileName}"`
-      );
-      const acceptRanges = cloudRes.headers.get('accept-ranges');
-      const contentRange = cloudRes.headers.get('content-range');
-      if (acceptRanges) res.setHeader('Accept-Ranges', acceptRanges);
-      if (contentRange) res.setHeader('Content-Range', contentRange);
-      if (contentLengthHeader) res.setHeader('Content-Length', contentLengthHeader);
-      if (asset.accessLevel === 'authenticated' || asset.status !== 'published') {
-        res.setHeader('Cache-Control', 'private, no-store');
-      }
-
-      const binary = Buffer.from(await cloudRes.arrayBuffer());
-      res.send(binary);
-      return;
     }
 
     let binary: Buffer | null = null;
-    if (asset.storageProvider === 'firebase_storage' && asset.storagePath) {
+    if (
+      (asset.storageProvider === 'firebase_storage' || cloudinaryOutcome?.action === 'unavailable') &&
+      asset.storagePath
+    ) {
       const cfg = getFirebaseConfig();
       if (cfg?.storageBucket) {
         const mediaUrl = `https://firebasestorage.googleapis.com/v0/b/${encodeURIComponent(
@@ -200,7 +168,7 @@ filesRouter.get('/:assetId', async (req, res) => {
           .sort((a, b) => a.chunkIndex - b.chunkIndex);
       }
 
-      if (assetChunks.length === 0) {
+      if (assetChunks.length === 0 && asset.storageProvider !== 'cloudinary') {
         const chunks = adminBearer
           ? await firestoreListCollection<{
               assetId: string;
@@ -221,6 +189,20 @@ filesRouter.get('/:assetId', async (req, res) => {
       }
 
       if (assetChunks.length === 0) {
+        if (cloudinaryOutcome?.action === 'unavailable') {
+          if (cloudinaryOutcome.blockedByAccountSecurity) {
+            res.status(502).json({
+              code: 'CLOUDINARY_PDF_BLOCKED',
+              error:
+                'Cloudinary blocked PDF delivery (401). Please enable "Allow delivery of PDF and ZIP files" in Cloudinary Console -> Settings -> Security, or re-upload this PDF so it uses automatic backup storage.',
+            });
+            return;
+          }
+          res.status(cloudinaryOutcome.lastStatus === 404 ? 404 : 502).json({
+            error: `Unable to stream asset from media storage (${cloudinaryOutcome.lastStatus || 502}).`,
+          });
+          return;
+        }
         res.status(404).json({ error: 'Asset payload chunks not found.' });
         return;
       }
