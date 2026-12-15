@@ -10,6 +10,7 @@ import fs from 'fs';
 import path from 'path';
 import { createApiApp } from './src/backend/app.ts';
 import { startAiAdminSchedulerLoop } from './src/backend/services/aiAdminScheduler.ts';
+import { startAdsterraAutoSyncScheduler } from './src/backend/services/adsterraService.ts';
 
 async function startServer() {
   const app = createApiApp();
@@ -69,6 +70,7 @@ async function startServer() {
 
   app.listen(port, '0.0.0.0', () => {
     startAiAdminSchedulerLoop(30_000);
+    startAdsterraAutoSyncScheduler(60_000);
     console.log(`VidyaSetu server running on http://0.0.0.0:${port}`);
   });
 }

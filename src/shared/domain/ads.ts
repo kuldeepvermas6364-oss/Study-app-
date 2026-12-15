@@ -219,3 +219,19 @@ export function chunkStudyItemsForAds<T>(items: readonly T[], chunkSize = 9, max
   }
   return groups;
 }
+
+export const POPUNDER_DISABLED = true as const;
+
+export const REWARD_CENTER_SMARTLINK_URL = SCRIPT_AD_UNITS.script3.src;
+
+export function isPopunderUnit(unitId: ScriptUnitId): boolean {
+  return SCRIPT_AD_UNITS[unitId]?.kind === 'popunder';
+}
+
+export function buildRewardCenterSmartLinkUrl(subId: string): string {
+  const cleanSubId = subId.trim().replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64) || 'reward_center';
+  const url = new URL(REWARD_CENTER_SMARTLINK_URL);
+  url.searchParams.set('sub_id', cleanSubId);
+  return url.toString();
+}
+

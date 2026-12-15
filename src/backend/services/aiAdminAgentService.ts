@@ -43,6 +43,7 @@ import {
   toolGetAdminDashboard,
   toolManageIntegrationPolicy,
   toolQueryIntegrations,
+  toolQueryAdsterraRevenue,
   toolRunWorkflow,
   toolSearchStudyMaterials,
   toolSearchWebContent,
@@ -95,6 +96,7 @@ function buildAdminAgentSystemPrompt(config: AiAdminConfig): string {
     '- search_web_content {"query":"..."}',
     '- query_integrations {"integrationQuery":"google_drive|gmail|...|all","dateFilter":"today|7d|30d|all"} (read-only status, scope count, module usage & 7d/30d counts; NEVER prints secrets/tokens)',
     '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."} (APPROVAL REQUIRED before changing any integration policy)',
+    '- query_adsterra_revenue {"question":"...","queryType":"today|yesterday|last_30_days|best_placement|inactive_placements|reward_center|compare_months|general"} (real synchronized Adsterra publisher revenue, earnings, impressions, CTR, CPM, SmartLink and Reward Center performance; NEVER fabricate figures)',
     '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (these are RESTRICTED — route to them if asked so the backend blocks & logs safely)',
     '- none (when only conversational clarification is needed)',
     '',
@@ -131,6 +133,30 @@ export function deterministicPlanAdminInstruction(
   }
   if (/\b(weekly plan|7 day|hafta|weekly content)\b/i.test(lower)) {
     return { toolName: 'run_workflow', arguments: { workflowId: 'weekly_content_plan' } };
+  }
+
+  // Adsterra Publisher Revenue & Analytics (English / Hindi / Hinglish questions)
+  if (
+    /\b(adsterra|revenue|earning|earnings|kamai|monetization|kitni earning|kitne impression|impressions aaye|zyada revenue|kis placement|smartlink kitna|inactive placement|ad performance|cpm|ctr)\b/i.test(
+      lower
+    )
+  ) {
+    let queryType: 'today' | 'yesterday' | 'last_30_days' | 'best_placement' | 'inactive_placements' | 'reward_center' | 'compare_months' | 'general' = 'general';
+    if (/\b(aaj|today|aaj kitni)\b/i.test(lower)) queryType = 'today';
+    else if (/\b(kal|yesterday|kal kitne)\b/i.test(lower)) queryType = 'yesterday';
+    else if (/\b(last 30|30 days|30 din)\b/i.test(lower)) queryType = 'last_30_days';
+    else if (/\b(sabse zyada|best placement|top placement|zyada revenue)\b/i.test(lower)) queryType = 'best_placement';
+    else if (/\b(inactive|band|historical|popunder)\b/i.test(lower)) queryType = 'inactive_placements';
+    else if (/\b(reward center|smartlink|smart link)\b/i.test(lower)) queryType = 'reward_center';
+    else if (/\b(compare|this month|is month|last month)\b/i.test(lower)) queryType = 'compare_months';
+
+    return {
+      toolName: 'query_adsterra_revenue',
+      arguments: {
+        question: instruction,
+        queryType,
+      },
+    };
   }
 
   // Centralized Integration Control Center queries & policy proposals (English / Hindi / Hinglish)
@@ -599,6 +625,13 @@ export async function processAdminAiChatCommand(params: {
     reply = out.message;
     approvalCard = out.approvalCard;
     taskCreated = out.task;
+    structuredData = out.data;
+  } else if (planned.toolName === 'query_adsterra_revenue') {
+    const out = await toolQueryAdsterraRevenue(params.ctx, {
+      question: typeof args.question === 'string' ? args.question : cleanInstruction,
+      queryType: typeof args.queryType === 'string' ? (args.queryType as any) : undefined,
+    });
+    reply = out.message;
     structuredData = out.data;
   }
 

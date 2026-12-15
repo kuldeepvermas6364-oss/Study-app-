@@ -197,6 +197,7 @@ export type AiAdminToolName =
   | 'run_workflow'
   | 'query_integrations'
   | 'manage_integration_policy'
+  | 'query_adsterra_revenue'
   | 'delete_permanent'
   | 'modify_permissions'
   | 'modify_security_settings'

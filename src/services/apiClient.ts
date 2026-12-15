@@ -109,6 +109,12 @@ import type {
   IntegrationViewModel,
   VidyaModuleId,
 } from '../shared/types/integrations.ts';
+import type {
+  AdsterraDashboardResponse,
+  AdsterraDatePreset,
+  AdsterraGroupBy,
+  AdsterraSyncStatusInfo,
+} from '../shared/types/adsterra.ts';
 import { getWorkspaceAccessToken } from './workspaceAuthBridge.ts';
 
 export interface PlatformHealthResponse {
@@ -3007,41 +3013,155 @@ export async function disconnectIntegrationApi(
 
 
 
-export async function fetchAdsterraAnalyticsOverview(token: string): Promise<any> {
-  const res = await fetch('/api/admin/adsterra/overview', {
+export async function fetchAdsterraAnalyticsOverview(
+  token: string,
+  filter?: {
+    preset?: AdsterraDatePreset;
+    startDate?: string;
+    finishDate?: string;
+    groupBy?: AdsterraGroupBy;
+  }
+): Promise<AdsterraDashboardResponse> {
+  const query = new URLSearchParams();
+  if (filter?.preset) query.set('preset', filter.preset);
+  if (filter?.startDate) query.set('startDate', filter.startDate);
+  if (filter?.finishDate) query.set('finishDate', filter.finishDate);
+  if (filter?.groupBy) query.set('groupBy', filter.groupBy);
+
+  const qs = query.toString();
+  return apiJson(`/api/admin/adsterra/overview${qs ? `?${qs}` : ''}`, {
     headers: { Authorization: `Bearer ${token}` },
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to fetch Adsterra analytics overview.');
-  }
-  return data;
 }
 
-export async function syncAdsterraAnalyticsApi(token: string): Promise<any> {
-  const res = await fetch('/api/admin/adsterra/sync', {
+export async function fetchAdsterraReports(
+  token: string,
+  filter?: {
+    preset?: AdsterraDatePreset;
+    startDate?: string;
+    finishDate?: string;
+    groupBy?: AdsterraGroupBy;
+  }
+): Promise<{
+  ok: boolean;
+  filter: AdsterraDashboardResponse['filter'];
+  sync: AdsterraSyncStatusInfo;
+  groupedReport: AdsterraDashboardResponse['groupedReport'];
+  dailySummaries: AdsterraDashboardResponse['dailySummaries'];
+  monthlySummaries: AdsterraDashboardResponse['monthlySummaries'];
+}> {
+  const query = new URLSearchParams();
+  if (filter?.preset) query.set('preset', filter.preset);
+  if (filter?.startDate) query.set('startDate', filter.startDate);
+  if (filter?.finishDate) query.set('finishDate', filter.finishDate);
+  if (filter?.groupBy) query.set('groupBy', filter.groupBy);
+
+  const qs = query.toString();
+  return apiJson(`/api/admin/adsterra/reports${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function testAdsterraConnectionApi(token: string): Promise<{
+  ok: boolean;
+  status: string;
+  tokenSource: string;
+  domainsCount: number;
+  placementsCount: number;
+  message: string;
+  testedAt: string;
+}> {
+  return apiJson('/api/admin/adsterra/test-connection', {
     method: 'POST',
     headers: { Authorization: `Bearer ${token}` },
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to synchronize Adsterra statistics.');
-  }
-  return data;
 }
 
-export async function saveAdsterraApiKeyApi(token: string, apiKey: string): Promise<any> {
-  const res = await fetch('/api/admin/adsterra/config', {
+export async function syncAdsterraAnalyticsApi(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  sync: AdsterraSyncStatusInfo;
+  domainsCount: number;
+  placementsCount: number;
+  dailyRowsCount: number;
+}> {
+  return apiJson('/api/admin/adsterra/sync', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function saveAdsterraApiKeyApi(
+  token: string,
+  payload: {
+    apiKey?: string;
+    autoSyncEnabled?: boolean;
+    autoSyncIntervalMinutes?: number;
+  }
+): Promise<{ ok: boolean; message: string; sync: AdsterraSyncStatusInfo }> {
+  return apiJson('/api/admin/adsterra/config', {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Authorization: `Bearer ${token}`,
     },
-    body: JSON.stringify({ apiKey }),
+    body: JSON.stringify(payload),
   });
-  const data = await res.json();
-  if (!res.ok) {
-    throw new Error(data.error || 'Failed to save Adsterra API token.');
+}
+
+export async function clearAdsterraTokenApi(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  sync: AdsterraSyncStatusInfo;
+}> {
+  return apiJson('/api/admin/adsterra/config', {
+    method: 'DELETE',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+}
+
+export async function downloadAdsterraCsvReport(
+  token: string,
+  filter?: {
+    preset?: AdsterraDatePreset;
+    startDate?: string;
+    finishDate?: string;
+    groupBy?: AdsterraGroupBy;
   }
-  return data;
+): Promise<void> {
+  const query = new URLSearchParams();
+  if (filter?.preset) query.set('preset', filter.preset);
+  if (filter?.startDate) query.set('startDate', filter.startDate);
+  if (filter?.finishDate) query.set('finishDate', filter.finishDate);
+  if (filter?.groupBy) query.set('groupBy', filter.groupBy);
+
+  const qs = query.toString();
+  const res = await fetch(`/api/admin/adsterra/export.csv${qs ? `?${qs}` : ''}`, {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+
+  if (!res.ok) {
+    const text = await res.text();
+    let err = 'CSV export failed.';
+    try {
+      const parsed = JSON.parse(text);
+      if (parsed.error) err = parsed.error;
+    } catch {
+      // ignore
+    }
+    throw new Error(err);
+  }
+
+  const blob = await res.blob();
+  const url = window.URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  const filename =
+    res.headers.get('Content-Disposition')?.match(/filename="?([^"]+)"?/)?.[1] ||
+    `vidyasetu_adsterra_report_${new Date().toISOString().slice(0, 10)}.csv`;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  window.URL.revokeObjectURL(url);
 }

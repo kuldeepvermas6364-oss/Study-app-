@@ -70,12 +70,13 @@ interface PersonalAdminAiAgentProps {
 type WorkspaceTab = 'command' | 'scheduler' | 'tasks' | 'audit' | 'controls';
 
 const QUICK_ADMIN_PROMPTS = [
-  'Show daily admin report',
+  'Aaj kitni earning hui?',
+  'Last 30 days ki earning kitni hai?',
+  'Sabse zyada revenue kis placement se mila?',
+  'Reward Center SmartLink kitna perform kar raha hai?',
   'Kaun-kaun se integrations connected hain?',
-  'Last 7 days mein Google Drive kitni baar use hua?',
-  'Class 12 Physics ke 5 notes kal subah 8 baje schedule karo',
+  'Show daily admin report',
   'Run content quality check',
-  'Create notification draft for Class 12 Board Revision',
 ];
 
 export function PersonalAdminAiAgent({

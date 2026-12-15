@@ -82,6 +82,8 @@ import {
   transitionAnnouncementStatusAsAdmin,
   validateAnnouncementInput,
 } from './notificationsStore.ts';
+import { getAdsterraSnapshotForAi } from './adsterraService.ts';
+import { computeCtr } from '../../shared/domain/adsterra.ts';
 
 export interface CurriculumSnapshot {
   boards: EducationBoard[];
@@ -2197,6 +2199,92 @@ export async function toolManageIntegrationPolicy(
       ? `Prepared integration policy change ("${actionVerb}"). Approve it below or in Integration Center to apply.`
       : `Applied integration policy update: ${actionVerb}.`,
     data: { taskId: task.id, integrationId: params.integrationId },
+  };
+}
+
+export async function toolQueryAdsterraRevenue(
+  ctx: AiAdminExecutionContext,
+  params: {
+    question?: string;
+    queryType?: 'today' | 'yesterday' | 'last_30_days' | 'best_placement' | 'inactive_placements' | 'reward_center' | 'compare_months' | 'general';
+  } = {}
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'query_adsterra_revenue',
+    ctx,
+    resourceType: 'adsterra_revenue',
+    resourceId: 'adsterra_stats',
+    isMutating: false,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'query_adsterra_revenue',
+      executionMode: auth.mode,
+    };
+  }
+
+  const now = ctx.now ?? new Date();
+  const snapshot = await getAdsterraSnapshotForAi(now);
+  const q = (params.question || '').toLowerCase();
+
+  let message = '';
+  if (!snapshot.configured) {
+    message =
+      'Adsterra API Token is currently not configured in server environment (ADSTERRA_API_KEY). Please add ADSTERRA_API_KEY to your Vercel Environment Variables or configure it under Admin Panel -> Monetization -> API Settings to view real revenue analytics. (Zero dummy figures generated).';
+  } else if (snapshot.status === 'error' && !snapshot.kpis.hasData) {
+    message = `Adsterra API connection error: ${snapshot.lastError || 'Failed to authenticate or fetch statistics'}. Please check your token or network connection.`;
+  } else if (!snapshot.kpis.hasData) {
+    message = `Adsterra API is connected, but no performance data has been returned yet for the synchronized periods. Popunder is permanently removed and SmartLink is restricted to Reward Center user clicks. (Last synced: ${snapshot.lastSyncedAt || 'pending'}).`;
+  } else if (params.queryType === 'today' || /\b(aaj|today|aaj ki)\b/i.test(q)) {
+    message = `Aaj (Today) ki Adsterra earning $${snapshot.kpis.todayRevenue.toFixed(2)} USD hai (${snapshot.kpis.todayImpressions.toLocaleString()} impressions, ${snapshot.kpis.todayClicks.toLocaleString()} clicks). Kal (Yesterday) ki earning $${snapshot.kpis.yesterdayRevenue.toFixed(2)} USD thi.`;
+  } else if (params.queryType === 'yesterday' || /\b(kal|yesterday|kal ke|kal kitne)\b/i.test(q)) {
+    message = `Kal (Yesterday) total revenue $${snapshot.kpis.yesterdayRevenue.toFixed(2)} USD raha, jisme ${snapshot.kpis.yesterdayImpressions.toLocaleString()} impressions aur ${snapshot.kpis.yesterdayClicks.toLocaleString()} clicks record hue (CTR: ${computeCtr(snapshot.kpis.yesterdayClicks, snapshot.kpis.yesterdayImpressions)}%).`;
+  } else if (params.queryType === 'best_placement' || /\b(sabse zyada|best placement|top placement|highest earning)\b/i.test(q)) {
+    message = snapshot.bestPlacement
+      ? `Sabse zyada revenue '${snapshot.bestPlacement.placementName}' (${snapshot.bestPlacement.adFormat}) se mila hai: $${snapshot.bestPlacement.revenue.toFixed(2)} USD (${snapshot.bestPlacement.impressions.toLocaleString()} impressions, ${snapshot.bestPlacement.clicks.toLocaleString()} clicks, CTR: ${snapshot.bestPlacement.ctr}%, CPM: $${snapshot.bestPlacement.cpm}).`
+      : 'Abhi tak kisi placement ka non-zero revenue record sync nahi hua hai.';
+  } else if (params.queryType === 'last_30_days' || /\b(last 30|30 days|30 din|pichle 30)\b/i.test(q)) {
+    message = `Last 30 days ka total revenue $${snapshot.kpis.last30DaysRevenue.toFixed(2)} USD hai (${snapshot.kpis.totalImpressions.toLocaleString()} impressions, ${snapshot.kpis.totalClicks.toLocaleString()} clicks, Average CTR: ${snapshot.kpis.averageCtr}%, Average CPM: $${snapshot.kpis.averageCpm}).`;
+  } else if (params.queryType === 'reward_center' || /\b(reward center|smartlink|smart link|reward)\b/i.test(q)) {
+    const rc = snapshot.rewardCenterSummary;
+    message = `Reward Center SmartLink Performance: Total Revenue $${rc.revenue.toFixed(2)} USD, Clicks: ${rc.clicks.toLocaleString()}, Impressions: ${rc.impressions.toLocaleString()}, CTR: ${rc.ctr}%, CPM: $${rc.cpm}. (Note: Popunder is permanently removed; SmartLink triggers strictly on designated student Reward Center user clicks).`;
+  } else if (params.queryType === 'compare_months' || /\b(compare|is month|this month|last month|pichle mahine)\b/i.test(q)) {
+    const change = snapshot.kpis.comparisons.thisMonthVsLastMonth.changePercent;
+    message = `This Month ka revenue $${snapshot.kpis.thisMonthRevenue.toFixed(2)} USD hai aur Last Month ka revenue $${snapshot.kpis.lastMonthRevenue.toFixed(2)} USD tha.${change !== null ? ` Month-over-month change: ${change > 0 ? '+' : ''}${change}%.` : ''}`;
+  } else if (params.queryType === 'inactive_placements' || /\b(inactive|historical|band|removed|popunder)\b/i.test(q)) {
+    const names = snapshot.inactivePlacements.map((p) => `${p.placementName} [${p.adFormat}]`).join(', ');
+    message = `Inactive / Historical placements: ${names || 'None'}. VidyaSetu policy ke mutabiq Popunder advertisements permanently removed aur disabled hain.`;
+  } else {
+    message = `Adsterra Publisher Analytics Overview: Today: $${snapshot.kpis.todayRevenue.toFixed(2)}, Yesterday: $${snapshot.kpis.yesterdayRevenue.toFixed(2)}, Last 7d: $${snapshot.kpis.last7DaysRevenue.toFixed(2)}, Last 30d: $${snapshot.kpis.last30DaysRevenue.toFixed(2)}, Total: $${snapshot.kpis.totalRevenue.toFixed(2)} USD. Reward Center SmartLink: $${snapshot.rewardCenterSummary.revenue.toFixed(2)} USD (${snapshot.rewardCenterSummary.clicks} clicks). Best Placement: ${snapshot.bestPlacement?.placementName || 'None'}. Status: ${snapshot.status} (Last synced: ${snapshot.lastSyncedAt || 'N/A'}).`;
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'query_adsterra_revenue',
+      toolName: 'query_adsterra_revenue',
+      executionMode: auth.mode,
+      resourceType: 'adsterra_revenue',
+      resourceId: 'adsterra_stats',
+      summary: `Queried Adsterra revenue analytics: "${message.slice(0, 100)}..."`,
+      reason: 'Read-only Adsterra publisher analytics inquiry.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'query_adsterra_revenue',
+    executionMode: auth.mode,
+    message,
+    data: sanitizeForAuditLog(snapshot as unknown as Record<string, unknown>) as Record<string, unknown>,
   };
 }
 

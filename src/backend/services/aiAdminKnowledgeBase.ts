@@ -251,6 +251,15 @@ export const ADMIN_PANEL_MODULES: readonly AiAdminModuleInfo[] = [
     requiredRbacRole: 'admin',
   },
   {
+    id: 'adsterra_revenue',
+    label: 'Adsterra Revenue & Publisher Analytics',
+    collectionName: 'adsterra_cache',
+    purpose: 'Live synchronized publisher revenue, impressions, CTR, CPM, SmartLink and Reward Center analytics from official Adsterra Publisher API.',
+    supportedOperations: ['query_adsterra_revenue', 'view_revenue_kpis', 'compare_earnings', 'check_smartlink_performance'],
+    aiExecutionMode: 'automatic',
+    requiredRbacRole: 'admin',
+  },
+  {
     id: 'students',
     label: 'Student Accounts (Restricted PII)',
     collectionName: 'students',
@@ -540,6 +549,13 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     requiredPermission: 'manageTasks',
     targetModule: 'integrations',
     description: 'Propose enabling/disabling an integration or toggling a module permission (strictly requires human admin approval).',
+  },
+  query_adsterra_revenue: {
+    toolName: 'query_adsterra_revenue',
+    defaultMode: 'automatic',
+    requiredPermission: 'readDashboard',
+    targetModule: 'adsterra_revenue',
+    description: 'Query live synchronized Adsterra publisher revenue, earnings, impressions, CTR, CPM, and placement breakdown.',
   },
   // Mode 3: Strictly Restricted Operations
   delete_permanent: {

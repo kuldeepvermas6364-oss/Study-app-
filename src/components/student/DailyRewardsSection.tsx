@@ -4,10 +4,11 @@
  * Daily Login Check-In, Verified Rewarded Video card, Daily Progress, and Reward History.
  */
 
-import { CalendarCheck2, Clock, Coins, Flame, Gift, History } from 'lucide-react';
+import { CalendarCheck2, Clock, Coins, ExternalLink, Flame, Gift, History } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { claimStudentDailyCheckin, fetchStudentRewards } from '../../services/apiClient.ts';
+import { buildRewardCenterSmartLinkUrl } from '../../shared/domain/ads.ts';
 import type { StudentRewardsSummary } from '../../shared/domain/rewards.ts';
 import { RewardedAd } from '../ads/RewardedAd.tsx';
 import { Button } from '../design-system/Button.tsx';
@@ -181,6 +182,33 @@ export function DailyRewardsSection({ highContrast, onAnnounce }: DailyRewardsSe
           dailyCap={summary?.dailyRewardedAdCap ?? 5}
           coinsPerView={summary?.rewardedAdCoinsPerView ?? 15}
         />
+
+        {/* Designated Reward Center SmartLink (User-Click Only) */}
+        <div
+          data-vidya-smartlink-placement="reward_center_daily_offer"
+          className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/60 p-4 flex flex-wrap items-center justify-between gap-3"
+        >
+          <div className="space-y-1 min-w-0">
+            <span className="inline-block text-[10px] font-mono uppercase tracking-wider text-slate-500 dark:text-slate-400">
+              Sponsored · Reward Center SmartLink
+            </span>
+            <h4 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              Explore Partner Study &amp; Scholarship Offers
+            </h4>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Optional partner link inside Reward Center. Opens only when you explicitly click below.
+            </p>
+          </div>
+          <a
+            href={buildRewardCenterSmartLinkUrl('reward_center_daily_offer')}
+            target="_blank"
+            rel="noopener noreferrer sponsored"
+            className="min-h-11 px-4 py-2 rounded-xl border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-950 text-blue-700 dark:text-blue-400 hover:bg-blue-50 dark:hover:bg-slate-800 text-xs font-bold inline-flex items-center gap-2 shrink-0 transition-colors"
+          >
+            <span>Open Partner Offer</span>
+            <ExternalLink className="w-4 h-4" aria-hidden="true" />
+          </a>
+        </div>
 
         {/* Daily Progress Bar */}
         <div className="space-y-1.5 pt-1">

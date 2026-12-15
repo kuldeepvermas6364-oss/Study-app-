@@ -86,3 +86,15 @@ test('chunkStudyItemsForAds inserts ad breaks after 9 cards and caps breaks clea
   assert.equal(chunks[1].length, 9);
   assert.equal(chunks[2].length, 4);
 });
+
+test('Popunder is permanently disabled and Reward Center SmartLink includes clean Sub-ID', async () => {
+  const adsMod = await import('./ads.ts');
+  assert.equal(adsMod.POPUNDER_DISABLED, true);
+  assert.equal(adsMod.isPopunderUnit('script1'), true);
+  assert.equal(adsMod.isPopunderUnit('script3'), false);
+
+  const link = adsMod.buildRewardCenterSmartLinkUrl('reward_center_daily_offer');
+  assert.ok(link.startsWith('https://araplhn.org/4/73a4e56aa7a8680ad49dc7375168823d'));
+  assert.ok(link.includes('sub_id=reward_center_daily_offer'));
+});
+

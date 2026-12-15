@@ -189,7 +189,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   },
   {
     id: 'adsterra_revenue',
-    label: 'Adsterra Revenue',
+    label: 'Monetization · Adsterra',
     group: 'operations',
     icon: TrendingUp,
   },

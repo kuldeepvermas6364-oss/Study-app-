@@ -10,8 +10,10 @@ import {
   type ReactNode,
 } from 'react';
 import {
+  POPUNDER_DISABLED,
   SCRIPT_AD_UNITS,
   canDisplayAdsOnSurface,
+  isPopunderUnit,
   type AdDisplaySurfaceContext,
   type BannerUnitId,
   type ScriptUnitId,
@@ -34,8 +36,9 @@ const loadedGlobalScripts = new Set<string>();
 
 function loadGlobalScriptOnce(unitId: ScriptUnitId) {
   if (typeof document === 'undefined') return;
+  if (POPUNDER_DISABLED && isPopunderUnit(unitId)) return;
   const unit = SCRIPT_AD_UNITS[unitId];
-  if (!unit || unit.isLink || unit.containerId) return;
+  if (!unit || unit.kind === 'popunder' || unit.isLink || unit.containerId) return;
 
   if (loadedGlobalScripts.has(unit.id)) return;
   if (document.querySelector(`script[data-vidya-ad-id="${unit.id}"]`)) {
@@ -74,14 +77,8 @@ export function AdManagerProvider({
     surface.hasActiveOverlayBlockingContent,
   ]);
 
-  // Inject global overlay/popunder script units (Unit 1 & Unit 2) ONLY ONCE and ONLY when on safe content screens
-  useEffect(() => {
-    if (!adsPermitted) return;
-    if (surface.currentView === 'landing' || surface.currentView === 'normal') {
-      loadGlobalScriptOnce('script1'); // Ad Unit 1: https://abscloud.org/1/42416a4524ae6482b1b5255f43ee6079
-      loadGlobalScriptOnce('script2'); // Ad Unit 2: https://bauval.org/14/d473b7ff927f46052dc4ec77db74370b
-    }
-  }, [adsPermitted, surface.currentView]);
+  // Popunder (script1) is permanently disabled/removed per VidyaSetu SmartLink-only policy.
+  // Normal navigation, scrolling, and page loads must never trigger Popunder or SmartLink ads.
 
   const value = useMemo(
     () => ({
@@ -230,7 +227,6 @@ export function TestResultAdSlot() {
     <AdPlacement>
       <div className="space-y-3 pt-2">
         <BannerAd bannerId="banner5" label="Sponsored" />
-        <SponsoredDirectLink title="Explore Additional Exam Prep Guides" />
       </div>
     </AdPlacement>
   );
