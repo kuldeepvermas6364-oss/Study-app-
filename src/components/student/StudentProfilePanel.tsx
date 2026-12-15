@@ -7,6 +7,7 @@ import {
   CheckSquare,
   ClipboardCheck,
   Clock,
+  Coins,
   Download,
   ExternalLink,
   Flame,
@@ -72,11 +73,14 @@ import { DEFAULT_STUDENT_PRIVACY_SETTINGS } from '../../shared/types/student.ts'
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
+import { ProfileFooterAdSlot } from '../ads/AdManager.tsx';
+import { DailyRewardsSection } from './DailyRewardsSection.tsx';
 
 type AuthFormMode = 'login' | 'register' | 'reset';
 export type ProfileWorkspaceTab =
   | 'dashboard'
   | 'profile'
+  | 'rewards'
   | 'history'
   | 'bookmarks'
   | 'achievements'
@@ -631,6 +635,7 @@ export function StudentProfilePanel({
   }> = [
     { id: 'dashboard', label: 'Progress Dashboard', icon: ClipboardCheck },
     { id: 'profile', label: 'Profile & Subjects', icon: SlidersHorizontal },
+    { id: 'rewards', label: 'Rewards & Coins', icon: Coins },
     { id: 'history', label: 'Learning History', icon: History, badge: history.length },
     { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark, badge: bookmarks.length },
     {
@@ -1510,6 +1515,11 @@ export function StudentProfilePanel({
         </div>
       )}
 
+      {/* TAB 2B: DAILY REDEEM COINS & REWARDED ADS */}
+      {user && activeTab === 'rewards' && (
+        <DailyRewardsSection highContrast={highContrast} onAnnounce={onAnnounce} />
+      )}
+
       {/* TAB 3: UNIFIED NORMAL + AUDIO LEARNING HISTORY */}
       {user && activeTab === 'history' && (
         <div role="tabpanel" aria-labelledby="learning-history-heading">
@@ -2071,6 +2081,8 @@ export function StudentProfilePanel({
           </SurfacePanel>
         </div>
       )}
+
+      {user && <ProfileFooterAdSlot isAuthenticated={Boolean(user)} />}
     </div>
   );
 }

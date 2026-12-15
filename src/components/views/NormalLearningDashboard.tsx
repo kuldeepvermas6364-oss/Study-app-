@@ -11,7 +11,12 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { StudyMaterialHub } from '../student/StudyMaterialHub.tsx';
-import { HomeFeedAdSlot } from '../ads/AdManager.tsx';
+import {
+  DesktopSidebarAdSlot,
+  ExplorePageAdSlot,
+  HomeBottomAdSlot,
+  HomeFeedAdSlot,
+} from '../ads/AdManager.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   createStudentBookmark,
@@ -99,6 +104,7 @@ interface NormalLearningDashboardProps {
   onNextParagraph?: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
   onNavigate: (view: AppViewRoute) => void;
+  onExamRunningChange?: (running: boolean) => void;
 }
 
 export function NormalLearningDashboard({
@@ -127,6 +133,7 @@ export function NormalLearningDashboard({
   onNextParagraph,
   onAnnounce,
   onNavigate: _onNavigate,
+  onExamRunningChange,
 }: NormalLearningDashboardProps) {
   const { user, idToken, getFreshToken } = useAuth();
   const [boards, setBoards] = useState<EducationBoard[]>([]);
@@ -478,8 +485,11 @@ export function NormalLearningDashboard({
     }
   };
 
+  const suppressWorkspaceAds =
+    Boolean(previewPdf) || (activeSection === 'profile' && !user);
+
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-6">
       {previewPdf && (
         <PdfReaderModal
           assetId={previewPdf.assetId}
@@ -550,6 +560,9 @@ export function NormalLearningDashboard({
           {error}
         </div>
       )}
+
+      <div className="flex items-start gap-6">
+        <div className="flex-1 min-w-0 space-y-6">
 
       {/* HOME */}
       {activeSection === 'home' && (
@@ -689,6 +702,7 @@ export function NormalLearningDashboard({
             </SurfacePanel>
           </div>
           <HomeFeedAdSlot />
+          <HomeBottomAdSlot />
         </div>
       )}
 
@@ -955,6 +969,7 @@ export function NormalLearningDashboard({
               </div>
             </div>
           )}
+          <ExplorePageAdSlot />
         </SurfacePanel>
       )}
 
@@ -1302,6 +1317,7 @@ export function NormalLearningDashboard({
           onStopAudio={onStopAudio}
           onOpenProfile={() => onSelectSection('profile')}
           onAnnounce={onAnnounce}
+          onExamRunningChange={onExamRunningChange}
         />
       )}
 
@@ -1538,6 +1554,9 @@ export function NormalLearningDashboard({
           onAnnounce={onAnnounce}
         />
       )}
+        </div>
+        {!suppressWorkspaceAds && <DesktopSidebarAdSlot />}
+      </div>
     </div>
   );
 }

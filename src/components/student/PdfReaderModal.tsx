@@ -16,7 +16,6 @@ import {
   ZoomIn,
   ZoomOut,
 } from 'lucide-react';
-import { AdBanner300x250Iframe } from '../ads/AdsterraAds.tsx';
 import * as pdfjsLib from 'pdfjs-dist';
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
 import { useOptionalAuth } from '../../context/AuthContext.tsx';

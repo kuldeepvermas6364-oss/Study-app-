@@ -28,7 +28,10 @@ import type { RichStudentBookmark } from '../../shared/types/student.ts';
 import { AssetPreviewModal } from '../admin/AdminSharedUi.tsx';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
-import { StudyContentAdSlot } from '../ads/AdManager.tsx';
+import { AdPlacement, StudyContentAdSlot } from '../ads/AdManager.tsx';
+import { BannerAd } from '../ads/BannerAd.tsx';
+import { NativeAd } from '../ads/NativeAd.tsx';
+import { chunkStudyItemsForAds } from '../../shared/domain/ads.ts';
 import { EmptyState } from '../design-system/EmptyState.tsx';
 
 export const STUDY_MATERIAL_CATEGORIES = [
@@ -410,96 +413,110 @@ export function StudyMaterialHub({
             }}
           />
         ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-            {filteredItems.map((item) => {
-              const subName = subjectLookup.get(item.subjectId) ?? 'General';
-              const chTitle = item.chapterId ? chapterLookup.get(item.chapterId) : undefined;
-              return (
-                <SurfacePanel
-                  key={item.id}
-                  highContrast={highContrast}
-                  className="space-y-3 flex flex-col justify-between"
-                >
-                  <div className="space-y-1.5">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-[10px] font-mono uppercase font-semibold">
-                        {item.category}
-                      </span>
-                      <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
-                        {subName} {chTitle ? `· ${chTitle}` : ''}
-                      </span>
+          <div className="space-y-6">
+            {chunkStudyItemsForAds(filteredItems, 9, 3).map((group, groupIdx, allGroups) => (
+              <div key={`study-group-${groupIdx}`} className="space-y-6">
+                <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+                  {group.map((item) => {
+                    const subName = subjectLookup.get(item.subjectId) ?? 'General';
+                    const chTitle = item.chapterId ? chapterLookup.get(item.chapterId) : undefined;
+                    return (
+                      <SurfacePanel
+                        key={item.id}
+                        highContrast={highContrast}
+                        className="space-y-3 flex flex-col justify-between"
+                      >
+                        <div className="space-y-1.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="px-2 py-0.5 rounded-md border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-[10px] font-mono uppercase font-semibold">
+                              {item.category}
+                            </span>
+                            <span className="text-[11px] font-medium text-slate-500 dark:text-slate-400 truncate">
+                              {subName} {chTitle ? `· ${chTitle}` : ''}
+                            </span>
+                          </div>
+                          <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
+                            {item.title}
+                          </h3>
+                          {item.snippet && (
+                            <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
+                              {item.snippet}
+                            </p>
+                          )}
+                        </div>
+
+                        <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
+                          <Button
+                            variant="primary"
+                            onClick={() => {
+                              if (item.rawObject?.deliveryUrl && (item.rawObject.kind === 'video' || item.rawObject.kind === 'image')) {
+                                void getFreshToken()
+                                  .catch(() => null)
+                                  .then((tok) => {
+                                    setPreviewMedia({
+                                      assetId: item.rawObject.id,
+                                      title: item.title,
+                                      kind: item.rawObject.kind === 'video' ? 'video' : 'image',
+                                      token: tok ?? null,
+                                    });
+                                  });
+                              } else if (item.rawObject?.deliveryUrl && item.rawObject.kind === 'audio') {
+                                onStartAudio(item.rawObject.id, item.title, undefined, item.rawObject.deliveryUrl);
+                              } else if (item.rawObject?.transcriptText !== undefined || item.rawObject?.audioAssetId) {
+                                onStartAudio(
+                                  item.rawObject.id,
+                                  item.title,
+                                  item.rawObject.transcriptText,
+                                  item.rawObject.audioAssetId
+                                    ? `/api/files/${encodeURIComponent(item.rawObject.audioAssetId)}`
+                                    : undefined
+                                );
+                              } else if (item.category === 'notes' || item.rawObject.contentMarkdown) {
+                                onOpenNote(item.rawObject);
+                              } else if (
+                                item.category === 'pdf' ||
+                                item.rawObject.pdfAssetId ||
+                                (item.rawObject?.deliveryUrl && item.rawObject.kind === 'pdf')
+                              ) {
+                                onOpenPdf({
+                                  assetId: item.rawObject.pdfAssetId || item.rawObject.id,
+                                  title: item.title,
+                                  subjectId: item.subjectId,
+                                  chapterId: item.chapterId,
+                                });
+                              } else if (item.category === 'pyq') {
+                                onOpenPyq();
+                              } else {
+                                onOpenPractice();
+                              }
+                            }}
+                          >
+                            <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Open Material</span>
+                          </Button>
+
+                          <Button
+                            variant="secondary"
+                            onClick={() => void onToggleBookmark(item.category, item.rawObject.id || item.id, item.title, item.subjectId, item.chapterId, undefined, item.snippet)}
+                          >
+                            <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Bookmark</span>
+                          </Button>
+                        </div>
+                      </SurfacePanel>
+                    );
+                  })}
+                </div>
+                {groupIdx < allGroups.length - 1 && (
+                  <AdPlacement>
+                    <div className="py-2 space-y-2 border-y border-slate-200/80 dark:border-slate-800/80">
+                      <BannerAd bannerId="banner5" label="Sponsored Study Partner" />
+                      <NativeAd label="Sponsored Study Resource" />
                     </div>
-                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 line-clamp-2">
-                      {item.title}
-                    </h3>
-                    {item.snippet && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                        {item.snippet}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="pt-2 border-t border-slate-100 dark:border-slate-800 flex items-center justify-between gap-2">
-                    <Button
-                      variant="primary"
-                      onClick={() => {
-                        if (item.rawObject?.deliveryUrl && (item.rawObject.kind === 'video' || item.rawObject.kind === 'image')) {
-                          void getFreshToken()
-                            .catch(() => null)
-                            .then((tok) => {
-                              setPreviewMedia({
-                                assetId: item.rawObject.id,
-                                title: item.title,
-                                kind: item.rawObject.kind === 'video' ? 'video' : 'image',
-                                token: tok ?? null,
-                              });
-                            });
-                        } else if (item.rawObject?.deliveryUrl && item.rawObject.kind === 'audio') {
-                          onStartAudio(item.rawObject.id, item.title, undefined, item.rawObject.deliveryUrl);
-                        } else if (item.rawObject?.transcriptText !== undefined || item.rawObject?.audioAssetId) {
-                          onStartAudio(
-                            item.rawObject.id,
-                            item.title,
-                            item.rawObject.transcriptText,
-                            item.rawObject.audioAssetId
-                              ? `/api/files/${encodeURIComponent(item.rawObject.audioAssetId)}`
-                              : undefined
-                          );
-                        } else if (item.category === 'notes' || item.rawObject.contentMarkdown) {
-                          onOpenNote(item.rawObject);
-                        } else if (
-                          item.category === 'pdf' ||
-                          item.rawObject.pdfAssetId ||
-                          (item.rawObject?.deliveryUrl && item.rawObject.kind === 'pdf')
-                        ) {
-                          onOpenPdf({
-                            assetId: item.rawObject.pdfAssetId || item.rawObject.id,
-                            title: item.title,
-                            subjectId: item.subjectId,
-                            chapterId: item.chapterId,
-                          });
-                        } else if (item.category === 'pyq') {
-                          onOpenPyq();
-                        } else {
-                          onOpenPractice();
-                        }
-                      }}
-                    >
-                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Open Material</span>
-                    </Button>
-
-                    <Button
-                      variant="secondary"
-                      onClick={() => void onToggleBookmark(item.category, item.rawObject.id || item.id, item.title, item.subjectId, item.chapterId, undefined, item.snippet)}
-                    >
-                      <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>Bookmark</span>
-                    </Button>
-                  </div>
-                </SurfacePanel>
-              );
-            })}
+                  </AdPlacement>
+                )}
+              </div>
+            ))}
           </div>
         )}
         <StudyContentAdSlot />

@@ -617,6 +617,40 @@ export async function submitStudentPyqAttempt(
   });
 }
 
+export async function fetchStudentRewards(
+  token: string
+): Promise<{ rewards: import('../shared/domain/rewards.ts').StudentRewardsSummary }> {
+  return apiJson('/api/student/rewards', { headers: authHeaders(token) });
+}
+
+export async function claimStudentDailyCheckin(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  transaction?: import('../shared/domain/rewards.ts').RewardTransactionRecord;
+  rewards: import('../shared/domain/rewards.ts').StudentRewardsSummary;
+}> {
+  return apiJson('/api/student/rewards/daily-checkin', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function verifyStudentRewardedAd(
+  token: string,
+  payload: { rewardToken: string; signature: string; provider: string }
+): Promise<{
+  ok: boolean;
+  message: string;
+  transaction?: import('../shared/domain/rewards.ts').RewardTransactionRecord;
+  rewards: import('../shared/domain/rewards.ts').StudentRewardsSummary;
+}> {
+  return apiJson('/api/student/rewards/ad-verify', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Protected Admin API Endpoints
 // ---------------------------------------------------------------------------

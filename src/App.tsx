@@ -9,6 +9,7 @@ import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallA
 import type { TestsDashboardTab } from './components/student/PracticeTestsSection.tsx';
 import type { ProfileWorkspaceTab } from './components/student/StudentProfilePanel.tsx';
 import { AdminPanel } from './components/views/AdminPanel.tsx';
+import { AdManagerProvider } from './components/ads/AdManager.tsx';
 import { AudioLearningDashboard } from './components/views/AudioLearningDashboard.tsx';
 import { LandingPage, type WorkspaceNavigationOptions } from './components/views/LandingPage.tsx';
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
@@ -169,7 +170,7 @@ function loadStoredUiPrefs(): AccessibilityPreferences {
 }
 
 export default function App() {
-  const { studentProfile, adminProfile } = useAuth();
+  const { user, studentProfile, adminProfile } = useAuth();
   const [currentView, setCurrentView] = useState<AppViewRoute>(getInitialViewFromLocation);
   const [prefs, setPrefs] = useState<AccessibilityPreferences>(loadStoredUiPrefs);
   const [announcement, setAnnouncement] = useState<string>('');
@@ -190,6 +191,7 @@ export default function App() {
   const [initialPracticeTab, setInitialPracticeTab] = useState<TestsDashboardTab | undefined>(undefined);
   const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
   const [bottomStudyMenuOpen, setBottomStudyMenuOpen] = useState(false);
+  const [isExamRunning, setIsExamRunning] = useState(false);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -663,6 +665,7 @@ export default function App() {
   const handleNavigate = useCallback((view: AppViewRoute) => {
     setMobileCreateSheetOpen(false);
     setBottomStudyMenuOpen(false);
+    setIsExamRunning(false);
     stopExplicitVoiceRecognition();
     coordinatedSpeechBridge.stopAll();
     setAudioState((prev) => stopAudio(prev));
@@ -720,7 +723,18 @@ export default function App() {
     });
   };
 
+  const adSurface = {
+    currentView,
+    activeSection: activeStudentSection,
+    isExamRunning,
+    isAuthScreen:
+      (currentView === 'normal' || currentView === 'audio') &&
+      activeStudentSection === 'profile' &&
+      !user,
+  };
+
   return (
+    <AdManagerProvider surface={adSurface}>
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SkipLink />
       <LiveAnnouncer politeMessage={announcement} />
@@ -784,6 +798,7 @@ export default function App() {
             onNextParagraph={handleNextParagraph}
             onAnnounce={announce}
             onNavigate={handleNavigate}
+            onExamRunningChange={setIsExamRunning}
           />
         )}
         {currentView === 'audio' && (
@@ -820,6 +835,7 @@ export default function App() {
             onStopVoiceListening={handleStopVoiceCommandListening}
             onAnnounce={announce}
             onNavigate={handleNavigate}
+            onExamRunningChange={setIsExamRunning}
           />
         )}
         {currentView === 'admin-login' && (
@@ -1179,5 +1195,6 @@ export default function App() {
         onStopAudio={handleStopAudio}
       />
     </div>
+    </AdManagerProvider>
   );
 }

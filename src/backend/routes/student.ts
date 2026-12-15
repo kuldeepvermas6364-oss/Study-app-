@@ -74,6 +74,11 @@ import {
   saveTestSession,
   updateSessionProgress,
 } from '../services/testSessionStore.ts';
+import {
+  claimStudentDailyCheckin,
+  getStudentRewardsSummary,
+  verifyAndCreditRewardedAd,
+} from '../services/rewardCoinsStore.ts';
 
 const ALLOWED_ACTIVITY_TYPES: readonly LearningActivityType[] = [
   'note_opened',

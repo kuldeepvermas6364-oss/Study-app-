@@ -46,6 +46,7 @@ import type { StudentSectionId } from '../../shared/types/accessibility.ts';
 import type { ExamAlertView } from '../../shared/types/notifications.ts';
 import type { StudentDashboardMetrics } from '../../shared/types/student.ts';
 import { SurfacePanel } from '../design-system/Card.tsx';
+import { HomeBottomAdSlot, HomeFeedAdSlot } from '../ads/AdManager.tsx';
 import type { AppViewRoute } from '../layout/TopBar.tsx';
 import type { TestsDashboardTab } from '../student/PracticeTestsSection.tsx';
 import type { ProfileWorkspaceTab } from '../student/StudentProfilePanel.tsx';
@@ -1017,6 +1018,9 @@ export function LandingPage({
           </div>
         </section>
 
+        {/* Mid-Feed Sponsored Ad Placement (outside welcome/profile headers) */}
+        <HomeFeedAdSlot />
+
         {/* 6. BOTTOM 4 QUICK UTILITY TILES */}
         <section aria-label="Quick Student Utilities">
           <div className="grid grid-cols-2 min-[360px]:grid-cols-4 gap-2.5 sm:gap-4">
@@ -1124,6 +1128,15 @@ export function LandingPage({
                 <BookOpen className="w-3.5 h-3.5" aria-hidden="true" />
                 <span>Notes &amp; PDF Reader</span>
               </button>
+              <button
+                type="button"
+                onClick={() =>
+                  onOpenStudentWorkspace('normal', 'profile', { profileTab: 'rewards' })
+                }
+                className="min-h-10 px-3.5 py-2 rounded-xl bg-amber-50 hover:bg-amber-100 dark:bg-amber-950/60 dark:hover:bg-amber-900/70 text-amber-900 dark:text-amber-200 border border-amber-200 dark:border-amber-800 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
+              >
+                <span>Daily Coins &amp; Rewards</span>
+              </button>
             </div>
 
             <button
@@ -1173,6 +1186,9 @@ export function LandingPage({
             </div>
           </details>
         </section>
+
+        {/* Bottom Home Feed Responsive Banner (320x50 mobile / 468x60 tablet / 728x90 desktop) */}
+        <HomeBottomAdSlot />
       </div>
 
       {/* SEARCH MODAL */}

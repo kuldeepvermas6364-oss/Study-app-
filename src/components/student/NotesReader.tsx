@@ -20,6 +20,7 @@ import type { Chapter, StudyNote, Subject } from '../../shared/types/academic.ts
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
+import { NotesFooterAdSlot } from '../ads/AdManager.tsx';
 
 interface NotesReaderProps {
   highContrast: boolean;
@@ -567,6 +568,7 @@ export function NotesReader({
           </div>
         </SurfacePanel>
       )}
+      <NotesFooterAdSlot />
     </div>
   );
 }

@@ -115,6 +115,7 @@ import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { NotificationCenterHub } from '../student/NotificationCenterHub.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
+import { ProfileFooterAdSlot } from '../ads/AdManager.tsx';
 
 interface AudioNavEntry {
   id: AudioDashboardTab;
@@ -220,6 +221,7 @@ interface AudioLearningDashboardProps {
   onStopVoiceListening: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
   onNavigate: (view: AppViewRoute) => void;
+  onExamRunningChange?: (running: boolean) => void;
 }
 
 export function AudioLearningDashboard({
@@ -251,6 +253,7 @@ export function AudioLearningDashboard({
   onStartVoiceListening,
   onStopVoiceListening,
   onAnnounce,
+  onExamRunningChange,
 }: AudioLearningDashboardProps) {
   const { user, idToken, getFreshToken } = useAuth();
 
@@ -1199,7 +1202,7 @@ export function AudioLearningDashboard({
   }`;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 space-y-6">
+    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-6">
       {pdfModalTarget && (
         <PdfReaderModal
           assetId={pdfModalTarget.assetId}
@@ -2260,6 +2263,7 @@ export function AudioLearningDashboard({
           onStopAudio={onStopAudio}
           onOpenProfile={() => setShowProfileView(true)}
           onAnnounce={onAnnounce}
+          onExamRunningChange={onExamRunningChange}
         />
       ) : audioTab === 'scanner' ? (
         <SmartScannerWorkspace
@@ -2612,6 +2616,10 @@ export function AudioLearningDashboard({
           onUpdatePrefs={onUpdatePrefs}
           onAnnounce={onAnnounce}
         />
+      )}
+
+      {!showProfileView && audioTab !== 'tests' && Boolean(user) && (
+        <ProfileFooterAdSlot isAuthenticated={Boolean(user)} />
       )}
     </div>
   );

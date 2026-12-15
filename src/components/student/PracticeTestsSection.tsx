@@ -33,6 +33,7 @@ import type {
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
+import { TestIntroAdSlot } from '../ads/AdManager.tsx';
 import { OnlineTestRunner } from './OnlineTestRunner.tsx';
 import { StudentPerformanceAnalytics } from './StudentPerformanceAnalytics.tsx';
 
@@ -68,6 +69,7 @@ export function PracticeTestsSection({
   onStopAudio,
   onOpenProfile,
   initialTab,
+  onExamRunningChange,
   onAnnounce,
 }: {
   highContrast: boolean;
@@ -90,6 +92,7 @@ export function PracticeTestsSection({
   onStopAudio?: () => void;
   onOpenProfile: () => void;
   initialTab?: TestsDashboardTab;
+  onExamRunningChange?: (running: boolean) => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
 }) {
   const { user, getFreshToken } = useAuth();
@@ -247,7 +250,9 @@ export function PracticeTestsSection({
           setAttempts((prev) => [newAttempt, ...prev.filter((a) => a.id !== newAttempt.id)]);
           setSavedSessions((prev) => prev.filter((s) => s.testId !== newAttempt.testId));
         }}
+        onExamRunningChange={onExamRunningChange}
         onClose={() => {
+          onExamRunningChange?.(false);
           setRunnerTest(null);
           setReviewAttempt(null);
           void loadStudentExamData();
@@ -584,6 +589,7 @@ export function PracticeTestsSection({
               </div>
             )}
           </SurfacePanel>
+          <TestIntroAdSlot />
         </div>
       )}
 

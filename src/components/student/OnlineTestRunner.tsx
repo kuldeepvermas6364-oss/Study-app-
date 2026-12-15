@@ -49,6 +49,7 @@ import type {
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
+import { TestIntroAdSlot, TestResultAdSlot } from '../ads/AdManager.tsx';
 
 function formatCountdown(totalSeconds: number): string {
   const safe = Math.max(0, Math.floor(totalSeconds));
@@ -106,6 +107,7 @@ interface OnlineTestRunnerProps {
   onOpenProfile: () => void;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
   onAttemptCompleted: (attempt: TestAttempt) => void;
+  onExamRunningChange?: (running: boolean) => void;
   onClose: () => void;
 }
 
@@ -125,6 +127,7 @@ export function OnlineTestRunner({
   onOpenProfile,
   onAnnounce,
   onAttemptCompleted,
+  onExamRunningChange,
   onClose,
 }: OnlineTestRunnerProps) {
   const { user, getFreshToken } = useAuth();
@@ -178,6 +181,13 @@ export function OnlineTestRunner({
   const warnedOneMinRef = useRef(false);
   const autoSubmittedRef = useRef(false);
   const submitLockRef = useRef(false);
+
+  useEffect(() => {
+    onExamRunningChange?.(phase === 'running');
+    return () => {
+      onExamRunningChange?.(false);
+    };
+  }, [phase, onExamRunningChange]);
 
   // Load safe non-secret summary metadata on instructions screen (NO timer started)
   useEffect(() => {
@@ -778,6 +788,8 @@ export function OnlineTestRunner({
             {error}
           </div>
         )}
+
+        <TestIntroAdSlot />
       </SurfacePanel>
     );
   }
@@ -992,6 +1004,8 @@ export function OnlineTestRunner({
             Detailed question-level breakdown was recorded for newer submissions; summary score is preserved above.
           </p>
         )}
+
+        <TestResultAdSlot />
       </SurfacePanel>
     );
   }
