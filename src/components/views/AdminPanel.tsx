@@ -23,6 +23,7 @@ import {
   ShieldCheck,
   Sliders,
   Sparkles,
+  TrendingUp,
   Users,
   X,
 } from 'lucide-react';
@@ -96,6 +97,7 @@ import {
 } from '../admin/AdminTestsAndAssetsManagers.tsx';
 import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
+import { AdsterraDashboardHub } from '../admin/AdsterraDashboardHub.tsx';
 import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
@@ -123,6 +125,7 @@ type AdminModuleId =
   | 'ai_management'
   | 'personal_ai'
   | 'integrations'
+  | 'adsterra_revenue'
   | 'settings'
   | 'logs';
 
@@ -183,6 +186,12 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     label: 'Integration Center',
     group: 'operations',
     icon: Plug,
+  },
+  {
+    id: 'adsterra_revenue',
+    label: 'Adsterra Revenue',
+    group: 'operations',
+    icon: TrendingUp,
   },
   {
     id: 'settings',
@@ -666,6 +675,13 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               highContrast={highContrast}
               token={activeToken}
               adminRole={adminProfile.role}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'adsterra_revenue' && (
+            <AdsterraDashboardHub
+              highContrast={highContrast}
+              token={activeToken}
               onFeedback={handleFeedback}
             />
           )}

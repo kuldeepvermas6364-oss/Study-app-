@@ -3006,3 +3006,42 @@ export async function disconnectIntegrationApi(
 
 
 
+
+export async function fetchAdsterraAnalyticsOverview(token: string): Promise<any> {
+  const res = await fetch('/api/admin/adsterra/overview', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to fetch Adsterra analytics overview.');
+  }
+  return data;
+}
+
+export async function syncAdsterraAnalyticsApi(token: string): Promise<any> {
+  const res = await fetch('/api/admin/adsterra/sync', {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to synchronize Adsterra statistics.');
+  }
+  return data;
+}
+
+export async function saveAdsterraApiKeyApi(token: string, apiKey: string): Promise<any> {
+  const res = await fetch('/api/admin/adsterra/config', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify({ apiKey }),
+  });
+  const data = await res.json();
+  if (!res.ok) {
+    throw new Error(data.error || 'Failed to save Adsterra API token.');
+  }
+  return data;
+}

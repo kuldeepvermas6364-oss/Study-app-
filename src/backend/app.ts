@@ -5,6 +5,7 @@
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createRateLimiter } from './middleware/rateLimit.ts';
+import { adsterraRouter } from './routes/adsterra.ts';
 import { adminRouter } from './routes/admin.ts';
 import { adminAiManagerRouter } from './routes/adminAiManager.ts';
 import { aiRouter } from './routes/ai.ts';
@@ -40,6 +41,7 @@ export function createApiApp() {
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
   app.use('/api/admin/integrations', integrationsRouter);
+  app.use('/api/admin/adsterra', adsterraRouter);
   app.use('/api/admin/ai-manager', adminAiManagerRouter);
   app.use('/api/admin', adminRouter);
 
