@@ -242,6 +242,15 @@ export const ADMIN_PANEL_MODULES: readonly AiAdminModuleInfo[] = [
     requiredRbacRole: 'admin',
   },
   {
+    id: 'integrations',
+    label: 'Integration Control Center',
+    collectionName: 'integration_registry,integration_activity_logs',
+    purpose: 'Centralized control of all 18 Google AI Studio integrations, module RBAC permissions, health diagnostics, and redacted activity monitoring.',
+    supportedOperations: ['query_integrations', 'inspect_module_usage', 'propose_policy_change_with_approval'],
+    aiExecutionMode: 'approval_required',
+    requiredRbacRole: 'admin',
+  },
+  {
     id: 'students',
     label: 'Student Accounts (Restricted PII)',
     collectionName: 'students',
@@ -518,6 +527,20 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     targetModule: 'personal_ai',
     description: 'Execute a named autonomous administrative workflow.',
   },
+  query_integrations: {
+    toolName: 'query_integrations',
+    defaultMode: 'automatic',
+    requiredPermission: 'readDashboard',
+    targetModule: 'integrations',
+    description: 'Read live non-secret integration status, health, scopes, module usages, and 7d/30d execution counts.',
+  },
+  manage_integration_policy: {
+    toolName: 'manage_integration_policy',
+    defaultMode: 'approval_required',
+    requiredPermission: 'manageTasks',
+    targetModule: 'integrations',
+    description: 'Propose enabling/disabling an integration or toggling a module permission (strictly requires human admin approval).',
+  },
   // Mode 3: Strictly Restricted Operations
   delete_permanent: {
     toolName: 'delete_permanent',
@@ -594,6 +617,10 @@ export function resolveEffectiveToolExecutionMode(
 
   if (toolName === 'organize_material') {
     return config.approvalPolicies.allowAutoDraftOrganize ? 'automatic' : 'approval_required';
+  }
+
+  if (toolName === 'manage_integration_policy') {
+    return 'approval_required';
   }
 
   return policy.defaultMode;

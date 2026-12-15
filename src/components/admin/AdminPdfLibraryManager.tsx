@@ -2,8 +2,10 @@ import {
   AlertTriangle,
   CheckCircle2,
   Edit2,
+  ExternalLink,
   Eye,
   FileUp,
+  FolderSearch,
   Image as ImageIcon,
   Plus,
   RefreshCw,
@@ -20,6 +22,10 @@ import {
   updateAdminPdfDocument,
   uploadAdminAsset,
 } from '../../services/apiClient.ts';
+import {
+  openGoogleDrivePicker,
+  type GooglePickerPickedFile,
+} from '../../services/googlePickerService.ts';
 import {
   ALLOWED_PUBLISH_STATUSES,
   ALLOWED_VERIFICATION_STATUSES,
@@ -272,6 +278,8 @@ export function PdfDocumentsManager({
   const [busy, setBusy] = useState(false);
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewDoc, setPreviewDoc] = useState<PdfDocument | null>(null);
+  const [pickingDrive, setPickingDrive] = useState(false);
+  const [pickedDriveFile, setPickedDriveFile] = useState<GooglePickerPickedFile | null>(null);
 
   const activeBoardId = boardId || data.boards[0]?.id || '';
   const filteredStreams = data.streams.filter(
@@ -507,6 +515,28 @@ export function PdfDocumentsManager({
     }
   };
 
+  const handlePickFromGoogleDrive = async () => {
+    setPickingDrive(true);
+    try {
+      const files = await openGoogleDrivePicker('Select Study PDF or Reference from Google Drive');
+      if (files && files.length > 0) {
+        const picked = files[0];
+        setPickedDriveFile(picked);
+        if (!title.trim()) {
+          setTitle(picked.name.replace(/\.pdf$/i, ''));
+        }
+        onFeedback(`Selected "${picked.name}" from Google Drive.`);
+      }
+    } catch (err: unknown) {
+      onFeedback(
+        err instanceof Error ? err.message : 'Unable to open Google Drive Picker.',
+        true
+      );
+    } finally {
+      setPickingDrive(false);
+    }
+  };
+
   const resetForm = () => {
     setEditingId(null);
     setTitle('');
@@ -520,6 +550,7 @@ export function PdfDocumentsManager({
     setVerificationStatus('pending_review');
     setStatus('draft');
     setOcrError(null);
+    setPickedDriveFile(null);
   };
 
   const handleSubmit = async (e: FormEvent) => {
@@ -873,6 +904,16 @@ export function PdfDocumentsManager({
                   />
                 </label>
 
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={pickingDrive || uploading || queueUploading}
+                  onClick={() => void handlePickFromGoogleDrive()}
+                >
+                  <FolderSearch className="w-4 h-4" aria-hidden="true" />
+                  <span>{pickingDrive ? 'Opening Drive...' : 'Pick from Google Drive'}</span>
+                </Button>
+
                 {fileName && (
                   <span className="text-xs font-mono text-emerald-700 dark:text-emerald-400">
                     {fileName} · {pageCount} page(s)
@@ -890,6 +931,30 @@ export function PdfDocumentsManager({
                 <span>Allow Student PDF Download</span>
               </label>
             </div>
+
+            {pickedDriveFile && (
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-xs text-slate-800 dark:text-slate-200">
+                <div className="min-w-0 flex-1 space-y-0.5">
+                  <div className="font-semibold truncate">
+                    Drive Reference: {pickedDriveFile.name}
+                  </div>
+                  <div className="text-[11px] text-slate-600 dark:text-slate-400 font-mono truncate">
+                    {pickedDriveFile.mimeType} · Upload a local copy if you also want server-hosted OCR &amp; offline PDF delivery.
+                  </div>
+                </div>
+                {pickedDriveFile.url && (
+                  <a
+                    href={pickedDriveFile.url}
+                    target="_blank"
+                    rel="noreferrer"
+                    className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-md border border-blue-300 dark:border-blue-700 bg-white dark:bg-slate-900 text-xs font-medium text-blue-700 dark:text-blue-300 hover:bg-blue-50 dark:hover:bg-slate-800 shrink-0"
+                  >
+                    <span>Open in Drive</span>
+                    <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                  </a>
+                )}
+              </div>
+            )}
 
             {uploading && (
               <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden" role="status">

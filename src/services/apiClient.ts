@@ -102,6 +102,14 @@ import type {
   StudentDashboardPayload,
   StudentPrivacySettings,
 } from '../shared/types/student.ts';
+import type {
+  IntegrationActivityLogEntry,
+  IntegrationCenterOverviewResponse,
+  IntegrationId,
+  IntegrationViewModel,
+  VidyaModuleId,
+} from '../shared/types/integrations.ts';
+import { getWorkspaceAccessToken } from './workspaceAuthBridge.ts';
 
 export interface PlatformHealthResponse {
   status: string;
@@ -2796,6 +2804,203 @@ export async function runAiAdminWebSearchApi(
     body: JSON.stringify({ query }),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Centralized Admin Integration Control Center APIs
+// ---------------------------------------------------------------------------
+
+function integrationHeaders(token: string): Record<string, string> {
+  const base = authHeaders(token);
+  const wsToken = getWorkspaceAccessToken();
+  if (wsToken) {
+    base['X-Workspace-Access-Token'] = wsToken;
+  }
+  return base;
+}
+
+export async function fetchIntegrationCenterOverview(
+  token: string
+): Promise<IntegrationCenterOverviewResponse> {
+  return apiJson('/api/admin/integrations/overview', {
+    headers: integrationHeaders(token),
+  });
+}
+
+export async function fetchIntegrationActivity(
+  token: string,
+  params?: {
+    integrationId?: IntegrationId;
+    moduleId?: VidyaModuleId;
+    outcome?: 'all' | 'success' | 'blocked' | 'error';
+    dateFilter?: 'today' | '7d' | '30d' | 'custom' | 'all';
+    fromDateIst?: string;
+    toDateIst?: string;
+    limit?: number;
+  }
+): Promise<{ logs: IntegrationActivityLogEntry[]; totalCount: number }> {
+  const qs = new URLSearchParams();
+  if (params?.integrationId) qs.set('integrationId', params.integrationId);
+  if (params?.moduleId) qs.set('moduleId', params.moduleId);
+  if (params?.outcome) qs.set('outcome', params.outcome);
+  if (params?.dateFilter) qs.set('dateFilter', params.dateFilter);
+  if (params?.fromDateIst) qs.set('fromDateIst', params.fromDateIst);
+  if (params?.toDateIst) qs.set('toDateIst', params.toDateIst);
+  if (params?.limit) qs.set('limit', String(params.limit));
+  return apiJson(`/api/admin/integrations/activity?${qs.toString()}`, {
+    headers: integrationHeaders(token),
+  });
+}
+
+export async function verifyWorkspaceTokenApi(
+  token: string,
+  workspaceAccessToken: string
+): Promise<{
+  ok: boolean;
+  valid: boolean;
+  email?: string;
+  grantedScopes: string[];
+  message: string;
+}> {
+  return apiJson('/api/admin/integrations/workspace/verify', {
+    method: 'POST',
+    headers: {
+      ...authHeaders(token),
+      'X-Workspace-Access-Token': workspaceAccessToken,
+    },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function disconnectWorkspaceSessionApi(
+  token: string
+): Promise<{ ok: boolean; message: string }> {
+  return apiJson('/api/admin/integrations/workspace/disconnect', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function refreshIntegrationHealthApi(
+  token: string
+): Promise<{ ok: boolean; overview: IntegrationCenterOverviewResponse }> {
+  return apiJson('/api/admin/integrations/health/refresh', {
+    method: 'POST',
+    headers: integrationHeaders(token),
+  });
+}
+
+export async function fetchIntegrationDetail(
+  token: string,
+  integrationId: IntegrationId
+): Promise<{ integration: IntegrationViewModel; logs: IntegrationActivityLogEntry[] }> {
+  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}`, {
+    headers: integrationHeaders(token),
+  });
+}
+
+export async function updateIntegrationConfigApi(
+  token: string,
+  integrationId: IntegrationId,
+  payload: {
+    enabled?: boolean;
+    customSettings?: Record<string, string>;
+    secretFields?: Record<string, string>;
+  }
+): Promise<{ ok: boolean; integration: IntegrationViewModel }> {
+  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}/config`, {
+    method: 'PUT',
+    headers: integrationHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function updateIntegrationPermissionsApi(
+  token: string,
+  integrationId: IntegrationId,
+  allowedModules: Partial<Record<VidyaModuleId, boolean>>
+): Promise<{ ok: boolean; integration: IntegrationViewModel }> {
+  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}/permissions`, {
+    method: 'PUT',
+    headers: integrationHeaders(token),
+    body: JSON.stringify({ allowedModules }),
+  });
+}
+
+export interface IntegrationExecutionResponse {
+  ok: boolean;
+  integrationId: IntegrationId;
+  action: string;
+  statusCode: number;
+  healthStatus: string;
+  message: string;
+  latencyMs: number;
+  quotaExceeded?: boolean;
+  data?: unknown;
+}
+
+export async function testIntegrationConnectionApi(
+  token: string,
+  integrationId: IntegrationId
+): Promise<IntegrationExecutionResponse> {
+  const res = await fetch(`/api/admin/integrations/${encodeURIComponent(integrationId)}/test`, {
+    method: 'POST',
+    headers: integrationHeaders(token),
+    body: JSON.stringify({}),
+  });
+  const parsed = await readSafeJsonResponse<IntegrationExecutionResponse>(
+    res,
+    `Test integration (${integrationId})`
+  );
+  if (!parsed.ok || !parsed.data) {
+    throw new Error(parsed.errorMessage || `Test failed (${res.status})`);
+  }
+  if (parsed.data.quotaExceeded && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  }
+  return parsed.data;
+}
+
+export async function executeIntegrationActionApi(
+  token: string,
+  integrationId: IntegrationId,
+  payload: {
+    moduleId: VidyaModuleId;
+    actionId: string;
+    confirmed?: boolean;
+    input?: Record<string, unknown>;
+  }
+): Promise<IntegrationExecutionResponse> {
+  const res = await fetch(`/api/admin/integrations/${encodeURIComponent(integrationId)}/execute`, {
+    method: 'POST',
+    headers: integrationHeaders(token),
+    body: JSON.stringify(payload),
+  });
+  const parsed = await readSafeJsonResponse<IntegrationExecutionResponse>(
+    res,
+    `Execute integration (${integrationId})`
+  );
+  if (!parsed.ok || !parsed.data) {
+    throw new Error(parsed.errorMessage || `Execution failed (${res.status})`);
+  }
+  if (parsed.data.quotaExceeded && typeof window !== 'undefined') {
+    window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
+  }
+  if (!res.ok && !parsed.data.message) {
+    throw new Error(`Request failed (${res.status})`);
+  }
+  return parsed.data;
+}
+
+export async function disconnectIntegrationApi(
+  token: string,
+  integrationId: IntegrationId
+): Promise<{ ok: boolean; integration: IntegrationViewModel; message: string }> {
+  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}/disconnect`, {
+    method: 'POST',
+    headers: integrationHeaders(token),
+  });
+}
+
 
 
 

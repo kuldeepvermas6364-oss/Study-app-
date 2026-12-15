@@ -29,6 +29,11 @@ import {
   listAiAdminTasks,
 } from './aiAdminStore.ts';
 import {
+  INTEGRATION_CATALOG,
+  VIDYA_MODULES_LIST,
+} from '../../shared/domain/integrations.ts';
+import type { IntegrationId, VidyaModuleId } from '../../shared/types/integrations.ts';
+import {
   authorizeToolInvocation,
   loadCurriculumSnapshot,
   toolBulkScheduleNotes,
@@ -36,6 +41,8 @@ import {
   toolCreateMaterialDraft,
   toolCreateNotificationDraft,
   toolGetAdminDashboard,
+  toolManageIntegrationPolicy,
+  toolQueryIntegrations,
   toolRunWorkflow,
   toolSearchStudyMaterials,
   toolSearchWebContent,
@@ -86,6 +93,8 @@ function buildAdminAgentSystemPrompt(config: AiAdminConfig): string {
     '- get_pending_approvals {}',
     '- get_task_status {}',
     '- search_web_content {"query":"..."}',
+    '- query_integrations {"integrationQuery":"google_drive|gmail|...|all","dateFilter":"today|7d|30d|all"} (read-only status, scope count, module usage & 7d/30d counts; NEVER prints secrets/tokens)',
+    '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."} (APPROVAL REQUIRED before changing any integration policy)',
     '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (these are RESTRICTED — route to them if asked so the backend blocks & logs safely)',
     '- none (when only conversational clarification is needed)',
     '',
@@ -122,6 +131,84 @@ export function deterministicPlanAdminInstruction(
   }
   if (/\b(weekly plan|7 day|hafta|weekly content)\b/i.test(lower)) {
     return { toolName: 'run_workflow', arguments: { workflowId: 'weekly_content_plan' } };
+  }
+
+  // Centralized Integration Control Center queries & policy proposals (English / Hindi / Hinglish)
+  const integrationAliasMap: Array<{ id: IntegrationId; re: RegExp }> = [
+    { id: 'firebase', re: /\bfirebase\b|\bfirestore\b/i },
+    { id: 'cloud_sql', re: /\bcloud\s*sql\b|\bpostgres/i },
+    { id: 'oauth', re: /\boauth\b/i },
+    { id: 'google_drive', re: /\bgoogle\s*drive\b|\bdrive\b/i },
+    { id: 'google_picker', re: /\bgoogle\s*picker\b|\bpicker\b/i },
+    { id: 'google_docs', re: /\bgoogle\s*docs\b/i },
+    { id: 'google_sheets', re: /\bgoogle\s*sheets\b|\bsheets\b|\bspreadsheet\b/i },
+    { id: 'google_slides', re: /\bgoogle\s*slides\b|\bslides\b/i },
+    { id: 'google_keep', re: /\bgoogle\s*keep\b/i },
+    { id: 'google_tasks', re: /\bgoogle\s*tasks\b/i },
+    { id: 'gmail', re: /\bgmail\b/i },
+    { id: 'google_chat', re: /\bgoogle\s*chat\b/i },
+    { id: 'google_meet', re: /\bgoogle\s*meet\b/i },
+    { id: 'contacts', re: /\bgoogle\s*contacts\b|\bpeople\s*api\b|\bcontacts\b/i },
+    { id: 'google_classroom', re: /\bgoogle\s*classroom\b|\bclassroom\b/i },
+    { id: 'google_forms', re: /\bgoogle\s*forms\b/i },
+    { id: 'google_calendar', re: /\bgoogle\s*calendar\b|\bcalendar\b/i },
+    { id: 'google_maps', re: /\bgoogle\s*maps\b|\bplaces\s*api\b|\bexam\s*center\s*map\b/i },
+  ];
+  const matchedInt = integrationAliasMap.find((a) => a.re.test(lower));
+  const mentionsIntegrationsWord = /\b(integration|integrations|connected\s+apps|kaun[-\s]*kaun\s+se\s+integrations)\b/i.test(lower);
+
+  if (matchedInt && /\b(disable|turn off|band karo|block|off karo|enable|turn on|chalu karo|allow)\b/i.test(lower)) {
+    const isDisable = /\b(disable|turn off|band karo|block|off karo)\b/i.test(lower);
+    const modulePatterns: Array<{ id: VidyaModuleId; re: RegExp }> = [
+      { id: 'practice_mcq', re: /\b(practice|mcq)\b/i },
+      { id: 'online_tests', re: /\b(online\s*test|tests)\b/i },
+      { id: 'study_planner', re: /\b(study\s*planner|planner)\b/i },
+      { id: 'pdf_reader', re: /\b(pdf\s*reader|pdf)\b/i },
+      { id: 'study_material', re: /\b(study\s*material)\b/i },
+      { id: 'notes', re: /\b(notes)\b/i },
+      { id: 'student_profile', re: /\b(student\s*profile)\b/i },
+      { id: 'admin_panel', re: /\b(admin\s*panel)\b/i },
+      { id: 'vidya_ai', re: /\b(vidya\s*ai)\b/i },
+    ];
+    const matchedMod = modulePatterns.find((m) => m.re.test(lower));
+    return {
+      toolName: 'manage_integration_policy',
+      arguments: matchedMod
+        ? {
+            integrationId: matchedInt.id,
+            moduleId: matchedMod.id,
+            moduleEnabled: !isDisable,
+            reason: instruction.slice(0, 160),
+          }
+        : {
+            integrationId: matchedInt.id,
+            enabled: !isDisable,
+            reason: instruction.slice(0, 160),
+          },
+    };
+  }
+
+  if (
+    mentionsIntegrationsWord ||
+    (matchedInt &&
+      /\b(status|connected|health|scope|where|kahan|kitni\s*baar|how\s*many\s*times|usage|use|last\s*7|7\s*days|30\s*days|today|kaun|check|list|show|batao|dikhao|which)\b/i.test(
+        lower
+      ))
+  ) {
+    const dateFilter = /\btoday|aaj\b/i.test(lower)
+      ? 'today'
+      : /\b30\b/i.test(lower)
+      ? '30d'
+      : '7d';
+    return {
+      toolName: 'query_integrations',
+      arguments: {
+        integrationQuery: matchedInt
+          ? INTEGRATION_CATALOG.find((c) => c.id === matchedInt.id)?.id || matchedInt.id
+          : '',
+        dateFilter,
+      },
+    };
   }
 
   // Notifications
@@ -476,6 +563,42 @@ export async function processAdminAiChatCommand(params: {
       typeof args.query === 'string' ? args.query : cleanInstruction
     );
     reply = out.message;
+    structuredData = out.data;
+  } else if (planned.toolName === 'query_integrations') {
+    const df =
+      args.dateFilter === 'today' || args.dateFilter === '7d' || args.dateFilter === '30d' || args.dateFilter === 'all'
+        ? args.dateFilter
+        : '7d';
+    const rawArgQuery = typeof args.integrationQuery === 'string' ? args.integrationQuery.trim() : '';
+    const fallbackPlan = deterministicPlanAdminInstruction(cleanInstruction, now);
+    const resolvedQuery =
+      rawArgQuery && rawArgQuery.toLowerCase() !== 'all'
+        ? rawArgQuery
+        : fallbackPlan.toolName === 'query_integrations' && typeof fallbackPlan.arguments.integrationQuery === 'string'
+        ? fallbackPlan.arguments.integrationQuery
+        : undefined;
+    const out = await toolQueryIntegrations(params.ctx, {
+      integrationQuery: resolvedQuery,
+      dateFilter: df,
+    });
+    reply = out.message;
+    structuredData = out.data;
+  } else if (planned.toolName === 'manage_integration_policy') {
+    const intId = (typeof args.integrationId === 'string' ? args.integrationId : 'google_drive') as IntegrationId;
+    const validMod =
+      typeof args.moduleId === 'string' && VIDYA_MODULES_LIST.some((m) => m.id === args.moduleId)
+        ? (args.moduleId as VidyaModuleId)
+        : undefined;
+    const out = await toolManageIntegrationPolicy(params.ctx, {
+      integrationId: intId,
+      enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+      moduleId: validMod,
+      moduleEnabled: typeof args.moduleEnabled === 'boolean' ? args.moduleEnabled : undefined,
+      reason: typeof args.reason === 'string' ? args.reason : cleanInstruction,
+    });
+    reply = out.message;
+    approvalCard = out.approvalCard;
+    taskCreated = out.task;
     structuredData = out.data;
   }
 

@@ -1,6 +1,7 @@
 import {
   Activity,
   BookOpen,
+  FileSpreadsheet,
   FileText,
   FolderTree,
   GraduationCap,
@@ -11,27 +12,71 @@ import {
   ScrollText,
   Users,
 } from 'lucide-react';
+import { useState } from 'react';
+import { executeIntegrationActionApi } from '../../services/apiClient.ts';
 import type { AdminDashboardStats } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 
 export function AdminOverviewSection({
   highContrast,
+  token,
   stats,
   loading,
   initializingDefaults,
   onInitializeDefaults,
   onRefresh,
   onSelectModule,
+  onFeedback,
 }: {
   highContrast: boolean;
+  token?: string;
   stats: AdminDashboardStats | null;
   loading: boolean;
   initializingDefaults: boolean;
   onInitializeDefaults: () => void;
   onRefresh: () => void;
   onSelectModule: (moduleId: string) => void;
+  onFeedback?: (msg: string, isError?: boolean) => void;
 }) {
+  const [confirmSheetsOpen, setConfirmSheetsOpen] = useState(false);
+  const [exportingSheets, setExportingSheets] = useState(false);
+
+  const handleExportSheets = async () => {
+    if (!token) return;
+    setExportingSheets(true);
+    try {
+      const res = await executeIntegrationActionApi(token, 'google_sheets', {
+        moduleId: 'admin_panel',
+        actionId: 'export_inventory_sheet',
+        confirmed: true,
+        input: {
+          title: `VidyaSetu Platform Inventory (${new Date().toISOString().slice(0, 10)})`,
+          metrics: stats
+            ? [
+                ['Classes', stats.totalClasses],
+                ['Boards', stats.totalBoards],
+                ['Streams', stats.totalStreams],
+                ['Subjects', stats.totalSubjects],
+                ['Chapters', stats.totalChapters],
+                ['Published Notes', stats.totalPublishedNotes],
+                ['PYQs', stats.totalPyqs],
+                ['Question Papers', stats.totalQuestionPapers],
+                ['Practice Tests', stats.totalTests],
+                ['Students', stats.totalStudents],
+              ]
+            : [],
+        },
+      });
+      setConfirmSheetsOpen(false);
+      onFeedback?.(res.message, !res.ok);
+    } catch (err: unknown) {
+      onFeedback?.(err instanceof Error ? err.message : 'Unable to export to Google Sheets.', true);
+    } finally {
+      setExportingSheets(false);
+    }
+  };
+
   const kpis = [
     { label: 'Total Classes (10 & 12)', value: stats?.totalClasses ?? 2, icon: GraduationCap, module: 'classes' },
     { label: 'Total Boards', value: stats?.totalBoards ?? 0, icon: Layers, module: 'boards' },
@@ -48,33 +93,69 @@ export function AdminOverviewSection({
   return (
     <div className="space-y-6">
       {/* Action Banner */}
-      <SurfacePanel highContrast={highContrast} className="flex flex-wrap items-center justify-between gap-4">
-        <div className="space-y-1">
-          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-            Live Platform Inventory
-          </h2>
-          <p className="text-xs text-slate-600 dark:text-slate-300">
-            Every count below is queried directly from Cloud Firestore. No fabricated or placeholder counts are displayed.
-          </p>
+      <SurfacePanel highContrast={highContrast} className="space-y-3">
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <div className="space-y-1">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
+              Live Platform Inventory
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300">
+              Every count below is queried directly from Cloud Firestore. No fabricated or placeholder counts are displayed.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              onClick={onInitializeDefaults}
+              disabled={initializingDefaults}
+            >
+              <PlusCircle className="w-4 h-4" aria-hidden="true" />
+              <span>
+                {initializingDefaults
+                  ? 'Initializing...'
+                  : 'Initialize Default Boards (CBSE, UP, Bihar, MP)'}
+              </span>
+            </Button>
+            {token && (
+              <Button
+                variant="secondary"
+                disabled={exportingSheets}
+                onClick={() => setConfirmSheetsOpen((v) => !v)}
+              >
+                <FileSpreadsheet className="w-4 h-4" aria-hidden="true" />
+                <span>Export to Google Sheets</span>
+              </Button>
+            )}
+            <Button variant="secondary" onClick={onRefresh} disabled={loading}>
+              <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+              <span>Refresh</span>
+            </Button>
+          </div>
         </div>
-        <div className="flex flex-wrap items-center gap-2">
-          <Button
-            variant="secondary"
-            onClick={onInitializeDefaults}
-            disabled={initializingDefaults}
-          >
-            <PlusCircle className="w-4 h-4" aria-hidden="true" />
+
+        {confirmSheetsOpen && (
+          <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
             <span>
-              {initializingDefaults
-                ? 'Initializing...'
-                : 'Initialize Default Boards (CBSE, UP, Bihar, MP)'}
+              Confirm exporting live VidyaSetu inventory counts to a new Google Sheet in your connected Workspace Drive?
             </span>
-          </Button>
-          <Button variant="secondary" onClick={onRefresh} disabled={loading}>
-            <RefreshCw className={`w-4 h-4 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
-            <span>Refresh</span>
-          </Button>
-        </div>
+            <div className="flex items-center gap-2">
+              <Button
+                variant="primary"
+                disabled={exportingSheets}
+                onClick={() => void handleExportSheets()}
+              >
+                {exportingSheets ? 'Exporting...' : 'Confirm & Export'}
+              </Button>
+              <Button
+                variant="secondary"
+                disabled={exportingSheets}
+                onClick={() => setConfirmSheetsOpen(false)}
+              >
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
       </SurfacePanel>
 
       {/* 9 Real KPI Cards */}

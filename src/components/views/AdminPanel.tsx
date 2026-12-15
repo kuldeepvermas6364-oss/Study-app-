@@ -16,6 +16,7 @@ import {
   ListChecks,
   LogOut,
   Menu,
+  Plug,
   Repeat,
   ScanText,
   ScrollText,
@@ -95,6 +96,7 @@ import {
 } from '../admin/AdminTestsAndAssetsManagers.tsx';
 import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
+import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
 
@@ -120,6 +122,7 @@ type AdminModuleId =
   | 'team'
   | 'ai_management'
   | 'personal_ai'
+  | 'integrations'
   | 'settings'
   | 'logs';
 
@@ -174,6 +177,12 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     label: 'Personal Admin AI',
     group: 'operations',
     icon: Bot,
+  },
+  {
+    id: 'integrations',
+    label: 'Integration Center',
+    group: 'operations',
+    icon: Plug,
   },
   {
     id: 'settings',
@@ -448,12 +457,14 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
           {activeModule === 'overview' && (
             <AdminOverviewSection
               highContrast={highContrast}
+              token={activeToken}
               stats={stats}
               loading={loading}
               initializingDefaults={initializingDefaults}
               onInitializeDefaults={() => void handleInitDefaults()}
               onRefresh={() => void refreshAllData()}
               onSelectModule={(id) => selectModule(id as AdminModuleId)}
+              onFeedback={handleFeedback}
             />
           )}
           {activeModule === 'boards' && (
@@ -647,6 +658,14 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               data={bundle}
               tests={tests}
               onRefresh={refreshAllData}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'integrations' && (
+            <IntegrationCenterHub
+              highContrast={highContrast}
+              token={activeToken}
+              adminRole={adminProfile.role}
               onFeedback={handleFeedback}
             />
           )}

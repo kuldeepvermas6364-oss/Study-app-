@@ -75,7 +75,8 @@ export type AiAdminTaskType =
   | 'workflow_run'
   | 'duplicate_check'
   | 'quality_check'
-  | 'web_research';
+  | 'web_research'
+  | 'manage_integration_policy';
 
 export interface AiAdminTask {
   id: string;
@@ -194,6 +195,8 @@ export type AiAdminToolName =
   | 'restore_content_revision'
   | 'search_web_content'
   | 'run_workflow'
+  | 'query_integrations'
+  | 'manage_integration_policy'
   | 'delete_permanent'
   | 'modify_permissions'
   | 'modify_security_settings'

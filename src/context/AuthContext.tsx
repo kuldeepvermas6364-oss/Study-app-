@@ -23,6 +23,7 @@ import {
   fetchStudentProfile,
   updateStudentProfile,
 } from '../services/apiClient.ts';
+import { disconnectWorkspaceOAuth } from '../services/workspaceAuthBridge.ts';
 import type {
   AdminUserProfile,
   ClassLevel,
@@ -287,6 +288,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const logout = useCallback(async () => {
     setAuthBusy(true);
     try {
+      await disconnectWorkspaceOAuth().catch(() => {});
       await signOut(auth);
       setIdToken(null);
       setAdminProfile(null);

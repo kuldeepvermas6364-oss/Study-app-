@@ -24,6 +24,7 @@ import {
   bulkScheduleNotesApi,
   createAiMaterialDraftApi,
   createAiNotificationDraftApi,
+  executeIntegrationActionApi,
   runAiAdminWorkflowApi,
 } from '../../services/apiClient.ts';
 import { Button } from '../design-system/Button.tsx';
@@ -82,6 +83,7 @@ export function AiAdminTaskScheduler({
   const [timeIst, setTimeIst] = useState('08:00');
   const [intervalDays, setIntervalDays] = useState(1);
   const [schedulePreview, setSchedulePreview] = useState<AiAdminBulkSchedulePreviewItem[]>([]);
+  const [confirmCalendarSync, setConfirmCalendarSync] = useState(false);
 
   // 3. Notification Composer State
   const [notifTitle, setNotifTitle] = useState('');
@@ -223,6 +225,34 @@ export function AiAdminTaskScheduler({
       await onRefreshAll();
     } catch (err) {
       onFeedback(err instanceof Error ? err.message : 'Workflow failed.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSyncToGoogleCalendar = async () => {
+    setBusy(true);
+    try {
+      const parsedStart = new Date(`${startDateIst}T${timeIst}:00+05:30`);
+      const startIso = Number.isNaN(parsedStart.getTime())
+        ? new Date().toISOString()
+        : parsedStart.toISOString();
+      const endIso = new Date(new Date(startIso).getTime() + 45 * 60 * 1000).toISOString();
+      const res = await executeIntegrationActionApi(token, 'google_calendar', {
+        moduleId: 'study_planner',
+        actionId: 'create_calendar_event',
+        confirmed: true,
+        input: {
+          summary: `VidyaSetu Publishing Slot (${selectedIds.length || 1} material${selectedIds.length === 1 ? '' : 's'})`,
+          description: 'Scheduled from VidyaSetu Admin Content & IST Scheduling Engine.',
+          startIso,
+          endIso,
+        },
+      });
+      setConfirmCalendarSync(false);
+      onFeedback(res.message, !res.ok);
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Google Calendar sync failed.', true);
     } finally {
       setBusy(false);
     }
@@ -382,8 +412,31 @@ export function AiAdminTaskScheduler({
             >
               Save Queue
             </Button>
+            <Button
+              variant="secondary"
+              disabled={busy}
+              onClick={() => setConfirmCalendarSync((v) => !v)}
+            >
+              Sync Calendar
+            </Button>
           </div>
         </div>
+
+        {confirmCalendarSync && (
+          <div className="p-3 rounded-lg border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <span>
+              Confirm adding an IST publishing milestone event on <strong>{startDateIst} at {timeIst} IST</strong> to Google Calendar?
+            </span>
+            <div className="flex items-center gap-2">
+              <Button variant="primary" disabled={busy} onClick={() => void handleSyncToGoogleCalendar()}>
+                Confirm &amp; Sync
+              </Button>
+              <Button variant="secondary" disabled={busy} onClick={() => setConfirmCalendarSync(false)}>
+                Cancel
+              </Button>
+            </div>
+          </div>
+        )}
 
         {schedulePreview.length > 0 && (
           <div className="overflow-x-auto border border-slate-200 dark:border-slate-800 rounded-lg">

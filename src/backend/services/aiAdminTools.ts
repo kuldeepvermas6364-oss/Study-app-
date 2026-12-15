@@ -65,6 +65,17 @@ import {
   getFirebaseConfig,
 } from './firestoreRest.ts';
 import {
+  INTEGRATION_CATALOG_BY_ID,
+  VIDYA_MODULES_LIST,
+  sanitizeForAuditLog,
+} from '../../shared/domain/integrations.ts';
+import type { IntegrationId, VidyaModuleId } from '../../shared/types/integrations.ts';
+import {
+  buildIntegrationCenterOverview,
+  listIntegrationActivityLogs,
+  updateIntegrationConfigRecord,
+} from './integrationRegistryStore.ts';
+import {
   createAnnouncementAsAdmin,
   emitCurriculumPublicationNotification,
   listAllAnnouncementsForAdmin,
@@ -1306,6 +1317,47 @@ export async function executeApprovedTaskAction(params: {
     };
   }
 
+  if (task.taskType === 'manage_integration_policy') {
+    const intId = String(payload.integrationId || task.targetResourceId) as IntegrationId;
+    const def = INTEGRATION_CATALOG_BY_ID[intId];
+    if (!def) {
+      return { ok: false, resultSummary: '', error: `Unknown integration ID "${intId}".` };
+    }
+    const patch: {
+      enabled?: boolean;
+      allowedModules?: Partial<Record<VidyaModuleId, boolean>>;
+    } = {};
+    if (typeof payload.enabled === 'boolean') {
+      patch.enabled = payload.enabled;
+    }
+    if (typeof payload.moduleId === 'string' && typeof payload.moduleEnabled === 'boolean') {
+      patch.allowedModules = {
+        [payload.moduleId as VidyaModuleId]: payload.moduleEnabled,
+      };
+    }
+    await updateIntegrationConfigRecord({
+      id: intId,
+      patch,
+      adminUid: ctx.adminUid,
+      bearerToken: ctx.bearerToken,
+    });
+    const moduleLabel = payload.moduleId ? ` for module "${String(payload.moduleId)}"` : '';
+    const stateLabel =
+      typeof payload.moduleEnabled === 'boolean'
+        ? payload.moduleEnabled
+          ? 'enabled'
+          : 'disabled'
+        : typeof payload.enabled === 'boolean'
+        ? payload.enabled
+          ? 'enabled'
+          : 'disabled'
+        : 'updated';
+    return {
+      ok: true,
+      resultSummary: `Updated ${def.name} integration policy (${stateLabel}${moduleLabel}).`,
+    };
+  }
+
   return {
     ok: true,
     resultSummary: `Completed task "${task.title}".`,
@@ -1866,6 +1918,285 @@ export async function toolRetryTask(
     task: next!,
     message: `Task "${existing.title}" has been re-queued.`,
     data: { task: next! },
+  };
+}
+
+export async function toolQueryIntegrations(
+  ctx: AiAdminExecutionContext,
+  params: {
+    integrationQuery?: string;
+    dateFilter?: 'today' | '7d' | '30d' | 'all';
+  } = {}
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'query_integrations',
+    ctx,
+    resourceType: 'integrations',
+    resourceId: params.integrationQuery || 'all',
+    isMutating: false,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'query_integrations',
+      executionMode: auth.mode,
+    };
+  }
+
+  const now = ctx.now ?? new Date();
+  const overview = buildIntegrationCenterOverview({ adminUid: ctx.adminUid, now });
+  const logs30d = listIntegrationActivityLogs({ dateFilter: '30d', limit: 300, now });
+  const logs7d = listIntegrationActivityLogs({ dateFilter: '7d', limit: 300, now });
+  const logsToday = listIntegrationActivityLogs({ dateFilter: 'today', limit: 300, now });
+
+  const rawQuery = (params.integrationQuery || '').trim().toLowerCase();
+  const q = normalizeTextForSimilarity(params.integrationQuery || '');
+  let matched = q && q !== 'all'
+    ? overview.integrations.filter(
+        (vm) =>
+          vm.definition.id === rawQuery ||
+          normalizeTextForSimilarity(vm.definition.id) === q ||
+          normalizeTextForSimilarity(vm.definition.name) === q ||
+          normalizeTextForSimilarity(vm.definition.shortName) === q
+      )
+    : [];
+
+  if (matched.length === 0 && q && q !== 'all') {
+    const tokens = q.split(' ').filter((tok) => tok.length >= 2);
+    matched = overview.integrations.filter((vm) => {
+      const hay = normalizeTextForSimilarity(
+        `${vm.definition.id} ${vm.definition.name} ${vm.definition.shortName} ${vm.definition.categoryLabel}`
+      );
+      return tokens.length > 0 && tokens.every((tok) => hay.includes(tok));
+    });
+  }
+
+  const summarizeVm = (vm: (typeof overview.integrations)[number]) => {
+    const allowedModuleLabels = VIDYA_MODULES_LIST.filter((m) => vm.config.allowedModules[m.id]).map(
+      (m) => m.label
+    );
+    const count7d = logs7d.filter(
+      (l) => l.integrationId === vm.definition.id && l.outcome === 'success'
+    ).length;
+    const count30d = logs30d.filter(
+      (l) => l.integrationId === vm.definition.id && l.outcome === 'success'
+    ).length;
+    const countToday = logsToday.filter(
+      (l) => l.integrationId === vm.definition.id && l.outcome === 'success'
+    ).length;
+
+    return {
+      id: vm.definition.id,
+      name: vm.definition.name,
+      category: vm.definition.categoryLabel,
+      enabled: vm.config.enabled,
+      connectionStatus: vm.connectionStatus,
+      healthStatus: vm.healthStatus,
+      healthMessage: vm.healthMessage,
+      authorizedScopesCount: vm.authorizedScopes.length,
+      requiredScopesCount: vm.definition.requiredScopes.length,
+      missingScopes: vm.missingScopes.map((s) => s.split('/').pop() || s),
+      allowedModules: allowedModuleLabels,
+      moduleUsages: vm.definition.moduleUsages.map((u) => `${u.moduleLabel}: ${u.purpose}`),
+      usageCounts: { today: countToday, last7d: count7d, last30d: count30d },
+    };
+  };
+
+  let message = '';
+  if (matched.length > 0 && matched.length <= 3) {
+    const details = matched.map(summarizeVm);
+    message = details
+      .map(
+        (d) =>
+          `${d.name}: status=${d.connectionStatus}, health=${d.healthStatus} (${d.healthMessage}). Scopes=${d.authorizedScopesCount}/${d.requiredScopesCount}. Modules=[${d.allowedModules.join(', ')}]. Usage: today=${d.usageCounts.today}, 7d=${d.usageCounts.last7d}, 30d=${d.usageCounts.last30d}.`
+      )
+      .join(' | ');
+  } else {
+    const targetList = matched.length > 0 ? matched : overview.integrations;
+    const activeNames = targetList
+      .filter((i) => i.connectionStatus === 'connected' || i.connectionStatus === 'actively_used' || i.connectionStatus === 'authorized')
+      .map((i) => `${i.definition.shortName} (${i.connectionStatus})`);
+    const s = overview.summary;
+    message = `Integrations Overview (${s.totalIntegrations} total): ${s.connectedCount} connected (${s.activelyUsedCount} actively used), ${s.authorizedCount} authorized, ${s.configuredCount} configured, ${s.availableCount} available, ${s.disabledCount} disabled, ${s.requiresAuthCount} awaiting authorization. Active: ${activeNames.join(', ') || 'Firebase Firestore only (connect Workspace OAuth in Integration Center for Google Workspace)'}.`;
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'query_integrations',
+      toolName: 'query_integrations',
+      executionMode: auth.mode,
+      resourceType: 'integrations',
+      resourceId: matched[0]?.definition.id || 'all',
+      summary: `Queried centralized integration status (${matched.length || overview.integrations.length} integration(s)).`,
+      reason: 'Read-only integration center query.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  const safeData = sanitizeForAuditLog({
+    summary: overview.summary,
+    workspaceConnected: overview.workspaceSession.connected,
+    workspaceAccount: overview.workspaceSession.accountEmail || null,
+    matchedIntegrations: (matched.length > 0 ? matched : overview.integrations).map(summarizeVm),
+  });
+
+  return {
+    ok: true,
+    toolName: 'query_integrations',
+    executionMode: auth.mode,
+    message,
+    data: safeData as Record<string, unknown>,
+  };
+}
+
+export async function toolManageIntegrationPolicy(
+  ctx: AiAdminExecutionContext,
+  params: {
+    integrationId: IntegrationId;
+    enabled?: boolean;
+    moduleId?: VidyaModuleId;
+    moduleEnabled?: boolean;
+    reason?: string;
+  }
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'manage_integration_policy',
+    ctx,
+    resourceType: 'integration_policy',
+    resourceId: params.integrationId,
+    isMutating: true,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'manage_integration_policy',
+      executionMode: auth.mode,
+    };
+  }
+
+  const def = INTEGRATION_CATALOG_BY_ID[params.integrationId];
+  if (!def) {
+    return {
+      ok: false,
+      code: 'UNKNOWN_INTEGRATION',
+      message: `Unknown integration ID "${String(params.integrationId)}".`,
+      toolName: 'manage_integration_policy',
+      executionMode: auth.mode,
+    };
+  }
+
+  if (params.moduleId && !VIDYA_MODULES_LIST.some((m) => m.id === params.moduleId)) {
+    return {
+      ok: false,
+      code: 'UNKNOWN_MODULE',
+      message: `Unknown Vidya module "${String(params.moduleId)}".`,
+      toolName: 'manage_integration_policy',
+      executionMode: auth.mode,
+    };
+  }
+
+  const modLabel = params.moduleId
+    ? VIDYA_MODULES_LIST.find((m) => m.id === params.moduleId)?.label || params.moduleId
+    : '';
+  const actionVerb =
+    typeof params.moduleEnabled === 'boolean'
+      ? `${params.moduleEnabled ? 'Enable' : 'Disable'} ${def.name} for ${modLabel}`
+      : `${params.enabled === false ? 'Disable' : 'Enable'} ${def.name} globally`;
+
+  const requiresHumanApproval = !ctx.bypassHumanApprovalCheck;
+  const now = ctx.now ?? new Date();
+
+  const task = await createAiAdminTask(
+    {
+      taskType: 'manage_integration_policy',
+      title: `Integration Policy: ${actionVerb}`,
+      description:
+        params.reason ||
+        `Requested integration access policy update (${actionVerb}) via Vidya AI Admin Manager.`,
+      executionMode: 'approval_required',
+      status: requiresHumanApproval ? 'pending_approval' : 'completed',
+      approvalStatus: requiresHumanApproval ? 'pending' : 'approved',
+      targetModule: 'integrations',
+      targetResourceType: 'integration_policy',
+      targetResourceId: params.integrationId,
+      payloadJson: JSON.stringify({
+        integrationId: params.integrationId,
+        enabled: params.enabled,
+        moduleId: params.moduleId,
+        moduleEnabled: params.moduleEnabled,
+      }),
+      resultJson: '',
+      scheduledFor: '',
+      scheduledIstLabel: '',
+      idempotencyKey: `intpolicy_${params.integrationId}_${params.moduleId || 'global'}_${params.moduleEnabled ?? params.enabled ?? 'upd'}_${getIstDateKey(now)}`,
+      retryCount: 0,
+      maxRetries: 2,
+      lastError: '',
+      workflowId: '',
+      requestedByUid: ctx.adminUid,
+      approvedByUid: requiresHumanApproval ? '' : ctx.adminUid,
+      approvedAt: requiresHumanApproval ? '' : now.toISOString(),
+      executedAt: requiresHumanApproval ? '' : now.toISOString(),
+    },
+    ctx.bearerToken
+  );
+
+  if (!requiresHumanApproval) {
+    await executeApprovedTaskAction({ task, ctx });
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: requiresHumanApproval ? 'queue_integration_policy' : 'apply_integration_policy',
+      toolName: 'manage_integration_policy',
+      executionMode: 'approval_required',
+      resourceType: 'integration_policy',
+      resourceId: params.integrationId,
+      summary: `${requiresHumanApproval ? 'Queued approval request to' : 'Applied'} ${actionVerb}.`,
+      reason: params.reason || 'Integration Control Center policy update.',
+      approvalStatus: requiresHumanApproval ? 'pending' : 'approved',
+      outcome: requiresHumanApproval ? 'queued' : 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'manage_integration_policy',
+    executionMode: 'approval_required',
+    requiresApproval: requiresHumanApproval,
+    task,
+    approvalCard: requiresHumanApproval
+      ? {
+          taskId: task.id,
+          title: `Approve Integration Policy: ${actionVerb}`,
+          summary: `${def.name} (${def.categoryLabel})${modLabel ? ` · Module: ${modLabel}` : ''}. No settings change until you approve.`,
+          targetModule: 'integrations',
+          executionMode: 'approval_required',
+          previewData: {
+            integrationId: params.integrationId,
+            enabled: params.enabled,
+            moduleId: params.moduleId,
+            moduleEnabled: params.moduleEnabled,
+          },
+        }
+      : undefined,
+    message: requiresHumanApproval
+      ? `Prepared integration policy change ("${actionVerb}"). Approve it below or in Integration Center to apply.`
+      : `Applied integration policy update: ${actionVerb}.`,
+    data: { taskId: task.id, integrationId: params.integrationId },
   };
 }
 

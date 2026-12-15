@@ -192,6 +192,14 @@ export default function App() {
   const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
   const [bottomStudyMenuOpen, setBottomStudyMenuOpen] = useState(false);
   const [isExamRunning, setIsExamRunning] = useState(false);
+  const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return;
+    const onQuotaExceeded = () => setMapsQuotaExceeded(true);
+    window.addEventListener('gmp-quota-exceeded', onQuotaExceeded);
+    return () => window.removeEventListener('gmp-quota-exceeded', onQuotaExceeded);
+  }, []);
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
@@ -738,6 +746,25 @@ export default function App() {
     <div className="min-h-screen flex flex-col bg-slate-50 text-slate-900 dark:bg-slate-950 dark:text-slate-100">
       <SkipLink />
       <LiveAnnouncer politeMessage={announcement} />
+
+      {mapsQuotaExceeded && (
+        <div
+          role="alert"
+          className="sticky top-0 z-50 bg-amber-100 dark:bg-amber-950/90 border-b border-amber-300 dark:border-amber-800 px-4 py-2 text-xs text-amber-950 dark:text-amber-100 flex items-center justify-between gap-3"
+        >
+          <span>
+            Maps service is temporarily unavailable because the shared demo API key has reached its quota limit. You can upgrade to your own Cloud project key when ready.
+          </span>
+          <button
+            type="button"
+            onClick={() => setMapsQuotaExceeded(false)}
+            aria-label="Dismiss Google Maps quota warning"
+            className="shrink-0 px-2 py-0.5 rounded border border-amber-400 dark:border-amber-700 font-semibold hover:bg-amber-200 dark:hover:bg-amber-900 cursor-pointer"
+          >
+            Dismiss
+          </button>
+        </div>
+      )}
 
       <TopBar
         currentView={currentView}

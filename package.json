@@ -10,12 +10,13 @@
     "preview": "vite preview",
     "clean": "rm -rf dist server.js",
     "lint": "tsc --noEmit",
-    "test": "tsx --test src/shared/domain/*.test.ts src/backend/middleware/auth.test.ts src/backend/services/aiStore.test.ts src/backend/services/studentProfileStore.test.ts src/backend/services/notificationsStore.test.ts src/backend/services/cloudinaryService.test.ts src/backend/services/groqAiService.test.ts src/backend/services/duckduckgoService.test.ts src/backend/services/firestoreRest.test.ts src/backend/services/aiAdminManager.test.ts"
+    "test": "tsx --test src/shared/domain/*.test.ts src/backend/middleware/auth.test.ts src/backend/services/aiStore.test.ts src/backend/services/studentProfileStore.test.ts src/backend/services/notificationsStore.test.ts src/backend/services/cloudinaryService.test.ts src/backend/services/groqAiService.test.ts src/backend/services/duckduckgoService.test.ts src/backend/services/firestoreRest.test.ts src/backend/services/aiAdminManager.test.ts src/backend/services/integrationRegistryService.test.ts"
   },
   "dependencies": {
     "@firebase/eslint-plugin-security-rules": "^0.0.2",
     "@google/genai": "^3.9.0",
     "@tailwindcss/vite": "^4.3.3",
+    "@vis.gl/react-google-maps": "^1.10.2",
     "@vitejs/plugin-react": "^6.1.1",
     "dotenv": "^17.2.3",
     "eslint": "^10.16.0",

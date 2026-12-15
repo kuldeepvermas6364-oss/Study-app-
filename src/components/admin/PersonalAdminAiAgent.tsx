@@ -71,10 +71,11 @@ type WorkspaceTab = 'command' | 'scheduler' | 'tasks' | 'audit' | 'controls';
 
 const QUICK_ADMIN_PROMPTS = [
   'Show daily admin report',
+  'Kaun-kaun se integrations connected hain?',
+  'Last 7 days mein Google Drive kitni baar use hua?',
   'Class 12 Physics ke 5 notes kal subah 8 baje schedule karo',
   'Run content quality check',
   'Create notification draft for Class 12 Board Revision',
-  'Check duplicate study materials',
 ];
 
 export function PersonalAdminAiAgent({
