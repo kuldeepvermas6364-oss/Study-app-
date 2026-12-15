@@ -28,6 +28,7 @@ import type { RichStudentBookmark } from '../../shared/types/student.ts';
 import { AssetPreviewModal } from '../admin/AdminSharedUi.tsx';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
+import { StudyContentAdSlot } from '../ads/AdManager.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
 
 export const STUDY_MATERIAL_CATEGORIES = [
@@ -501,6 +502,7 @@ export function StudyMaterialHub({
             })}
           </div>
         )}
+        <StudyContentAdSlot />
       </div>
     </div>
   );

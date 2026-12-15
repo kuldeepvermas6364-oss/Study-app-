@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { StudyMaterialHub } from '../student/StudyMaterialHub.tsx';
+import { HomeFeedAdSlot } from '../ads/AdManager.tsx';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   createStudentBookmark,
@@ -687,6 +688,7 @@ export function NormalLearningDashboard({
               </p>
             </SurfacePanel>
           </div>
+          <HomeFeedAdSlot />
         </div>
       )}
 
