@@ -1016,9 +1016,11 @@ export function TestsManager({
                             target="_blank"
                             rel="noopener noreferrer"
                             referrerPolicy="no-referrer"
+                            title={src.extractedContent ? src.extractedContent.slice(0, 260) : src.snippet}
                             className="underline text-blue-700 dark:text-blue-400 hover:text-blue-900 dark:hover:text-blue-300 truncate max-w-xs"
                           >
                             {src.title}
+                            {src.contentFetched ? ' (Full Content Read)' : ''}
                           </a>
                         ))}
                       </div>

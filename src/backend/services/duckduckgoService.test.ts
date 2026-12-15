@@ -7,8 +7,10 @@ import {
 import {
   decodeHtmlEntities,
   extractDuckDuckGoTargetUrl,
+  extractReadableTextFromHtml,
   formatDuckDuckGoGroundingBlock,
   getDuckDuckGoStatus,
+  isSafePublicHttpUrl,
   parseDuckDuckGoHtmlResults,
   parseDuckDuckGoInstantJson,
   searchDuckDuckGo,
@@ -37,6 +39,39 @@ describe('duckduckgoService', () => {
       extractDuckDuckGoTargetUrl('https://ncert.nic.in/textbook.php'),
       'https://ncert.nic.in/textbook.php'
     );
+  });
+
+  it('enforces SSRF guards blocking private/loopback/metadata URLs and extracts clean readable HTML text', () => {
+    assert.equal(isSafePublicHttpUrl('https://ncert.nic.in/textbook.php'), true);
+    assert.equal(isSafePublicHttpUrl('http://127.0.0.1:3000/secret'), false);
+    assert.equal(isSafePublicHttpUrl('http://localhost/admin'), false);
+    assert.equal(isSafePublicHttpUrl('http://169.254.169.254/latest/meta-data'), false);
+    assert.equal(isSafePublicHttpUrl('http://192.168.1.5/router'), false);
+    assert.equal(isSafePublicHttpUrl('http://10.0.0.8/internal'), false);
+    assert.equal(isSafePublicHttpUrl('http://172.16.0.10/api'), false);
+    assert.equal(isSafePublicHttpUrl('http://[::1]/secret'), false);
+    assert.equal(isSafePublicHttpUrl('file:///etc/passwd'), false);
+
+    const messyHtml = `
+      <html>
+        <head><style>.nav{color:red}</style><script>alert(1)</script></head>
+        <body>
+          <nav>Home | Login | Signup</nav>
+          <article>
+            <h1>Kirchhoff&#39;s Circuit Laws</h1>
+            <p>Kirchhoff&#39;s current law states that the algebraic sum of currents in a network of conductors meeting at a point is zero.</p>
+            <p>Kirchhoff&#39;s voltage law states that the directed sum of potential differences around any closed loop is zero.</p>
+          </article>
+          <footer>Copyright 2026</footer>
+        </body>
+      </html>
+    `;
+    const extracted = extractReadableTextFromHtml(messyHtml, 1000);
+    assert.ok(extracted.includes("Kirchhoff's Circuit Laws"));
+    assert.ok(extracted.includes('algebraic sum of currents'));
+    assert.ok(!extracted.includes('alert(1)'));
+    assert.ok(!extracted.includes('Home | Login'));
+    assert.ok(!extracted.includes('Copyright 2026'));
   });
 
   it('parses DuckDuckGo HTML search results, Lite table results, and blocks anomaly challenges', () => {
@@ -143,6 +178,41 @@ describe('duckduckgoService', () => {
     );
   });
 
+  it('enriches search results with full extracted web/Wikipedia page content and formats grounding block', async () => {
+    const mockFetch: typeof fetch = async (input) => {
+      const url = String(input);
+      if (url.startsWith('https://html.duckduckgo.com/')) {
+        return new Response(
+          `<div class="result">
+            <a class="result__a" href="https://physics.example.edu/faraday">Faraday Law Notes</a>
+            <div class="result__snippet">Short snippet about electromagnetic induction.</div>
+          </div>`,
+          { status: 200 }
+        );
+      }
+      if (url === 'https://physics.example.edu/faraday') {
+        return new Response(
+          `<html><body><main><h1>Faraday Law of Induction</h1><p>The induced electromotive force in any closed circuit is equal to the negative rate of change of magnetic flux enclosed by the circuit. Formula: e = -dPhi/dt.</p></main></body></html>`,
+          { status: 200, headers: { 'content-type': 'text/html' } }
+        );
+      }
+      return new Response('{}', { status: 404 });
+    };
+
+    const res = await searchDuckDuckGo({
+      query: 'Faraday Law of Induction',
+      fetchImpl: mockFetch,
+    });
+    assert.equal(res.ok, true);
+    assert.equal(res.extractedCount, 1);
+    assert.equal(res.results[0].contentFetched, true);
+    assert.ok(res.results[0].extractedContent?.includes('e = -dPhi/dt'));
+
+    const block = formatDuckDuckGoGroundingBlock(res.effectiveQuery, res.results);
+    assert.ok(block.includes('Extracted Content:'));
+    assert.ok(block.includes('e = -dPhi/dt'));
+  });
+
   it('falls back cleanly from DuckDuckGo HTML 202 challenge to Instant Answer JSON and tests connection', async () => {
     const calls: string[] = [];
     const mockFetch: typeof fetch = async (input) => {
@@ -167,6 +237,21 @@ describe('duckduckgoService', () => {
           { status: 200 }
         );
       }
+      if (url.includes('en.wikipedia.org/w/api.php') && url.includes('prop=extracts')) {
+        return new Response(
+          JSON.stringify({
+            query: {
+              pages: {
+                '1': {
+                  extract:
+                    'Gauss law in electromagnetism relates the distribution of electric charge to the resulting electric field across closed Gaussian surfaces.',
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        );
+      }
       return new Response('{}', { status: 404 });
     };
 
@@ -178,7 +263,9 @@ describe('duckduckgoService', () => {
     assert.equal(res.sourceEngine, 'duckduckgo-instant-api');
     assert.equal(res.effectiveQuery, 'Gauss Law');
     assert.equal(res.results.length, 1);
-    assert.ok(formatDuckDuckGoGroundingBlock(res.effectiveQuery, res.results).includes('[Web 1]'));
+    assert.equal(res.results[0].contentFetched, true);
+    assert.ok(res.results[0].extractedContent?.includes('Gaussian surfaces'));
+    assert.ok(formatDuckDuckGoGroundingBlock(res.effectiveQuery, res.results).includes('Extracted Content:'));
 
     const status = getDuckDuckGoStatus(true);
     assert.equal(status.configured, true);
@@ -188,6 +275,7 @@ describe('duckduckgoService', () => {
     const conn = await testDuckDuckGoConnection(mockFetch);
     assert.equal(conn.ok, true);
     assert.equal(conn.sampleTitle, "Gauss's law");
+    assert.equal(conn.extractedCount, 1);
     assert.ok(calls.length >= 2);
   });
 });

@@ -508,6 +508,101 @@
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "platformBanner", "pyqLookbackYears", "maxUploadMegabytes", "allowStudentSelfRegistration", "updatedByUid", "updatedAt"]
+    },
+    "AiAdminConfig": {
+      "title": "AiAdminConfig",
+      "description": "Personal Admin Access configuration, granular permissions, and approval policies for Vidya AI Admin Manager.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "enabled": { "type": "boolean" },
+        "paused": { "type": "boolean" },
+        "revokedAt": { "type": "string", "maxLength": 48 },
+        "workingHoursEnabled": { "type": "boolean" },
+        "workingHoursStartIst": { "type": "string", "maxLength": 16 },
+        "workingHoursEndIst": { "type": "string", "maxLength": 16 },
+        "timezone": { "type": "string", "enum": ["Asia/Kolkata"] },
+        "permissions": { "type": "object" },
+        "approvalPolicies": { "type": "object" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "enabled", "paused", "revokedAt", "workingHoursEnabled", "workingHoursStartIst", "workingHoursEndIst", "timezone", "permissions", "approvalPolicies", "updatedByUid", "updatedAt"]
+    },
+    "AiAdminTask": {
+      "title": "AiAdminTask",
+      "description": "Scheduled, queued, or executed administrative task managed by Vidya AI Admin Manager.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "taskType": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "title": { "type": "string", "minLength": 2, "maxLength": 240 },
+        "description": { "type": "string", "maxLength": 1200 },
+        "executionMode": { "type": "string", "enum": ["automatic", "approval_required", "restricted"] },
+        "status": { "type": "string", "enum": ["uploaded", "processing", "draft", "pending_approval", "scheduled", "publishing", "published", "completed", "failed", "archived", "rejected", "cancelled"] },
+        "approvalStatus": { "type": "string", "enum": ["not_required", "pending", "approved", "rejected"] },
+        "targetModule": { "type": "string", "minLength": 1, "maxLength": 80 },
+        "targetResourceType": { "type": "string", "maxLength": 80 },
+        "targetResourceId": { "type": "string", "maxLength": 128 },
+        "payloadJson": { "type": "string", "maxLength": 32000 },
+        "resultJson": { "type": "string", "maxLength": 16000 },
+        "scheduledFor": { "type": "string", "maxLength": 48 },
+        "scheduledIstLabel": { "type": "string", "maxLength": 80 },
+        "idempotencyKey": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "retryCount": { "type": "integer" },
+        "maxRetries": { "type": "integer" },
+        "lastError": { "type": "string", "maxLength": 1000 },
+        "workflowId": { "type": "string", "maxLength": 80 },
+        "requestedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "approvedByUid": { "type": "string", "maxLength": 128 },
+        "approvedAt": { "type": "string", "maxLength": 48 },
+        "executedAt": { "type": "string", "maxLength": 48 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "taskType", "title", "description", "executionMode", "status", "approvalStatus", "targetModule", "targetResourceType", "targetResourceId", "payloadJson", "resultJson", "scheduledFor", "scheduledIstLabel", "idempotencyKey", "retryCount", "maxRetries", "lastError", "workflowId", "requestedByUid", "approvedByUid", "approvedAt", "executedAt", "createdAt", "updatedAt"]
+    },
+    "AiAdminAuditLog": {
+      "title": "AiAdminAuditLog",
+      "description": "Tamper-resistant immutable audit log for Vidya AI Admin Manager actions.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorType": { "type": "string", "enum": ["vidya_ai_admin", "human_admin", "scheduler"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "toolName": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "executionMode": { "type": "string", "enum": ["automatic", "approval_required", "restricted"] },
+        "resourceType": { "type": "string", "minLength": 2, "maxLength": 80 },
+        "resourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "reason": { "type": "string", "maxLength": 400 },
+        "approvalStatus": { "type": "string", "enum": ["not_required", "pending", "approved", "rejected", "blocked"] },
+        "outcome": { "type": "string", "enum": ["success", "queued", "blocked", "failed"] },
+        "istTimestamp": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "actorType", "actorUid", "actorEmail", "action", "toolName", "executionMode", "resourceType", "resourceId", "summary", "reason", "approvalStatus", "outcome", "istTimestamp", "createdAt"]
+    },
+    "ContentRevision": {
+      "title": "ContentRevision",
+      "description": "Immutable content edit revision snapshot supporting 1-click version restore.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "resourceType": { "type": "string", "enum": ["note", "pdf_document", "pyq", "test", "announcement"] },
+        "resourceId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "changeSummary": { "type": "string", "minLength": 2, "maxLength": 600 },
+        "editedByActor": { "type": "string", "enum": ["vidya_ai_admin", "human_admin"] },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "beforeSnapshotJson": { "type": "string", "minLength": 2, "maxLength": 60000 },
+        "afterSnapshotJson": { "type": "string", "minLength": 2, "maxLength": 60000 },
+        "istTimestamp": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "resourceType", "resourceId", "title", "changeSummary", "editedByActor", "actorUid", "beforeSnapshotJson", "afterSnapshotJson", "istTimestamp", "createdAt"]
     }
   },
   "firestore": {
@@ -610,6 +705,22 @@
     "/app_settings/{settingId}": {
       "schema": { "$ref": "#/entities/AppSettings" },
       "description": "Global platform configuration."
+    },
+    "/ai_admin_config/{configId}": {
+      "schema": { "$ref": "#/entities/AiAdminConfig" },
+      "description": "AI Admin Manager configuration and granular permission controls."
+    },
+    "/ai_admin_tasks/{taskId}": {
+      "schema": { "$ref": "#/entities/AiAdminTask" },
+      "description": "Scheduled, queued, and completed AI Admin Manager tasks."
+    },
+    "/ai_admin_audit_logs/{logId}": {
+      "schema": { "$ref": "#/entities/AiAdminAuditLog" },
+      "description": "Immutable AI Admin Manager audit log."
+    },
+    "/content_revisions/{revisionId}": {
+      "schema": { "$ref": "#/entities/ContentRevision" },
+      "description": "Immutable content edit snapshots for version restore."
     }
   }
 }

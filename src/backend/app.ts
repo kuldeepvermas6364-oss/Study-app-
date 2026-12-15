@@ -6,6 +6,7 @@
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createRateLimiter } from './middleware/rateLimit.ts';
 import { adminRouter } from './routes/admin.ts';
+import { adminAiManagerRouter } from './routes/adminAiManager.ts';
 import { aiRouter } from './routes/ai.ts';
 import { curriculumRouter } from './routes/curriculum.ts';
 import { filesRouter } from './routes/files.ts';
@@ -37,6 +38,7 @@ export function createApiApp() {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
+  app.use('/api/admin/ai-manager', adminAiManagerRouter);
   app.use('/api/admin', adminRouter);
 
   app.use('/api', (_req, res) => {

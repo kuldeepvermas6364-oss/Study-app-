@@ -17,6 +17,22 @@ import type {
   PyqPracticeEvaluation,
 } from '../shared/domain/pyqEngine.ts';
 import type { GradedTestSummary } from '../shared/domain/rbac.ts';
+import type {
+  AiAdminAuditLogEntry,
+  AiAdminBulkScheduleItemInput,
+  AiAdminBulkSchedulePreviewItem,
+  AiAdminChatMessage,
+  AiAdminChatResponse,
+  AiAdminConfig,
+  AiAdminDashboardIntelligence,
+  AiAdminModuleInfo,
+  AiAdminNotificationDraftInput,
+  AiAdminTask,
+  AiAdminTaskStatus,
+  AiAdminWorkflowDefinition,
+  AiAdminWorkflowId,
+  ContentRevisionRecord,
+} from '../shared/types/aiAdmin.ts';
 import type { StudyMaterialSearchHit } from '../shared/domain/studyMaterials.ts';
 import type {
   AcademicClass,
@@ -1173,6 +1189,8 @@ export interface GenerateAdminTestMcqsResponse {
     title: string;
     url: string;
     snippet: string;
+    extractedContent?: string;
+    contentFetched?: boolean;
     source: string;
   }>;
   providerUsed: 'groq' | 'gemini';
@@ -2480,6 +2498,271 @@ export async function deleteAdminAnnouncement(token: string, id: string): Promis
     headers: authHeaders(token),
   });
 }
+
+// ---------------------------------------------------------------------------
+// Vidya AI Admin Manager API Client
+// ---------------------------------------------------------------------------
+
+export interface AiAdminOverviewResponse {
+  config: AiAdminConfig;
+  dashboard: AiAdminDashboardIntelligence | null;
+  tasks: AiAdminTask[];
+  auditLogs: AiAdminAuditLogEntry[];
+  revisions: ContentRevisionRecord[];
+  chatMessages: AiAdminChatMessage[];
+  workflows: AiAdminWorkflowDefinition[];
+  knowledgeBaseModules: AiAdminModuleInfo[];
+  announcements: Array<{
+    id: string;
+    title: string;
+    status: string;
+    category: string;
+    priority: string;
+    scheduledFor?: string;
+    publishedAt?: string;
+    readCount: number;
+    dismissedCount: number;
+  }>;
+  canConfigureOwnerControls: boolean;
+}
+
+export async function fetchAiAdminOverview(token: string): Promise<AiAdminOverviewResponse> {
+  return apiJson('/api/admin/ai-manager/overview', { headers: authHeaders(token) });
+}
+
+export async function sendAiAdminChatCommand(
+  token: string,
+  instruction: string
+): Promise<AiAdminChatResponse> {
+  return apiJson('/api/admin/ai-manager/chat', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ instruction }),
+  });
+}
+
+export async function clearAiAdminChat(token: string): Promise<void> {
+  await apiJson('/api/admin/ai-manager/chat', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function updateAiAdminConfigApi(
+  token: string,
+  patch: Partial<AiAdminConfig>
+): Promise<{ config: AiAdminConfig }> {
+  return apiJson('/api/admin/ai-manager/config', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function controlAiAdminStateApi(
+  token: string,
+  action: 'pause' | 'resume' | 'revoke' | 'restore'
+): Promise<{ config: AiAdminConfig }> {
+  return apiJson(`/api/admin/ai-manager/control/${action}`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAiAdminTasks(
+  token: string,
+  status: AiAdminTaskStatus | 'all' | 'running' = 'all'
+): Promise<{ tasks: AiAdminTask[] }> {
+  return apiJson(`/api/admin/ai-manager/tasks?status=${encodeURIComponent(status)}`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function approveAiAdminTask(
+  token: string,
+  taskId: string,
+  companionTaskIds?: string[]
+): Promise<{ ok: boolean; task: AiAdminTask | null; message: string }> {
+  return apiJson(`/api/admin/ai-manager/tasks/${encodeURIComponent(taskId)}/approve`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ companionTaskIds }),
+  });
+}
+
+export async function rejectAiAdminTask(
+  token: string,
+  taskId: string,
+  reason?: string
+): Promise<{ ok: boolean; task: AiAdminTask | null }> {
+  return apiJson(`/api/admin/ai-manager/tasks/${encodeURIComponent(taskId)}/reject`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ reason }),
+  });
+}
+
+export async function retryAiAdminTask(
+  token: string,
+  taskId: string
+): Promise<{ ok: boolean; task?: AiAdminTask; message: string }> {
+  return apiJson(`/api/admin/ai-manager/tasks/${encodeURIComponent(taskId)}/retry`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function cancelAiAdminTask(
+  token: string,
+  taskId: string
+): Promise<{ ok: boolean; task: AiAdminTask | null }> {
+  return apiJson(`/api/admin/ai-manager/tasks/${encodeURIComponent(taskId)}/cancel`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function tickAiAdminSchedulerApi(token: string): Promise<{
+  ok: boolean;
+  summary: {
+    checkedAtIso: string;
+    dueCount: number;
+    executedCount: number;
+    failedCount: number;
+    skippedReason?: string;
+  };
+}> {
+  return apiJson('/api/admin/ai-manager/scheduler/tick', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function bulkScheduleNotesApi(
+  token: string,
+  payload: {
+    items: AiAdminBulkScheduleItemInput[];
+    startDateIst?: string;
+    timeIst?: string;
+    intervalDays?: number;
+    previewOnly?: boolean;
+  }
+): Promise<{
+  ok: boolean;
+  message: string;
+  requiresApproval?: boolean;
+  data?: {
+    schedulePreview: AiAdminBulkSchedulePreviewItem[];
+    createdTasks: AiAdminTask[];
+  };
+}> {
+  return apiJson('/api/admin/ai-manager/scheduler/bulk-notes', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createAiMaterialDraftApi(
+  token: string,
+  payload: {
+    title?: string;
+    contentText?: string;
+    fileName?: string;
+    contentType?: 'note' | 'pdf_note' | 'pyq' | 'practice_test';
+    classLevel?: number;
+    subjectName?: string;
+    chapterTitle?: string;
+    language?: 'en' | 'hi';
+  }
+): Promise<{
+  ok: boolean;
+  message: string;
+  missingFields?: string[];
+  task?: AiAdminTask;
+  data?: {
+    savedNoteId: string | null;
+    inferredTags: string[];
+    duplicateCount: number;
+    duplicates: Array<{ resourceType: string; id: string; title: string; similarity: number }>;
+  };
+}> {
+  return apiJson('/api/admin/ai-manager/materials/draft', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function createAiNotificationDraftApi(
+  token: string,
+  payload: AiAdminNotificationDraftInput
+): Promise<{
+  ok: boolean;
+  message: string;
+  requiresApproval?: boolean;
+  task?: AiAdminTask;
+  data?: { announcementId: string; preview: Record<string, unknown> };
+}> {
+  return apiJson('/api/admin/ai-manager/notifications/draft', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function runAiAdminWorkflowApi(
+  token: string,
+  workflowId: AiAdminWorkflowId
+): Promise<{
+  ok: boolean;
+  message: string;
+  data?: { workflowId: string; workflowName: string; summary: string; findings: Record<string, unknown> };
+}> {
+  return apiJson(`/api/admin/ai-manager/workflows/${encodeURIComponent(workflowId)}/run`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function restoreContentRevisionApi(
+  token: string,
+  revisionId: string
+): Promise<{ ok: boolean; message: string }> {
+  return apiJson(`/api/admin/ai-manager/revisions/${encodeURIComponent(revisionId)}/restore`, {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function runAiAdminWebSearchApi(
+  token: string,
+  query: string
+): Promise<{
+  ok: boolean;
+  message: string;
+  data?: {
+    query: string;
+    effectiveQuery: string;
+    sourceEngine: string;
+    extractedCount: number;
+    results: Array<{
+      title: string;
+      url: string;
+      snippet: string;
+      extractedContent?: string;
+      contentFetched?: boolean;
+      source: string;
+    }>;
+  };
+}> {
+  return apiJson('/api/admin/ai-manager/web-search', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ query }),
+  });
+}
+
 
 
 

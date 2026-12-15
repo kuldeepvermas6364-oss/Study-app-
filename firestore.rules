@@ -538,6 +538,108 @@ service cloud.firestore {
         && data.status in ['draft', 'published', 'archived'];
     }
 
+    function isValidAiAdminConfig(data) {
+      return data.keys().hasAll(['id', 'enabled', 'paused', 'revokedAt', 'workingHoursEnabled', 'workingHoursStartIst', 'workingHoursEndIst', 'timezone', 'permissions', 'approvalPolicies', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'enabled', 'paused', 'revokedAt', 'workingHoursEnabled', 'workingHoursStartIst', 'workingHoursEndIst', 'timezone', 'permissions', 'approvalPolicies', 'updatedByUid', 'updatedAt'])
+        && isValidId(data.id)
+        && data.enabled is bool
+        && data.paused is bool
+        && data.revokedAt is string && data.revokedAt.size() <= 48
+        && data.workingHoursEnabled is bool
+        && data.workingHoursStartIst is string && data.workingHoursStartIst.size() <= 16
+        && data.workingHoursEndIst is string && data.workingHoursEndIst.size() <= 16
+        && data.timezone == 'Asia/Kolkata'
+        && data.permissions is map
+        && data.permissions.keys().hasAll(['readDashboard', 'manageMaterials', 'organizeCurriculum', 'scheduleContent', 'publishApprovedContent', 'manageNotifications', 'editContent', 'generateReports', 'viewAuditLogs', 'manageTasks'])
+        && data.permissions.keys().hasOnly(['readDashboard', 'manageMaterials', 'organizeCurriculum', 'scheduleContent', 'publishApprovedContent', 'manageNotifications', 'editContent', 'generateReports', 'viewAuditLogs', 'manageTasks'])
+        && data.permissions.readDashboard is bool
+        && data.permissions.manageMaterials is bool
+        && data.permissions.organizeCurriculum is bool
+        && data.permissions.scheduleContent is bool
+        && data.permissions.publishApprovedContent is bool
+        && data.permissions.manageNotifications is bool
+        && data.permissions.editContent is bool
+        && data.permissions.generateReports is bool
+        && data.permissions.viewAuditLogs is bool
+        && data.permissions.manageTasks is bool
+        && data.approvalPolicies is map
+        && data.approvalPolicies.keys().hasAll(['requireApprovalForPublish', 'requireApprovalForNotifications', 'requireApprovalForContentEdits', 'allowAutoScheduleApproved', 'allowAutoDraftOrganize'])
+        && data.approvalPolicies.keys().hasOnly(['requireApprovalForPublish', 'requireApprovalForNotifications', 'requireApprovalForContentEdits', 'allowAutoScheduleApproved', 'allowAutoDraftOrganize'])
+        && data.approvalPolicies.requireApprovalForPublish is bool
+        && data.approvalPolicies.requireApprovalForNotifications is bool
+        && data.approvalPolicies.requireApprovalForContentEdits is bool
+        && data.approvalPolicies.allowAutoScheduleApproved is bool
+        && data.approvalPolicies.allowAutoDraftOrganize is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiAdminTask(data) {
+      return data.keys().hasAll(['id', 'taskType', 'title', 'description', 'executionMode', 'status', 'approvalStatus', 'targetModule', 'targetResourceType', 'targetResourceId', 'payloadJson', 'resultJson', 'scheduledFor', 'scheduledIstLabel', 'idempotencyKey', 'retryCount', 'maxRetries', 'lastError', 'workflowId', 'requestedByUid', 'approvedByUid', 'approvedAt', 'executedAt', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'taskType', 'title', 'description', 'executionMode', 'status', 'approvalStatus', 'targetModule', 'targetResourceType', 'targetResourceId', 'payloadJson', 'resultJson', 'scheduledFor', 'scheduledIstLabel', 'idempotencyKey', 'retryCount', 'maxRetries', 'lastError', 'workflowId', 'requestedByUid', 'approvedByUid', 'approvedAt', 'executedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && data.taskType is string && data.taskType.size() >= 2 && data.taskType.size() <= 64
+        && data.title is string && data.title.size() >= 2 && data.title.size() <= 240
+        && data.description is string && data.description.size() <= 1200
+        && data.executionMode in ['automatic', 'approval_required', 'restricted']
+        && data.status in ['uploaded', 'processing', 'draft', 'pending_approval', 'scheduled', 'publishing', 'published', 'completed', 'failed', 'archived', 'rejected', 'cancelled']
+        && data.approvalStatus in ['not_required', 'pending', 'approved', 'rejected']
+        && data.targetModule is string && data.targetModule.size() >= 1 && data.targetModule.size() <= 80
+        && data.targetResourceType is string && data.targetResourceType.size() <= 80
+        && data.targetResourceId is string && data.targetResourceId.size() <= 128
+        && data.payloadJson is string && data.payloadJson.size() <= 32000
+        && data.resultJson is string && data.resultJson.size() <= 16000
+        && data.scheduledFor is string && data.scheduledFor.size() <= 48
+        && data.scheduledIstLabel is string && data.scheduledIstLabel.size() <= 80
+        && data.idempotencyKey is string && data.idempotencyKey.size() >= 1 && data.idempotencyKey.size() <= 160
+        && data.retryCount is int && data.retryCount >= 0 && data.retryCount <= 20
+        && data.maxRetries is int && data.maxRetries >= 1 && data.maxRetries <= 10
+        && data.lastError is string && data.lastError.size() <= 1000
+        && data.workflowId is string && data.workflowId.size() <= 80
+        && isValidId(data.requestedByUid)
+        && data.approvedByUid is string && data.approvedByUid.size() <= 128
+        && data.approvedAt is string && data.approvedAt.size() <= 48
+        && data.executedAt is string && data.executedAt.size() <= 48
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidAiAdminAuditLog(data) {
+      return data.keys().hasAll(['id', 'actorType', 'actorUid', 'actorEmail', 'action', 'toolName', 'executionMode', 'resourceType', 'resourceId', 'summary', 'reason', 'approvalStatus', 'outcome', 'istTimestamp', 'createdAt'])
+        && data.keys().hasOnly(['id', 'actorType', 'actorUid', 'actorEmail', 'action', 'toolName', 'executionMode', 'resourceType', 'resourceId', 'summary', 'reason', 'approvalStatus', 'outcome', 'istTimestamp', 'createdAt'])
+        && isValidId(data.id)
+        && data.actorType in ['vidya_ai_admin', 'human_admin', 'scheduler']
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && data.toolName is string && data.toolName.size() >= 2 && data.toolName.size() <= 100
+        && data.executionMode in ['automatic', 'approval_required', 'restricted']
+        && data.resourceType is string && data.resourceType.size() >= 2 && data.resourceType.size() <= 80
+        && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 128
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 600
+        && data.reason is string && data.reason.size() <= 400
+        && data.approvalStatus in ['not_required', 'pending', 'approved', 'rejected', 'blocked']
+        && data.outcome in ['success', 'queued', 'blocked', 'failed']
+        && data.istTimestamp is string && data.istTimestamp.size() >= 2 && data.istTimestamp.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
+    function isValidContentRevision(data) {
+      return data.keys().hasAll(['id', 'resourceType', 'resourceId', 'title', 'changeSummary', 'editedByActor', 'actorUid', 'beforeSnapshotJson', 'afterSnapshotJson', 'istTimestamp', 'createdAt'])
+        && data.keys().hasOnly(['id', 'resourceType', 'resourceId', 'title', 'changeSummary', 'editedByActor', 'actorUid', 'beforeSnapshotJson', 'afterSnapshotJson', 'istTimestamp', 'createdAt'])
+        && isValidId(data.id)
+        && data.resourceType in ['note', 'pdf_document', 'pyq', 'test', 'announcement']
+        && isValidId(data.resourceId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.changeSummary is string && data.changeSummary.size() >= 2 && data.changeSummary.size() <= 600
+        && data.editedByActor in ['vidya_ai_admin', 'human_admin']
+        && isValidId(data.actorUid)
+        && data.beforeSnapshotJson is string && data.beforeSnapshotJson.size() >= 2 && data.beforeSnapshotJson.size() <= 60000
+        && data.afterSnapshotJson is string && data.afterSnapshotJson.size() >= 2 && data.afterSnapshotJson.size() <= 60000
+        && data.istTimestamp is string && data.istTimestamp.size() >= 2 && data.istTimestamp.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
     // 4. Collection Access Policies
 
     match /admins/{adminId} {
@@ -818,6 +920,36 @@ service cloud.firestore {
       allow create: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == chunkId;
       allow update: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == existing().id;
       allow delete: if isValidId(chunkId) && isContentEditor();
+    }
+
+    match /ai_admin_config/{configId} {
+      allow get: if isValidId(configId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(configId) && isPlatformAdmin() && isValidAiAdminConfig(incoming()) && incoming().id == configId && incoming().updatedByUid == request.auth.uid && incoming().updatedAt == request.time;
+      allow update: if isValidId(configId) && isPlatformAdmin() && isValidAiAdminConfig(incoming()) && incoming().id == existing().id && incoming().updatedByUid == request.auth.uid && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /ai_admin_tasks/{taskId} {
+      allow get: if isValidId(taskId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(taskId) && isContentEditor() && isValidAiAdminTask(incoming()) && incoming().id == taskId && incoming().requestedByUid == request.auth.uid && incoming().createdAt == request.time && incoming().updatedAt == request.time;
+      allow update: if isValidId(taskId) && isContentEditor() && isValidAiAdminTask(incoming()) && incoming().id == existing().id && incoming().requestedByUid == existing().requestedByUid && incoming().createdAt == existing().createdAt && incoming().updatedAt == request.time;
+      allow delete: if isValidId(taskId) && isPlatformAdmin();
+    }
+
+    match /ai_admin_audit_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId) && isAdmin() && isValidAiAdminAuditLog(incoming()) && incoming().id == logId && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /content_revisions/{revisionId} {
+      allow get: if isValidId(revisionId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(revisionId) && isContentEditor() && isValidContentRevision(incoming()) && incoming().id == revisionId && incoming().createdAt == request.time;
+      allow update, delete: if false;
     }
   }
 }

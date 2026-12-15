@@ -21,3 +21,8 @@
 10. Admin attempts `update` or `delete` on `/admin_activity_logs/{id}` -> DENIED (`allow update, delete: if false`).
 11. Unauthenticated caller attempts `get` on `/admin_activity_logs/{id}` -> DENIED.
 12. Spoofed admin email with `email_verified: false` attempts admin write -> DENIED (`request.auth.token.email_verified == true` required).
+13. Student or unauthenticated user attempts `get`/`list`/`write` on `ai_admin_config`, `ai_admin_tasks`, `ai_admin_audit_logs`, or `content_revisions` -> DENIED (`isAdmin()` / `isContentEditor()` required).
+14. Reviewer or content manager attempts `create`/`update` on `ai_admin_config` to escalate AI permissions -> DENIED (`isPlatformAdmin()` required).
+15. Admin attempts `update` or `delete` on `ai_admin_audit_logs` or `content_revisions` -> DENIED (`allow update, delete: if false`).
+16. Admin attempts shadow field injection on `ai_admin_tasks` or `ai_admin_config` -> DENIED (`keys().hasOnly(...)` fails).
+

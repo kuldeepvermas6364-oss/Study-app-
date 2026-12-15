@@ -1807,9 +1807,11 @@ export function AiStudyAssistant({
                               target="_blank"
                               rel="noopener noreferrer"
                               referrerPolicy="no-referrer"
-                              className="px-2 py-0.5 rounded-md bg-[var(--vidya-surface-elevated)] text-blue-700 dark:text-blue-400 underline hover:opacity-85 max-w-[220px] truncate"
+                              title={src.extractedContent ? src.extractedContent.slice(0, 260) : src.snippet}
+                              className="px-2 py-0.5 rounded-md bg-[var(--vidya-surface-elevated)] text-blue-700 dark:text-blue-400 underline hover:opacity-85 max-w-[240px] truncate"
                             >
                               {src.title}
+                              {src.contentFetched ? ' · Full Content' : ''}
                             </a>
                           ))}
                         </div>

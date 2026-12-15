@@ -80,6 +80,8 @@ export interface AiWebSourceRef {
   title: string;
   url: string;
   snippet: string;
+  extractedContent?: string;
+  contentFetched?: boolean;
   source: 'duckduckgo_web' | 'duckduckgo_instant' | 'wikipedia_fallback';
 }
 

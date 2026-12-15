@@ -643,7 +643,9 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
             <PersonalAdminAiAgent
               highContrast={highContrast}
               token={activeToken}
+              adminRole={adminProfile.role}
               data={bundle}
+              tests={tests}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
             />
