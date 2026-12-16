@@ -65,6 +65,7 @@ import {
   firestoreQueryPublished,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
+import { getStudentExtension } from '../services/studentProfileStore.ts';
 
 export const aiRouter = Router();
 
@@ -446,10 +447,24 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
     .slice(0, 5)
     .map((b) => b.title)
     .join(', ');
+
+  const studentExt = getStudentExtension(id.uid);
+  const selectedSubjNames = studentExt.selectedSubjectIds
+    .map((sid) => subjects.find((s) => s.id === sid)?.name || sid)
+    .filter(Boolean)
+    .join(', ');
+
   const studentProgressSummary = [
-    `Class ${context.classLevel}`,
+    `Student: ${id.fullName || 'Enrolled Student'}`,
+    `Class & Board: Class ${context.classLevel} (${context.boardName || context.boardId})${context.streamName ? ` - ${context.streamName}` : ''}`,
+    selectedSubjNames ? `Selected Subjects: ${selectedSubjNames}` : '',
+    studentExt.academicSession ? `Academic Session: ${studentExt.academicSession}` : '',
+    studentExt.mediumOfEducation ? `Medium: ${studentExt.mediumOfEducation} medium` : '',
+    studentExt.targetExam ? `Target Exam: ${studentExt.targetExam}` : '',
+    studentExt.username ? `Username: @${studentExt.username}` : '',
     myCompletedCount > 0 ? `Completed Notes: ${myCompletedCount}` : '',
     myBookmarkTitles ? `Bookmarked Topics: ${myBookmarkTitles}` : '',
+    'Note for AI: The student can edit their subjects, board, stream, medium, target exam, and profile photo directly in their Student Profile section (Profile -> Edit Profile or Camera/Upload photo button). Answer any questions about their profile, current class, or subjects directly using this context.',
   ]
     .filter(Boolean)
     .join(' | ');

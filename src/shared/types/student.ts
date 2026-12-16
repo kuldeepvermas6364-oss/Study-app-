@@ -26,11 +26,20 @@ export const DEFAULT_STUDENT_PRIVACY_SETTINGS: StudentPrivacySettings = {
   achievementVisibility: 'private',
 };
 
+import type { StudentNotificationPreferences } from './notifications.ts';
+
 export interface ExtendedStudentProfile extends StudentAccountRecord {
   photoUrl?: string | null;
+  username?: string | null;
+  dateOfBirth?: string | null;
+  academicSession?: string | null;
+  mediumOfEducation?: 'hindi' | 'english' | null;
+  targetExam?: string | null;
+  phoneNumber?: string | null;
   selectedSubjectIds: string[];
   preferredLanguage: PreferredStudyLanguage;
   privacySettings: StudentPrivacySettings;
+  notificationPreferences?: StudentNotificationPreferences;
 }
 
 export type BookmarkResourceType =

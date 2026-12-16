@@ -1,36 +1,55 @@
 import {
+  AlertCircle,
   Award,
+  Bell,
   Bookmark,
   BookOpen,
   Calendar,
+  Camera,
   CheckCircle2,
   CheckSquare,
+  ChevronRight,
   ClipboardCheck,
   Clock,
-  Coins,
   Download,
+  Edit3,
   ExternalLink,
   Flame,
+  GraduationCap,
   History,
+  Image as ImageIcon,
   KeyRound,
   Lock,
   LogIn,
   LogOut,
+  Mail,
+  Moon,
+  Phone,
   Plus,
+  RefreshCw,
+  RotateCw,
   Save,
   Search,
   Shield,
   SlidersHorizontal,
   Square,
+  Sun,
   Trash2,
   User,
+  UserCheck,
   UserPlus,
+  Video,
+  X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { updateProfile } from 'firebase/auth';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { auth } from '../../firebase.ts';
 import { useAuth } from '../../context/AuthContext.tsx';
 import {
   createStudentBookmark,
   createStudentStudyPlan,
+  deactivateStudentAccount,
+  deleteStudentAccountData,
   deleteStudentBookmark,
   deleteStudentStudyPlan,
   exportStudentData,
@@ -39,6 +58,8 @@ import {
   fetchPublicAppSettings,
   fetchStreams,
   fetchStudentDashboard,
+  fetchStudentStudyPlans,
+  fetchStudentTestAttempts,
   updateStudentProfile,
   updateStudentStudyPlan,
 } from '../../services/apiClient.ts';
@@ -69,21 +90,23 @@ import type {
   StudentPrivacySettings,
   StudentPrivacyVisibility,
 } from '../../shared/types/student.ts';
+import type { StudentNotificationPreferences } from '../../shared/types/notifications.ts';
+import { createDefaultNotificationPreferences } from '../../shared/domain/notifications.ts';
 import { DEFAULT_STUDENT_PRIVACY_SETTINGS } from '../../shared/types/student.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
-import { ProfileFooterAdSlot } from '../ads/AdManager.tsx';
-import { DailyRewardsSection } from './DailyRewardsSection.tsx';
 
 type AuthFormMode = 'login' | 'register' | 'reset';
+
 export type ProfileWorkspaceTab =
   | 'dashboard'
   | 'profile'
-  | 'rewards'
+  | 'academics'
   | 'history'
   | 'bookmarks'
   | 'achievements'
+  | 'settings'
   | 'privacy';
 
 const BOOKMARK_TYPE_LABELS: Record<BookmarkResourceType, string> = {
@@ -111,12 +134,13 @@ const ACTIVITY_TYPE_LABELS: Record<LearningActivityType, string> = {
   voice_reading: 'Voice Reading',
 };
 
-function formatStudyDuration(seconds: number | null): string {
-  if (seconds === null) return 'Unavailable';
+function formatStudyDuration(seconds: number | null | undefined): string {
+  if (seconds === null || seconds === undefined) return '0 min';
   if (seconds <= 0) return '0 min';
   const hrs = Math.floor(seconds / 3600);
   const mins = Math.floor((seconds % 3600) / 60);
-  if (hrs > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0 && mins > 0) return `${hrs}h ${mins}m`;
+  if (hrs > 0) return `${hrs}h`;
   if (mins > 0) return `${mins} min`;
   return `${seconds}s`;
 }
@@ -126,6 +150,39 @@ function getInitials(name: string): string {
   if (parts.length === 0) return 'VS';
   if (parts.length === 1) return parts[0].slice(0, 2).toUpperCase();
   return `${parts[0][0]}${parts[parts.length - 1][0]}`.toUpperCase();
+}
+
+/**
+ * Resizes and center-crops an uploaded image to a square JPEG data URL (~15-25KB)
+ */
+async function processAvatarImage(file: File): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => {
+      const img = new Image();
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        const size = Math.min(img.width, img.height);
+        const targetSize = 256;
+        canvas.width = targetSize;
+        canvas.height = targetSize;
+        const ctx = canvas.getContext('2d');
+        if (!ctx) {
+          reject(new Error('Canvas rendering failed'));
+          return;
+        }
+        const startX = (img.width - size) / 2;
+        const startY = (img.height - size) / 2;
+        ctx.drawImage(img, startX, startY, size, size, 0, 0, targetSize, targetSize);
+        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        resolve(dataUrl);
+      };
+      img.onerror = () => reject(new Error('Failed to load image file'));
+      img.src = e.target?.result as string;
+    };
+    reader.onerror = () => reject(new Error('Failed to read file'));
+    reader.readAsDataURL(file);
+  });
 }
 
 export interface StudentProfilePanelProps {
@@ -182,14 +239,8 @@ export function StudentProfilePanel({
     setStudentProfile,
   } = useAuth();
 
-  const [authTab, setAuthTab] = useState<AuthFormMode>('login');
-  const [fullNameInput, setFullNameInput] = useState('');
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [selfRegAllowed, setSelfRegAllowed] = useState(true);
-
+  // Active workspace tab
   const [activeTab, setActiveTab] = useState<ProfileWorkspaceTab>(initialTab ?? 'dashboard');
-  const [loadingDashboard, setLoadingDashboard] = useState(false);
 
   useEffect(() => {
     if (initialTab) {
@@ -197,7 +248,15 @@ export function StudentProfilePanel({
     }
   }, [initialTab]);
 
-  // Dashboard & unified analytics state
+  // Auth form states (when unauthenticated)
+  const [authTab, setAuthTab] = useState<AuthFormMode>('login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [fullNameInput, setFullNameInput] = useState('');
+  const [selfRegAllowed, setSelfRegAllowed] = useState(true);
+
+  // Live student dashboard state
+  const [loadingDashboard, setLoadingDashboard] = useState(false);
   const [metrics, setMetrics] = useState<StudentDashboardMetrics | null>(null);
   const [achievements, setAchievements] = useState<StudentAchievement[]>([]);
   const [history, setHistory] = useState<LearningActivityEvent[]>([]);
@@ -205,9 +264,15 @@ export function StudentProfilePanel({
   const [studyPlans, setStudyPlans] = useState<StudyPlanItem[]>([]);
   const [attempts, setAttempts] = useState<TestAttempt[]>([]);
 
-  // Curriculum options for profile editor
+  // Profile Editor state
   const [boards, setBoards] = useState<EducationBoard[]>(initialBoards);
   const [editFullName, setEditFullName] = useState('');
+  const [editUsername, setEditUsername] = useState('');
+  const [editDob, setEditDob] = useState('');
+  const [editPhone, setEditPhone] = useState('');
+  const [editAcademicSession, setEditAcademicSession] = useState('2025-2026');
+  const [editMedium, setEditMedium] = useState<'hindi' | 'english'>('hindi');
+  const [editTargetExam, setEditTargetExam] = useState('');
   const [editClassLevel, setEditClassLevel] = useState<ClassLevel>(selectedClass);
   const [editBoardId, setEditBoardId] = useState<string>(selectedBoardId);
   const [editStreamId, setEditStreamId] = useState<string>(
@@ -217,13 +282,25 @@ export function StudentProfilePanel({
   const [editSubjectsCatalog, setEditSubjectsCatalog] = useState<Subject[]>(initialSubjects);
   const [editSelectedSubjectIds, setEditSelectedSubjectIds] = useState<string[]>([]);
   const [editPreferredLanguage, setEditPreferredLanguage] =
-    useState<PreferredStudyLanguage>('en');
+    useState<PreferredStudyLanguage>('hi');
   const [editPreferredMode, setEditPreferredMode] = useState<LearningMode>(currentMode);
 
-  // Privacy controls
+  // Settings & Preferences
   const [privacySettings, setPrivacySettings] = useState<StudentPrivacySettings>(
     DEFAULT_STUDENT_PRIVACY_SETTINGS
   );
+  const [notifPrefs, setNotifPrefs] = useState<StudentNotificationPreferences>(
+    createDefaultNotificationPreferences()
+  );
+
+  // Photo management & Camera capture modal states
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const cameraInputRef = useRef<HTMLInputElement | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const [cameraActive, setCameraActive] = useState(false);
+  const [cameraStream, setCameraStream] = useState<MediaStream | null>(null);
+  const [previewPhotoUrl, setPreviewPhotoUrl] = useState<string | null>(null);
+  const [photoActionBusy, setPhotoActionBusy] = useState(false);
 
   // History filters
   const [historyModeFilter, setHistoryModeFilter] = useState<'all' | LearningMode>('all');
@@ -232,28 +309,36 @@ export function StudentProfilePanel({
   const [historyDateFrom, setHistoryDateFrom] = useState<string>('');
   const [historyDateTo, setHistoryDateTo] = useState<string>('');
 
-  // Bookmark filters & custom chapter bookmark helper
+  // Bookmark filters
   const [bookmarkSearch, setBookmarkSearch] = useState<string>('');
   const [bookmarkTypeFilter, setBookmarkTypeFilter] = useState<'all' | BookmarkResourceType>('all');
   const [bookmarkSubjectFilter, setBookmarkSubjectFilter] = useState<string>('all');
   const [quickBookmarkChapterId, setQuickBookmarkChapterId] = useState<string>('');
 
-  // Study Plan composer
+  // Study plan inputs
   const [planTitle, setPlanTitle] = useState('');
   const [planDate, setPlanDate] = useState('');
 
-  // Action feedback
+  // Modals & Confirmation dialogs
+  const [signOutModalOpen, setSignOutModalOpen] = useState(false);
+  const [deleteAccountModalOpen, setDeleteAccountModalOpen] = useState(false);
+  const [deleteConfirmationText, setDeleteConfirmationText] = useState('');
+  const [deactivateModalOpen, setDeactivateModalOpen] = useState(false);
+
+  // Action status / feedback
   const [saving, setSaving] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
 
+  // Load app settings
   useEffect(() => {
     fetchPublicAppSettings()
       .then((res) => setSelfRegAllowed(res.settings.allowStudentSelfRegistration))
       .catch(() => {});
   }, []);
 
+  // Sync boards
   useEffect(() => {
     if (initialBoards.length > 0) {
       setBoards(initialBoards);
@@ -264,17 +349,27 @@ export function StudentProfilePanel({
     }
   }, [initialBoards]);
 
+  // Populate editor form from current student profile
   const hydrateEditorFromProfile = useCallback(
     (prof: NonNullable<typeof studentProfile>) => {
       setEditFullName(prof.fullName || '');
+      setEditUsername(prof.username || '');
+      setEditDob(prof.dateOfBirth || '');
+      setEditPhone(prof.phoneNumber || '');
+      setEditAcademicSession(prof.academicSession || '2025-2026');
+      setEditMedium(prof.mediumOfEducation === 'english' ? 'english' : 'hindi');
+      setEditTargetExam(prof.targetExam || '');
       const lvl: ClassLevel = Number(prof.classLevel) === 10 ? 10 : 12;
       setEditClassLevel(lvl);
       setEditBoardId(prof.boardId || selectedBoardId);
       setEditStreamId(sanitizeStreamForClass(lvl, prof.streamId || ''));
       setEditSelectedSubjectIds(prof.selectedSubjectIds ?? []);
-      setEditPreferredLanguage(prof.preferredLanguage ?? 'en');
+      setEditPreferredLanguage(prof.preferredLanguage ?? 'hi');
       setEditPreferredMode(prof.preferredMode ?? currentMode);
       setPrivacySettings(prof.privacySettings ?? DEFAULT_STUDENT_PRIVACY_SETTINGS);
+      if (prof.notificationPreferences) {
+        setNotifPrefs(prof.notificationPreferences);
+      }
     },
     [currentMode, selectedBoardId]
   );
@@ -285,15 +380,13 @@ export function StudentProfilePanel({
     }
   }, [studentProfile, hydrateEditorFromProfile]);
 
+  // Refresh all authenticated dashboard data
   const refreshAllStudentData = useCallback(async () => {
     if (!user) return;
     const token = await getFreshToken().catch(() => null);
     if (!token) return;
     setLoadingDashboard(true);
     try {
-      const { fetchStudentStudyPlans, fetchStudentTestAttempts } = await import(
-        '../../services/apiClient.ts'
-      );
       const [dash, plansRes, attemptsRes] = await Promise.all([
         fetchStudentDashboard(token),
         fetchStudentStudyPlans(token).catch(() => ({ plans: [] as StudyPlanItem[] })),
@@ -327,7 +420,7 @@ export function StudentProfilePanel({
     void refreshAllStudentData();
   }, [user, refreshAllStudentData]);
 
-  // Keep streams & subjects catalog synced for the student's chosen class/board in the editor
+  // Fetch streams & curriculum subjects when board or class changes in editor
   useEffect(() => {
     let active = true;
     if (!editBoardId) return;
@@ -358,6 +451,7 @@ export function StudentProfilePanel({
     };
   }, [editBoardId, editClassLevel, editStreamId]);
 
+  // Subject and chapter lookup helpers
   const subjectLookup = useMemo(() => {
     const map = new Map<string, string>();
     for (const s of initialSubjects) map.set(s.id, s.name);
@@ -375,6 +469,7 @@ export function StudentProfilePanel({
     return map;
   }, [initialChapters, history]);
 
+  // Filters for learning history and bookmarks
   const filteredHistory = useMemo(
     () =>
       filterLearningHistory(history, {
@@ -402,51 +497,153 @@ export function StudentProfilePanel({
     [achievements]
   );
 
-  const handleGoogleSignIn = async () => {
-    setErrorMessage(null);
-    setStatusMessage(null);
+  // Real statistics calculations
+  const totalTestsAttempted = useMemo(() => {
+    return Math.max(metrics?.testsCompleted ?? 0, attempts.length);
+  }, [metrics?.testsCompleted, attempts.length]);
+
+  const averageTestScore = useMemo(() => {
+    if (attempts.length === 0) return null;
+    const totalPercentage = attempts.reduce((acc, a) => acc + (a.percentage || 0), 0);
+    return Math.round(totalPercentage / attempts.length);
+  }, [attempts]);
+
+  const totalChaptersPublished = useMemo(() => {
+    return metrics?.subjectProgress?.reduce((acc, s) => acc + s.totalPublishedChapters, 0) || 0;
+  }, [metrics?.subjectProgress]);
+
+  const overallProgressPercentage = useMemo(() => {
+    if (!metrics) return 0;
+    const completed = metrics.chaptersCompleted || 0;
+    const denominator = totalChaptersPublished > 0 ? Math.max(totalChaptersPublished, completed) : completed;
+    return denominator > 0 ? Math.min(100, Math.round((completed / denominator) * 100)) : 0;
+  }, [metrics, totalChaptersPublished]);
+
+  // User identity metadata
+  const activePhotoUrl = studentProfile?.photoUrl || user?.photoURL || null;
+  const displayName = studentProfile?.fullName || user?.displayName || 'विद्यार्थी';
+  const usernameDisplay = studentProfile?.username ? `@${studentProfile.username}` : user?.email ? `@${user.email.split('@')[0]}` : null;
+  const uniqueStudentId = `VS-${(user?.uid ?? 'STUDENT').slice(0, 8).toUpperCase()}`;
+  const activeClassLevel: ClassLevel = studentProfile?.classLevel ?? selectedClass;
+  const activeBoard = boards.find((b) => b.id === (studentProfile?.boardId ?? selectedBoardId));
+  const activeBoardName = activeBoard?.code || activeBoard?.name || 'CBSE';
+  const activeStreamName =
+    activeClassLevel === 12 && studentProfile?.streamId
+      ? editStreams.find((s) => s.id === studentProfile.streamId)?.name ?? 'Science'
+      : null;
+
+  // -------------------------------------------------------------------------
+  // PHOTO UPLOAD & CAMERA WORKFLOW
+  // -------------------------------------------------------------------------
+
+  const handleFileSelect = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
     try {
-      await signInWithGoogle('student');
-      onAnnounce('Signed in to your unified student profile.', 'navigation');
+      setPhotoActionBusy(true);
+      const dataUrl = await processAvatarImage(file);
+      setPreviewPhotoUrl(dataUrl);
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to sign in.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to read image file.');
+    } finally {
+      setPhotoActionBusy(false);
+      if (e.target) e.target.value = '';
     }
   };
 
-  const handleAuthSubmit = async (e: FormEvent) => {
-    e.preventDefault();
+  const startWebcamCapture = async () => {
     setErrorMessage(null);
-    setStatusMessage(null);
-
     try {
-      if (authTab === 'login') {
-        await loginWithEmail(email, password, 'student');
-        onAnnounce('Signed in to your student account.', 'navigation');
-      } else if (authTab === 'register') {
-        if (!selfRegAllowed) {
-          setErrorMessage('New student self-registration is currently disabled by administrator.');
-          return;
-        }
-        await registerStudentWithEmail({
-          fullName: fullNameInput,
-          email,
-          password,
-          classLevel: selectedClass,
-          boardId: selectedBoardId,
-          streamId: sanitizeStreamForClass(selectedClass, selectedStreamId),
-          preferredMode: currentMode,
-        });
-        setStatusMessage('Student account created! Check your email inbox for verification link.');
-        onAnnounce('Student account created and signed in.', 'navigation');
-      } else {
-        await sendPasswordReset(email);
-        setStatusMessage('Password reset email sent. Check your inbox and spam folder.');
-        onAnnounce('Password reset email sent.', 'navigation');
+      const stream = await navigator.mediaDevices.getUserMedia({
+        video: { facingMode: 'user', width: { ideal: 400 }, height: { ideal: 400 } },
+      });
+      setCameraStream(stream);
+      setCameraActive(true);
+      if (videoRef.current) {
+        videoRef.current.srcObject = stream;
       }
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Authentication failed.');
+      // If direct webcam fails or blocked, trigger native camera file input
+      if (cameraInputRef.current) {
+        cameraInputRef.current.click();
+      } else {
+        setErrorMessage('Camera access was not permitted. You can choose a photo using Upload Photo.');
+      }
     }
   };
+
+  const stopWebcamCapture = () => {
+    if (cameraStream) {
+      cameraStream.getTracks().forEach((t) => t.stop());
+      setCameraStream(null);
+    }
+    setCameraActive(false);
+  };
+
+  const captureWebcamSnapshot = () => {
+    if (!videoRef.current) return;
+    const video = videoRef.current;
+    const canvas = document.createElement('canvas');
+    const size = Math.min(video.videoWidth, video.videoHeight) || 256;
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const startX = (video.videoWidth - size) / 2;
+    const startY = (video.videoHeight - size) / 2;
+    ctx.drawImage(video, startX, startY, size, size, 0, 0, 256, 256);
+    const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+    stopWebcamCapture();
+    setPreviewPhotoUrl(dataUrl);
+  };
+
+  const handleSavePreviewPhoto = async () => {
+    if (!previewPhotoUrl) return;
+    const token = await getFreshToken();
+    if (!token) return;
+    setPhotoActionBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await updateStudentProfile(token, { photoUrl: previewPhotoUrl });
+      setStudentProfile(res.profile);
+      if (auth.currentUser) {
+        await updateProfile(auth.currentUser, { photoURL: previewPhotoUrl }).catch(() => {});
+      }
+      setPreviewPhotoUrl(null);
+      setStatusMessage('प्रोफ़ाइल फ़ोटो सफलतापूर्वक अपडेट हो गई!');
+      onAnnounce('Profile picture updated successfully.', 'navigation');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to save profile picture.');
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  const handleRemovePhoto = async () => {
+    const token = await getFreshToken();
+    if (!token) return;
+    setPhotoActionBusy(true);
+    setErrorMessage(null);
+    setStatusMessage(null);
+    try {
+      const res = await updateStudentProfile(token, { photoUrl: null });
+      setStudentProfile(res.profile);
+      if (auth.currentUser) {
+        await updateProfile(auth.currentUser, { photoURL: '' }).catch(() => {});
+      }
+      setStatusMessage('प्रोफ़ाइल फ़ोटो हटा दी गई है।');
+      onAnnounce('Profile photo removed.', 'navigation');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to remove profile picture.');
+    } finally {
+      setPhotoActionBusy(false);
+    }
+  };
+
+  // -------------------------------------------------------------------------
+  // PROFILE & ACADEMIC SAVING
+  // -------------------------------------------------------------------------
 
   const handleSaveFullProfile = async (e: FormEvent) => {
     e.preventDefault();
@@ -459,26 +656,70 @@ export function StudentProfilePanel({
       const sanitizedStream =
         editClassLevel === 10 ? '' : sanitizeStreamForClass(editClassLevel, editStreamId);
       const res = await updateStudentProfile(token, {
-        fullName: editFullName.trim() || studentProfile?.fullName || 'Student',
+        fullName: editFullName.trim() || studentProfile?.fullName || 'विद्यार्थी',
+        username: editUsername.trim(),
+        dateOfBirth: editDob,
+        phoneNumber: editPhone.trim(),
+        academicSession: editAcademicSession.trim(),
+        mediumOfEducation: editMedium,
+        targetExam: editTargetExam.trim(),
         classLevel: editClassLevel,
         boardId: editBoardId,
         streamId: sanitizedStream,
         preferredMode: editPreferredMode,
         preferredLanguage: editPreferredLanguage,
         selectedSubjectIds: editSelectedSubjectIds,
+        notificationPreferences: notifPrefs,
       });
+
       setStudentProfile(res.profile);
+      if (auth.currentUser && editFullName.trim()) {
+        await updateProfile(auth.currentUser, { displayName: editFullName.trim() }).catch(() => {});
+      }
+
       onSyncClass(res.profile.classLevel);
       onSyncBoard(res.profile.boardId);
       if (res.profile.streamId) {
         onSyncStream(res.profile.streamId);
       }
       onSyncLanguage?.(res.profile.preferredLanguage);
-      setStatusMessage('Saved student profile, academic class, subjects, and language preferences.');
-      onAnnounce('Student profile and academic preferences saved.', 'navigation');
+
+      setStatusMessage('छात्र प्रोफ़ाइल और शैक्षणिक जानकारी सफलतापूर्वक सहेजी गई!');
+      onAnnounce('Student profile and academic information saved successfully.', 'navigation');
+      setActiveTab('dashboard');
       await refreshAllStudentData();
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save profile.');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSyncToWorkspace = () => {
+    if (!studentProfile) return;
+    onSyncClass(studentProfile.classLevel);
+    onSyncBoard(studentProfile.boardId);
+    if (studentProfile.streamId) onSyncStream(studentProfile.streamId);
+    onSyncLanguage?.(studentProfile.preferredLanguage);
+    setStatusMessage('कक्षा, बोर्ड और विषय आपके मुख्य लर्निंग वर्कस्पेस से सिंक हो गए हैं!');
+    onAnnounce('Academic details synchronized with main workspace.', 'navigation');
+  };
+
+  const handleSaveNotificationPrefs = async () => {
+    const token = await getFreshToken();
+    if (!token) return;
+    setSaving(true);
+    setStatusMessage(null);
+    setErrorMessage(null);
+    try {
+      const res = await updateStudentProfile(token, {
+        notificationPreferences: notifPrefs,
+      });
+      setStudentProfile(res.profile);
+      setStatusMessage('अधिसूचना प्राथमिकताएं सफलतापूर्वक सहेजी गईं!');
+      onAnnounce('Notification preferences saved.', 'navigation');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to save notification preferences.');
     } finally {
       setSaving(false);
     }
@@ -491,16 +732,35 @@ export function StudentProfilePanel({
     setStatusMessage(null);
     setErrorMessage(null);
     try {
-      const res = await updateStudentProfile(token, {
-        privacySettings,
-      });
+      const res = await updateStudentProfile(token, { privacySettings });
       setStudentProfile(res.profile);
-      setStatusMessage('Updated your student privacy settings.');
-      onAnnounce('Student privacy settings saved.', 'navigation');
+      setStatusMessage('गोपनीयता सेटिंग्स सफलतापूर्वक अपडेट की गईं!');
+      onAnnounce('Privacy settings saved.', 'navigation');
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to save privacy settings.');
     } finally {
       setSaving(false);
+    }
+  };
+
+  const handleResendVerification = async () => {
+    try {
+      await resendVerificationEmail();
+      setStatusMessage('सत्यापन ईमेल भेज दिया गया है। कृपया अपना इनबॉक्स जांचें।');
+      onAnnounce('Verification email resent.', 'navigation');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to send verification email.');
+    }
+  };
+
+  const handlePasswordReset = async () => {
+    if (!user?.email) return;
+    try {
+      await sendPasswordReset(user.email);
+      setStatusMessage(`पासवर्ड रीसेट लिंक आपके ईमेल (${user.email}) पर भेज दिया गया है।`);
+      onAnnounce('Password reset email sent.', 'navigation');
+    } catch (err: unknown) {
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to send password reset email.');
     }
   };
 
@@ -522,876 +782,777 @@ export function StudentProfilePanel({
       anchor.click();
       document.body.removeChild(anchor);
       URL.revokeObjectURL(url);
-      setStatusMessage('Downloaded your private JSON learning data export.');
-      onAnnounce('Student learning data JSON export downloaded.', 'navigation');
+      setStatusMessage('आपका संपूर्ण शैक्षणिक डेटा डाउनलोड हो गया है।');
+      onAnnounce('Learning data exported successfully.', 'navigation');
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to export student data.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to export data.');
     } finally {
       setExporting(false);
     }
   };
 
-  const handleToggleSubjectSelection = (subjectId: string) => {
-    setEditSelectedSubjectIds((prev) =>
-      prev.includes(subjectId) ? prev.filter((id) => id !== subjectId) : [...prev, subjectId]
-    );
-  };
-
-  const handleAddStudyPlan = async (e: FormEvent) => {
-    e.preventDefault();
-    if (planTitle.trim().length < 2) return;
+  const handleDeactivateAccount = async () => {
     const token = await getFreshToken();
     if (!token) return;
+    setSaving(true);
     try {
-      const res = await createStudentStudyPlan(token, {
-        title: planTitle.trim(),
-        targetDate: planDate,
-        preferredMode: currentMode,
-      });
-      setStudyPlans((prev) => [res.plan, ...prev]);
-      setPlanTitle('');
-      setPlanDate('');
-      onAnnounce('Added item to your study plan.', 'navigation');
+      await deactivateStudentAccount(token);
+      setDeactivateModalOpen(false);
+      setStatusMessage('खाता अस्थायी रूप से निष्क्रिय कर दिया गया है।');
+      await logout();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to add study plan item.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to deactivate account.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleTogglePlan = async (plan: StudyPlanItem) => {
+  const handleDeleteAccount = async () => {
+    if (deleteConfirmationText !== 'DELETE') {
+      setErrorMessage('कृपया पुष्टि के लिए "DELETE" टाइप करें।');
+      return;
+    }
     const token = await getFreshToken();
     if (!token) return;
+    setSaving(true);
     try {
-      const res = await updateStudentStudyPlan(token, plan.id, !plan.completed);
-      setStudyPlans((prev) => prev.map((p) => (p.id === plan.id ? res.plan : p)));
+      await deleteStudentAccountData(token);
+      setDeleteAccountModalOpen(false);
+      if (auth.currentUser) {
+        await auth.currentUser.delete().catch(() => {});
+      }
+      await logout();
     } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to update study plan.');
+      setErrorMessage(err instanceof Error ? err.message : 'Unable to delete account.');
+    } finally {
+      setSaving(false);
     }
   };
 
-  const handleDeletePlan = async (id: string) => {
-    const token = await getFreshToken();
-    if (!token) return;
-    try {
-      await deleteStudentStudyPlan(token, id);
-      setStudyPlans((prev) => prev.filter((p) => p.id !== id));
-    } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to delete study plan.');
-    }
-  };
-
-  const handleRemoveBookmark = async (id: string) => {
+  const handleDeleteBookmark = async (id: string, title: string) => {
     const token = await getFreshToken();
     if (!token) return;
     try {
       await deleteStudentBookmark(token, id);
       setBookmarks((prev) => prev.filter((b) => b.id !== id));
-      setStatusMessage('Removed bookmark from your saved library.');
-      onAnnounce('Removed bookmark.', 'navigation');
+      setStatusMessage(`"${title}" बुकमार्क से हटा दिया गया।`);
+      onAnnounce(`Removed bookmark ${title}.`, 'navigation');
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to remove bookmark.');
     }
   };
 
-  const handleQuickBookmarkChapter = async () => {
-    if (!quickBookmarkChapterId) return;
-    const ch = initialChapters.find((c) => c.id === quickBookmarkChapterId);
-    if (!ch) return;
-    const token = await getFreshToken();
-    if (!token) return;
-    try {
-      const res = await createStudentBookmark(token, {
-        resourceType: 'chapter',
-        resourceId: ch.id,
-        title: `Chapter ${ch.chapterNumber}: ${ch.title}`,
-        subjectId: ch.subjectId,
-        chapterId: ch.id,
-        subjectName: subjectLookup.get(ch.subjectId),
-        chapterTitle: `Ch ${ch.chapterNumber}: ${ch.title}`,
-      });
-      setBookmarks((prev) => [res.bookmark, ...prev.filter((b) => b.id !== res.bookmark.id)]);
-      setQuickBookmarkChapterId('');
-      setStatusMessage(
-        res.duplicatePrevented
-          ? 'This chapter is already saved in your bookmarks.'
-          : `Saved Chapter ${ch.chapterNumber}: ${ch.title} to your bookmarks.`
-      );
-      onAnnounce(`Bookmarked Chapter ${ch.chapterNumber}: ${ch.title}.`, 'navigation');
-    } catch (err: unknown) {
-      setErrorMessage(err instanceof Error ? err.message : 'Unable to save bookmark.');
-    }
-  };
-
-  const activePhotoUrl = studentProfile?.photoUrl || user?.photoURL || null;
-  const displayName = studentProfile?.fullName || user?.displayName || 'Student';
-  const activeClassLevel: ClassLevel = studentProfile?.classLevel ?? selectedClass;
-  const activeBoardName =
-    boards.find((b) => b.id === (studentProfile?.boardId ?? selectedBoardId))?.code ?? 'Board';
-
+  // Workspace tab descriptors
   const workspaceTabs: Array<{
     id: ProfileWorkspaceTab;
     label: string;
     icon: typeof User;
     badge?: number;
   }> = [
-    { id: 'dashboard', label: 'Progress Dashboard', icon: ClipboardCheck },
-    { id: 'profile', label: 'Profile & Subjects', icon: SlidersHorizontal },
-    { id: 'rewards', label: 'Rewards & Coins', icon: Coins },
-    { id: 'history', label: 'Learning History', icon: History, badge: history.length },
-    { id: 'bookmarks', label: 'Bookmarks', icon: Bookmark, badge: bookmarks.length },
-    {
-      id: 'achievements',
-      label: 'Achievements',
-      icon: Award,
-      badge: earnedAchievementsCount,
-    },
-    { id: 'privacy', label: 'Privacy & Data', icon: Shield },
+    { id: 'dashboard', label: 'डैशबोर्ड और प्रगति', icon: ClipboardCheck },
+    { id: 'profile', label: 'प्रोफ़ाइल संपादन', icon: Edit3 },
+    { id: 'academics', label: 'शैक्षणिक प्रोफ़ाइल', icon: GraduationCap },
+    { id: 'bookmarks', label: 'सहेजी गई सामग्री', icon: Bookmark, badge: bookmarks.length },
+    { id: 'history', label: 'सीखने का इतिहास', icon: History, badge: history.length },
+    { id: 'achievements', label: 'उपलब्धियां', icon: Award, badge: earnedAchievementsCount },
+    { id: 'settings', label: 'प्राथमिकताएं व सेटिंग्स', icon: Bell },
+    { id: 'privacy', label: 'खाता और सुरक्षा', icon: Shield },
   ];
 
   return (
-    <div className="space-y-6">
-      <SurfacePanel highContrast={highContrast} className="space-y-5">
-        <div className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-          <div className="flex items-center gap-3.5">
-            {user && activePhotoUrl ? (
-              <img
-                src={activePhotoUrl}
-                alt={`${displayName} profile`}
-                className="w-12 h-12 rounded-full object-cover border border-slate-300 dark:border-slate-700 shrink-0"
-                referrerPolicy="no-referrer"
-              />
-            ) : (
-              <div
-                className="w-12 h-12 rounded-full bg-blue-100 dark:bg-blue-950 border border-blue-300 dark:border-blue-800 text-blue-800 dark:text-blue-200 font-display font-bold text-sm flex items-center justify-center shrink-0"
-                aria-hidden="true"
-              >
-                {user ? getInitials(displayName) : <User className="w-5 h-5" />}
+    <div className="space-y-6 pb-12">
+      {/* Hidden file inputs for Camera & Upload */}
+      <input
+        ref={fileInputRef}
+        type="file"
+        accept="image/*"
+        className="hidden"
+        onChange={handleFileSelect}
+        aria-hidden="true"
+      />
+      <input
+        ref={cameraInputRef}
+        type="file"
+        accept="image/*"
+        capture="user"
+        className="hidden"
+        onChange={handleFileSelect}
+        aria-hidden="true"
+      />
+
+      {/* =====================================================================
+          1. HEADER SECTION (With Avatar, Name, Student ID, Verification & Quick Actions)
+          ===================================================================== */}
+      <SurfacePanel highContrast={highContrast} className="space-y-5 p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200/80 dark:border-slate-800">
+        <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 border-b border-slate-100 dark:border-slate-800/80 pb-5">
+          {/* Left: Avatar with Camera button + Student Info */}
+          <div className="flex items-start sm:items-center gap-4">
+            <div className="relative group shrink-0">
+              {activePhotoUrl ? (
+                <img
+                  src={activePhotoUrl}
+                  alt={`${displayName} profile`}
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-indigo-500/50 dark:border-indigo-400/50 shadow-md"
+                  referrerPolicy="no-referrer"
+                />
+              ) : (
+                <div
+                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-700 text-white font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shadow-md border-2 border-white/20"
+                  aria-hidden="true"
+                >
+                  {user ? getInitials(displayName) : <User className="w-8 h-8" />}
+                </div>
+              )}
+
+              {/* Camera / Edit Photo quick badge */}
+              {user && (
+                <div className="absolute -bottom-1 -right-1 flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (fileInputRef.current) fileInputRef.current.click();
+                    }}
+                    title="फोटो अपलोड करें"
+                    aria-label="Upload profile picture"
+                    className="w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                  >
+                    <Camera className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                  {activePhotoUrl && (
+                    <button
+                      type="button"
+                      onClick={handleRemovePhoto}
+                      title="फोटो हटाएं"
+                      aria-label="Remove profile picture"
+                      className="w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                    >
+                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1 min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 truncate">
+                  {user ? displayName : 'विद्यार्थी प्रोफ़ाइल'}
+                </h1>
+                {user?.emailVerified ? (
+                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
+                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
+                    <span>सत्यापित खाता</span>
+                  </span>
+                ) : user ? (
+                  <button
+                    type="button"
+                    onClick={handleResendVerification}
+                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:underline cursor-pointer"
+                    title="सत्यापन ईमेल पुनः भेजें"
+                  >
+                    <AlertCircle className="w-3 h-3 text-amber-600" aria-hidden="true" />
+                    <span>असत्यापित (ईमेल भेजें)</span>
+                  </button>
+                ) : null}
               </div>
-            )}
-            <div>
-              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {user ? displayName : 'Unified Student Account & Progress'}
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                {user
-                  ? `Class ${activeClassLevel} · ${activeBoardName}${
-                      activeClassLevel === 12 && studentProfile?.streamId
-                        ? ` · ${
-                            editStreams.find((s) => s.id === studentProfile.streamId)?.name ??
-                            'Class 12 Stream'
-                          }`
-                        : ''
-                    } · ${(studentProfile?.preferredLanguage ?? 'en') === 'hi' ? 'हिन्दी' : 'English'} · ${
-                      studentProfile?.preferredMode ?? currentMode
-                    } mode`
-                  : 'One shared student account across Normal Learning Mode and Audio Learning Mode (Class 10 & Class 12).'}
-              </p>
+
+              {user ? (
+                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
+                  {usernameDisplay && (
+                    <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                      {usernameDisplay}
+                    </span>
+                  )}
+                  <span>•</span>
+                  <span className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-700 dark:text-slate-300">
+                    ID: {uniqueStudentId}
+                  </span>
+                  <span>•</span>
+                  <span>
+                    कक्षा {activeClassLevel} ({activeBoardName})
+                    {activeStreamName ? ` • ${activeStreamName}` : ''}
+                  </span>
+                </div>
+              ) : (
+                <p className="text-xs text-slate-500 dark:text-slate-400">
+                  सामान्य और ऑडियो लर्निंग मोड के लिए साझा छात्र प्रोफ़ाइल।
+                </p>
+              )}
             </div>
           </div>
 
+          {/* Right: Action Buttons */}
           {user && (
             <div className="flex flex-wrap items-center gap-2">
-              <Button variant="secondary" onClick={() => void refreshAllStudentData()} disabled={loadingDashboard}>
-                <span>{loadingDashboard ? 'Refreshing...' : 'Refresh Stats'}</span>
+              <Button
+                variant={activeTab === 'profile' ? 'primary' : 'secondary'}
+                size="sm"
+                onClick={() => setActiveTab('profile')}
+              >
+                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>प्रोफ़ाइल संपादित करें</span>
               </Button>
-              <Button variant="secondary" onClick={() => void logout()} disabled={authBusy}>
-                <LogOut className="w-4 h-4" aria-hidden="true" />
-                <span>Sign Out</span>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={handleSyncToWorkspace}
+                title="वर्तमान कक्षा और बोर्ड को लर्निंग वर्कस्पेस से सिंक करें"
+              >
+                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>वर्कस्पेस सिंक</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setSignOutModalOpen(true)}
+                disabled={authBusy}
+                className="text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50"
+              >
+                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>लॉग आउट</span>
               </Button>
             </div>
           )}
         </div>
 
+        {/* Global Feedback & Error alerts */}
         {(studentError || errorMessage) && (
           <div
             role="alert"
-            className="rounded-lg border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3 text-xs text-red-800 dark:text-red-200"
+            className="rounded-2xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3.5 text-xs text-red-800 dark:text-red-200 flex items-center justify-between gap-2"
           >
-            {errorMessage ?? studentError}
+            <span>{errorMessage ?? studentError}</span>
+            <button
+              type="button"
+              onClick={() => setErrorMessage(null)}
+              className="text-red-600 hover:text-red-900"
+              aria-label="Dismiss error"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
         {statusMessage && (
           <div
             role="status"
-            className="rounded-lg border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 p-3 text-xs text-emerald-800 dark:text-emerald-200"
+            className="rounded-2xl border border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 p-3.5 text-xs text-emerald-800 dark:text-emerald-200 flex items-center justify-between gap-2"
           >
-            {statusMessage}
+            <span>{statusMessage}</span>
+            <button
+              type="button"
+              onClick={() => setStatusMessage(null)}
+              className="text-emerald-600 hover:text-emerald-900"
+              aria-label="Dismiss message"
+            >
+              <X className="w-4 h-4" />
+            </button>
           </div>
         )}
 
-        {!user ? (
-          <div className="space-y-5">
+        {/* =====================================================================
+            UNAUTHENTICATED VIEW (Login / Register / Forgot Password)
+            ===================================================================== */}
+        {!user && (
+          <div className="space-y-5 pt-2">
             <div
               role="tablist"
               aria-label="Student authentication options"
-              className="inline-flex flex-wrap rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-950 p-1 gap-1"
+              className="inline-flex flex-wrap rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-1.5 gap-1.5"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'login'}
-                onClick={() => {
-                  setAuthTab('login');
-                  setErrorMessage(null);
-                  setStatusMessage(null);
-                }}
-                className={`min-h-11 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                onClick={() => setAuthTab('login')}
+                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
                   authTab === 'login'
-                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
                 <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Student Login</span>
+                <span>लॉग इन करें</span>
               </button>
 
               <button
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'register'}
-                onClick={() => {
-                  setAuthTab('register');
-                  setErrorMessage(null);
-                  setStatusMessage(null);
-                }}
-                className={`min-h-11 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                onClick={() => setAuthTab('register')}
+                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
                   authTab === 'register'
-                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
                 <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Create Student Account</span>
+                <span>नया खाता बनाएं</span>
               </button>
 
               <button
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'reset'}
-                onClick={() => {
-                  setAuthTab('reset');
-                  setErrorMessage(null);
-                  setStatusMessage(null);
-                }}
-                className={`min-h-11 px-3.5 py-2 rounded-md text-xs font-semibold cursor-pointer inline-flex items-center gap-1.5 ${
+                onClick={() => setAuthTab('reset')}
+                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
                   authTab === 'reset'
-                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
-                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
+                    ? 'bg-blue-600 text-white shadow'
+                    : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
                 <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Reset Password</span>
+                <span>पासवर्ड भूल गए?</span>
               </button>
             </div>
 
-            <form
-              onSubmit={(e) => void handleAuthSubmit(e)}
-              className="grid grid-cols-1 md:grid-cols-2 gap-4 max-w-2xl"
-            >
+            <form onSubmit={async (e) => {
+              e.preventDefault();
+              setErrorMessage(null);
+              setStatusMessage(null);
+              try {
+                if (authTab === 'login') {
+                  await loginWithEmail(email, password, 'student');
+                  onAnnounce('Signed in to your student account.', 'navigation');
+                } else if (authTab === 'register') {
+                  if (!selfRegAllowed) {
+                    setErrorMessage('New student self-registration is currently disabled by administrator.');
+                    return;
+                  }
+                  await registerStudentWithEmail({
+                    fullName: fullNameInput,
+                    email,
+                    password,
+                    classLevel: selectedClass,
+                    boardId: selectedBoardId,
+                    streamId: sanitizeStreamForClass(selectedClass, selectedStreamId),
+                    preferredMode: currentMode,
+                  });
+                  setStatusMessage('खाता बन गया! सत्यापन के लिए अपना ईमेल इनबॉक्स देखें।');
+                } else {
+                  await sendPasswordReset(email);
+                  setStatusMessage('पासवर्ड रीसेट लिंक आपके ईमेल पर भेज दिया गया है।');
+                }
+              } catch (err: unknown) {
+                setErrorMessage(err instanceof Error ? err.message : 'Authentication failed.');
+              }
+            }} className="max-w-md space-y-4">
               {authTab === 'register' && (
-                <div className="md:col-span-2 space-y-1">
-                  <label
-                    htmlFor="student-fullname"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Student Full Name
+                <div>
+                  <label htmlFor="reg-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    पूरा नाम (Full Name) *
                   </label>
                   <input
-                    id="student-fullname"
+                    id="reg-name"
                     type="text"
                     required
                     value={fullNameInput}
                     onChange={(e) => setFullNameInput(e.target.value)}
-                    placeholder="e.g. Ananya Sharma"
-                    className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    placeholder="उदा. कुलदीप शर्मा"
+                    className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
                   />
                 </div>
               )}
 
-              <div className={`${authTab === 'reset' ? 'md:col-span-2' : ''} space-y-1`}>
-                <label
-                  htmlFor="student-email"
-                  className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                >
-                  Email Address
+              <div>
+                <label htmlFor="auth-email" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  ईमेल पता (Email) *
                 </label>
                 <input
-                  id="student-email"
+                  id="auth-email"
                   type="email"
                   required
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="student@example.com"
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
                 />
               </div>
 
               {authTab !== 'reset' && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="student-password"
-                    className="block text-xs font-medium text-slate-700 dark:text-slate-300"
-                  >
-                    Password
+                <div>
+                  <label htmlFor="auth-pass" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    पासवर्ड (Password) *
                   </label>
                   <input
-                    id="student-password"
+                    id="auth-pass"
                     type="password"
                     required
                     minLength={6}
                     value={password}
                     onChange={(e) => setPassword(e.target.value)}
-                    placeholder="Minimum 6 characters"
-                    className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    placeholder="••••••••"
+                    className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
                   />
                 </div>
               )}
 
-              <div className="md:col-span-2 flex flex-wrap items-center gap-3 pt-1">
+              <div className="flex flex-col gap-2 pt-2">
                 <Button type="submit" variant="primary" disabled={authBusy}>
-                  {authTab === 'login' ? (
-                    <>
-                      <LogIn className="w-4 h-4" aria-hidden="true" />
-                      <span>{authBusy ? 'Signing In...' : 'Sign In with Email'}</span>
-                    </>
-                  ) : authTab === 'register' ? (
-                    <>
-                      <UserPlus className="w-4 h-4" aria-hidden="true" />
-                      <span>{authBusy ? 'Creating Account...' : 'Create Student Account'}</span>
-                    </>
-                  ) : (
-                    <>
-                      <KeyRound className="w-4 h-4" aria-hidden="true" />
-                      <span>{authBusy ? 'Sending...' : 'Send Password Reset Email'}</span>
-                    </>
-                  )}
+                  {authTab === 'login'
+                    ? 'लॉग इन करें'
+                    : authTab === 'register'
+                    ? 'खाता बनाएं'
+                    : 'रीसेट लिंक भेजें'}
                 </Button>
 
                 <Button
                   type="button"
                   variant="secondary"
-                  onClick={() => void handleGoogleSignIn()}
+                  onClick={async () => {
+                    try {
+                      await signInWithGoogle('student');
+                      onAnnounce('Signed in with Google.', 'navigation');
+                    } catch (err: unknown) {
+                      setErrorMessage(err instanceof Error ? err.message : 'Google sign-in failed.');
+                    }
+                  }}
                   disabled={authBusy}
                 >
-                  <span>Continue with Google</span>
+                  <span>Google से साइन इन करें</span>
                 </Button>
               </div>
             </form>
-
-            <p className="text-xs text-slate-500 dark:text-slate-400">
-              Student accounts sync your Class 10 / Class 12 selection, learning history, bookmarks, study plan, achievements, and practice test scores. Admin accounts are never registered publicly.
-            </p>
           </div>
-        ) : (
-          <div className="space-y-4">
-            {!user.emailVerified && (
-              <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/40 p-3 flex flex-wrap items-center justify-between gap-2 text-xs text-amber-900 dark:text-amber-200">
-                <span>Your email is not verified yet. Verify your inbox to secure your account.</span>
-                <Button
-                  variant="secondary"
-                  onClick={() =>
-                    void resendVerificationEmail()
-                      .then(() => setStatusMessage('Verification email sent.'))
-                      .catch((e: unknown) =>
-                        setErrorMessage(e instanceof Error ? e.message : 'Unable to send email.')
-                      )
-                  }
-                >
-                  Resend Verification Email
-                </Button>
-              </div>
-            )}
+        )}
 
-            <div
-              role="tablist"
-              aria-label="Student profile and progress sections"
-              className="flex flex-wrap gap-1.5 border-t border-slate-200 dark:border-slate-800 pt-4"
-            >
-              {workspaceTabs.map((t) => {
-                const Icon = t.icon;
-                const selected = activeTab === t.id;
-                return (
-                  <button
-                    key={t.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => {
-                      setActiveTab(t.id);
-                      onAnnounce(`Opened ${t.label} tab.`, 'navigation');
-                    }}
-                    className={`min-h-11 px-3.5 py-2 rounded-lg text-xs font-semibold cursor-pointer inline-flex items-center gap-2 border ${
-                      selected
-                        ? 'bg-blue-700 text-white border-blue-700 dark:bg-blue-500 dark:text-slate-950 dark:border-blue-500'
-                        : 'bg-white dark:bg-slate-950 border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    <Icon className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>{t.label}</span>
-                    {typeof t.badge === 'number' && (
-                      <span
-                        className={`px-1.5 py-0.5 rounded font-mono text-[10px] ${
-                          selected
-                            ? 'bg-white/20 text-white dark:bg-slate-900/20 dark:text-slate-950'
-                            : 'bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300'
-                        }`}
-                      >
-                        {t.badge}
-                      </span>
-                    )}
-                  </button>
-                );
-              })}
-            </div>
+        {/* =====================================================================
+            TAB NAVIGATION BAR (When Authenticated)
+            ===================================================================== */}
+        {user && (
+          <div
+            role="tablist"
+            aria-label="Profile navigation sections"
+            className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-1 border-t border-slate-100 dark:border-slate-800/80 no-scrollbar"
+          >
+            {workspaceTabs.map((t) => {
+              const Icon = t.icon;
+              const selected = activeTab === t.id;
+              return (
+                <button
+                  key={t.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={selected}
+                  onClick={() => {
+                    setActiveTab(t.id);
+                    setErrorMessage(null);
+                    setStatusMessage(null);
+                  }}
+                  className={`min-h-10 px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-2 transition-all shrink-0 ${
+                    selected
+                      ? 'bg-blue-600 text-white shadow-sm'
+                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
+                  }`}
+                >
+                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                  <span>{t.label}</span>
+                  {typeof t.badge === 'number' && t.badge > 0 && (
+                    <span
+                      className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded-full ${
+                        selected
+                          ? 'bg-white text-blue-700'
+                          : 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
+                      }`}
+                    >
+                      {t.badge}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
           </div>
         )}
       </SurfacePanel>
 
-      {/* TAB 1: PERSONALIZED PROGRESS DASHBOARD */}
+      {/* =====================================================================
+          TAB 1: DASHBOARD & LEARNING STATISTICS
+          ===================================================================== */}
       {user && activeTab === 'dashboard' && (
-        <div className="space-y-6" role="tabpanel" aria-label="Progress Dashboard">
-          <SurfacePanel highContrast={highContrast} className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                  Real Study Progress Overview
-                </h3>
-                <p className="text-xs text-slate-600 dark:text-slate-300">
-                  Every figure below is computed from your real study activity across Normal and Audio modes. Unavailable legacy metrics are labeled honestly.
-                </p>
-              </div>
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  if (!studentProfile) return;
-                  onSyncClass(studentProfile.classLevel);
-                  onSyncBoard(studentProfile.boardId);
-                  if (studentProfile.streamId) onSyncStream(studentProfile.streamId);
-                  onSyncLanguage?.(studentProfile.preferredLanguage);
-                  onAnnounce('Applied saved cloud profile settings to current workspace.', 'navigation');
-                }}
-                disabled={!studentProfile}
-              >
-                Sync Workspace to Cloud Profile
-              </Button>
-            </div>
-
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">Chapters Completed</p>
-                <p className="font-display text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics?.chaptersCompleted ?? 0}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {metrics?.chaptersInProgress ?? 0} in progress
-                </p>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">Notes &amp; PDFs Viewed</p>
-                <p className="font-display text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics?.notesAndPdfsViewed ?? 0}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {metrics?.pyqsAttempted ?? 0} PYQs attempted
-                </p>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">Tests &amp; Mock Exams</p>
-                <p className="font-display text-xl font-bold tabular-nums text-slate-900 dark:text-slate-100">
-                  {metrics?.testsCompleted ?? attempts.length}
-                </p>
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                  {metrics?.mockExamsCompleted ?? 0} full mock exams
-                </p>
-              </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 space-y-1">
-                <p className="text-[11px] text-slate-500 dark:text-slate-400">Answer Accuracy</p>
-                {metrics && metrics.correctAnswersCount !== null ? (
-                  <>
-                    <p className="font-display text-lg font-bold tabular-nums text-emerald-700 dark:text-emerald-400">
-                      {metrics.correctAnswersCount} correct
-                    </p>
-                    <p className="text-[11px] text-slate-600 dark:text-slate-300">
-                      {metrics.incorrectAnswersCount ?? 0} incorrect
-                      {metrics.answersUnavailableCount > 0
-                        ? ` · ${metrics.answersUnavailableCount} legacy unavailable`
-                        : ''}
-                    </p>
-                  </>
-                ) : (
-                  <>
-                    <p className="font-display text-sm font-semibold text-slate-700 dark:text-slate-300">
-                      Unavailable
-                    </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {metrics?.answersUnavailableCount
-                        ? `${metrics.answersUnavailableCount} attempt(s) lack breakdown`
-                        : 'Complete a graded test'}
-                    </p>
-                  </>
-                )}
-              </div>
-            </div>
-
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center gap-3">
-                <Clock className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
-                <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Tracked Study Time</p>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {metrics
-                      ? metrics.totalStudyTimeSeconds === null
-                        ? 'No timed sessions recorded yet'
-                        : formatStudyDuration(metrics.totalStudyTimeSeconds)
-                      : 'Unavailable'}
-                  </p>
+        <div className="space-y-6">
+          {/* Top 4 KPI Metrics */}
+          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-semibold">कुल प्रगति</span>
+                <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950 text-blue-600 flex items-center justify-center">
+                  <ClipboardCheck className="w-4 h-4" />
                 </div>
               </div>
-
-              <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center gap-3">
-                <Flame className="w-5 h-5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
-                <div>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">Learning Streak (Honest)</p>
-                  <p className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {metrics && metrics.learningStreakDays !== null
-                      ? `${metrics.learningStreakDays} consecutive day${
-                          metrics.learningStreakDays === 1 ? '' : 's'
-                        }`
-                      : 'No dated study activity yet'}
-                  </p>
-                </div>
-              </div>
-            </div>
-          </SurfacePanel>
-
-          {/* Continue Unfinished Lessons (explicit user click — never autoplays) */}
-          <SurfacePanel highContrast={highContrast} className="space-y-3">
-            <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-              Continue Unfinished Lessons
-            </h3>
-            {!metrics || metrics.unfinishedItems.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                No unfinished lessons in your queue yet. Any note, chapter, or audio lesson you open stays ready to resume here without auto-playing.
+              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
+                {overallProgressPercentage}%
               </p>
-            ) : (
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {metrics.unfinishedItems.map((item) => (
-                  <div
-                    key={item.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-3"
-                  >
-                    <div className="min-w-0 space-y-0.5">
-                      <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
-                        {item.title}
-                      </p>
-                      <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                        {item.mode === 'audio' ? 'Audio Mode' : 'Normal Mode'} ·{' '}
-                        {ACTIVITY_TYPE_LABELS[item.activityType]}
-                        {typeof item.progressPercent === 'number'
-                          ? ` · ${item.progressPercent}%`
-                          : ''}
-                      </p>
-                    </div>
-                    {onResumeActivity && (
-                      <Button variant="secondary" onClick={() => onResumeActivity(item)}>
-                        Resume
-                      </Button>
-                    )}
-                  </div>
-                ))}
+              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
+                <div
+                  className="bg-blue-600 h-full rounded-full transition-all"
+                  style={{ width: `${overallProgressPercentage}%` }}
+                />
               </div>
-            )}
-          </SurfacePanel>
-
-          {/* Subject-Wise Progress */}
-          <SurfacePanel highContrast={highContrast} className="space-y-3">
-            <div className="flex items-center gap-2">
-              <BookOpen className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Subject-Wise Progress
-              </h3>
             </div>
-            {!metrics || metrics.subjectProgress.length === 0 ? (
-              <p className="text-xs text-slate-500 dark:text-slate-400">
-                Subject breakdown will appear here as published subjects are studied or tracked.
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-semibold">औसत टेस्ट स्कोर</span>
+                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center">
+                  <Award className="w-4 h-4" />
+                </div>
+              </div>
+              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
+                {averageTestScore !== null ? `${averageTestScore}%` : '—'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">
+                {attempts.length > 0 ? `${attempts.length} टेस्ट दिए गए` : 'अभी कोई टेस्ट नहीं दिया'}
+              </p>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-semibold">अध्ययन समय</span>
+                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950 text-purple-600 flex items-center justify-center">
+                  <Clock className="w-4 h-4" />
+                </div>
+              </div>
+              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
+                {formatStudyDuration(metrics?.totalStudyTimeSeconds)}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">कुल बिताया गया समय</p>
+            </div>
+
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
+              <div className="flex items-center justify-between text-slate-500">
+                <span className="text-xs font-semibold">अध्ययन स्ट्रीक</span>
+                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-600 flex items-center justify-center">
+                  <Flame className="w-4 h-4" />
+                </div>
+              </div>
+              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
+                {metrics?.learningStreakDays ? `${metrics.learningStreakDays} दिन` : '0 दिन'}
+              </p>
+              <p className="text-[11px] text-slate-500 truncate">लगातार सक्रियता</p>
+            </div>
+          </div>
+
+          {/* Secondary Stats Grid */}
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
+              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                {metrics?.chaptersCompleted ?? 0}
+              </p>
+              <p className="text-[11px] text-slate-500">अध्याय पूर्ण</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
+              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                {totalTestsAttempted}
+              </p>
+              <p className="text-[11px] text-slate-500">टेस्ट अटेम्प्ट</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
+              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                {metrics?.pyqsAttempted ?? 0}
+              </p>
+              <p className="text-[11px] text-slate-500">PYQs हल किए</p>
+            </div>
+            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
+              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+                {bookmarks.length}
+              </p>
+              <p className="text-[11px] text-slate-500">बुकमार्क सहेजे</p>
+            </div>
+          </div>
+
+          {/* Subject-Wise Progress Breakdown */}
+          <SurfacePanel highContrast={highContrast} className="space-y-4 p-5 rounded-3xl">
+            <div className="flex items-center justify-between">
+              <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                <BookOpen className="w-4 h-4 text-blue-600" />
+                <span>विषयवार अध्ययन प्रगति (Subject-Wise Progress)</span>
+              </h2>
+              <span className="text-xs text-slate-500">
+                {metrics?.subjectProgress?.length ?? 0} विषय
+              </span>
+            </div>
+
+            {(!metrics?.subjectProgress || metrics.subjectProgress.length === 0) ? (
+              <p className="text-xs text-slate-500 py-4 text-center">
+                अभी कोई विषय प्रकाशित नहीं है या आपने पढ़ाई शुरू नहीं की है।
               </p>
             ) : (
               <div className="space-y-3">
-                {metrics.subjectProgress.map((sp) => (
-                  <div
-                    key={sp.subjectId}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 space-y-2"
-                  >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                      <span className="font-semibold text-slate-900 dark:text-slate-100">
-                        {sp.subjectName}
-                      </span>
-                      <span className="font-mono text-slate-600 dark:text-slate-300">
-                        {sp.hasCurriculumData
-                          ? `${sp.chaptersCompleted}/${sp.totalPublishedChapters} chapters completed (${
-                              sp.percentage ?? 0
-                            }%)`
-                          : `${sp.chaptersCompleted} completed · ${sp.chaptersInProgress} in progress`}
-                      </span>
-                    </div>
-                    {sp.percentage !== null && (
-                      <div
-                        role="progressbar"
-                        aria-label={`${sp.subjectName} completion`}
-                        aria-valuemin={0}
-                        aria-valuemax={100}
-                        aria-valuenow={sp.percentage}
-                        className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
-                      >
+                {metrics.subjectProgress.map((sp) => {
+                  const percent = sp.percentage ?? 0;
+                  return (
+                    <div
+                      key={sp.subjectId}
+                      className="p-3.5 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 space-y-2"
+                    >
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-bold text-slate-900 dark:text-slate-100">
+                          {sp.subjectName}
+                        </span>
+                        <span className="font-mono font-bold text-blue-600 dark:text-blue-400">
+                          {percent}% ({sp.chaptersCompleted}/{sp.totalPublishedChapters} अध्याय)
+                        </span>
+                      </div>
+                      <div className="w-full bg-slate-200 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden">
                         <div
-                          className="h-full bg-blue-700 dark:bg-blue-400"
-                          style={{ width: `${sp.percentage}%` }}
+                          className="bg-blue-600 h-full rounded-full"
+                          style={{ width: `${percent}%` }}
                         />
                       </div>
-                    )}
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Notes/PDFs viewed: {sp.notesViewed} · PYQs attempted: {sp.pyqsAttempted} · Audio lessons completed: {sp.audioLessonsCompleted}
-                    </p>
-                  </div>
-                ))}
+                      <div className="flex items-center justify-between text-[11px] text-slate-500 pt-0.5">
+                        <span>{sp.notesViewed} नोट्स देखे गए</span>
+                        <span>{sp.pyqsAttempted} PYQs हल किए</span>
+                        <span>{sp.audioLessonsCompleted} ऑडियो सुने</span>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
           </SurfacePanel>
-
-          {/* Study Plan & Recent Practice Scores */}
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <SurfacePanel highContrast={highContrast} className="space-y-4">
-              <div className="flex items-center gap-2">
-                <Calendar className="w-4 h-4 text-teal-700 dark:text-teal-400 shrink-0" aria-hidden="true" />
-                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Personal Study Plan ({studyPlans.length})
-                </h3>
-              </div>
-
-              <form onSubmit={(e) => void handleAddStudyPlan(e)} className="flex flex-col sm:flex-row gap-2">
-                <input
-                  type="text"
-                  value={planTitle}
-                  onChange={(e) => setPlanTitle(e.target.value)}
-                  placeholder="e.g. Revise Electrostatics Ch 1"
-                  aria-label="Study goal title"
-                  className="flex-1 min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
-                />
-                <input
-                  type="date"
-                  value={planDate}
-                  onChange={(e) => setPlanDate(e.target.value)}
-                  aria-label="Target study date"
-                  className="min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs text-slate-900 dark:text-slate-100"
-                />
-                <Button type="submit" variant="primary">
-                  <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>Add Goal</span>
-                </Button>
-              </form>
-
-              {studyPlans.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Add study targets for your upcoming chapters or board revision schedule.
-                </p>
-              ) : (
-                <ul className="space-y-2">
-                  {studyPlans.map((plan) => (
-                    <li
-                      key={plan.id}
-                      className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex items-center justify-between gap-2 text-xs"
-                    >
-                      <button
-                        type="button"
-                        onClick={() => void handleTogglePlan(plan)}
-                        className="flex items-center gap-2 text-left cursor-pointer"
-                      >
-                        {plan.completed ? (
-                          <CheckSquare className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
-                        ) : (
-                          <Square className="w-4 h-4 text-slate-400 shrink-0" aria-hidden="true" />
-                        )}
-                        <span
-                          className={
-                            plan.completed
-                              ? 'line-through text-slate-400'
-                              : 'font-medium text-slate-900 dark:text-slate-100'
-                          }
-                        >
-                          {plan.title}
-                          {plan.targetDate ? ` (${plan.targetDate})` : ''}
-                        </span>
-                      </button>
-                      <Button
-                        variant="secondary"
-                        onClick={() => void handleDeletePlan(plan.id)}
-                        aria-label={`Delete study goal ${plan.title}`}
-                      >
-                        <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                      </Button>
-                    </li>
-                  ))}
-                </ul>
-              )}
-            </SurfacePanel>
-
-            <SurfacePanel highContrast={highContrast} className="space-y-4">
-              <div className="flex items-center justify-between gap-2">
-                <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                  Recent Learning Activity &amp; Scores
-                </h3>
-                <button
-                  type="button"
-                  onClick={() => setActiveTab('history')}
-                  className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  Full History
-                </button>
-              </div>
-
-              {metrics && metrics.recentActivity.length > 0 ? (
-                <ul className="space-y-2 text-xs">
-                  {metrics.recentActivity.slice(0, 5).map((ev) => (
-                    <li
-                      key={ev.id}
-                      className="rounded-lg border border-slate-200 dark:border-slate-800 p-2.5 flex items-center justify-between gap-2"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">
-                          {ev.title}
-                        </p>
-                        <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {ev.mode === 'audio' ? 'Audio Mode' : 'Normal Mode'} ·{' '}
-                          {ACTIVITY_TYPE_LABELS[ev.activityType]} ·{' '}
-                          {new Date(ev.timestamp).toLocaleDateString()}
-                        </p>
-                      </div>
-                    </li>
-                  ))}
-                </ul>
-              ) : (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  Your recent notes, PDFs, audio lessons, PYQs, and tests appear here automatically.
-                </p>
-              )}
-
-              {attempts.length > 0 && (
-                <div className="border-t border-slate-200 dark:border-slate-800 pt-3 space-y-2">
-                  <p className="text-xs font-semibold text-slate-700 dark:text-slate-300 inline-flex items-center gap-1.5">
-                    <ClipboardCheck className="w-3.5 h-3.5" aria-hidden="true" />
-                    <span>Recent Practice &amp; Mock Exam Scores</span>
-                  </p>
-                  {attempts.slice(0, 4).map((att) => (
-                    <div
-                      key={att.id}
-                      className="flex items-center justify-between text-xs text-slate-600 dark:text-slate-300"
-                    >
-                      <span className="truncate">{att.testTitle}</span>
-                      <span className="font-mono font-semibold">
-                        {att.score}/{att.totalMarks} ({att.percentage}%)
-                      </span>
-                    </div>
-                  ))}
-                </div>
-              )}
-            </SurfacePanel>
-          </div>
         </div>
       )}
 
-      {/* TAB 2: COMPLETE STUDENT PROFILE & SUBJECT SELECTION */}
+      {/* =====================================================================
+          TAB 2: COMPLETE EDIT PROFILE SCREEN
+          ===================================================================== */}
       {user && activeTab === 'profile' && (
-        <div role="tabpanel" aria-labelledby="edit-profile-heading">
-          <SurfacePanel
-            highContrast={highContrast}
-            className="space-y-5"
-            ariaLabelledBy="edit-profile-heading"
-          >
-          <div className="space-y-1 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <h3
-              id="edit-profile-heading"
-              className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
-            >
-              Edit Student Profile, Class, Subjects &amp; Preferences
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Class 10 students do not select Class 12 streams. When Class 12 is selected, you can choose Science, Arts/Humanities, Commerce, Music, or any administrator-configured stream.
+        <SurfacePanel highContrast={highContrast} className="space-y-6 p-5 sm:p-6 rounded-3xl">
+          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Edit3 className="w-5 h-5 text-blue-600" />
+              <span>छात्र प्रोफ़ाइल संपादन (Edit Student Profile)</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              अपनी व्यक्तिगत जानकारी, कक्षा, बोर्ड, विषय और अध्ययन प्राथमिकताएं अपडेट करें।
             </p>
           </div>
 
-          <form onSubmit={(e) => void handleSaveFullProfile(e)} className="space-y-5">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-              <div className="space-y-1">
-                <label
-                  htmlFor="profile-edit-fullname"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
+          {/* Profile Picture Actions Card */}
+          <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-center gap-4">
+            <div className="relative shrink-0">
+              {activePhotoUrl ? (
+                <img
+                  src={activePhotoUrl}
+                  alt={displayName}
+                  className="w-20 h-20 rounded-2xl object-cover border-2 border-indigo-400 shadow"
+                />
+              ) : (
+                <div className="w-20 h-20 rounded-2xl bg-gradient-to-tr from-blue-600 to-indigo-600 text-white font-extrabold text-2xl flex items-center justify-center">
+                  {getInitials(displayName)}
+                </div>
+              )}
+            </div>
+            <div className="space-y-1.5 text-center sm:text-left min-w-0">
+              <p className="text-sm font-bold text-slate-900 dark:text-slate-100">प्रोफ़ाइल फ़ोटो</p>
+              <p className="text-xs text-slate-500">
+                फ़ोन या कंप्यूटर से नई फोटो चुनें या कैमरे से तुरंत खींचें।
+              </p>
+              <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2 pt-1">
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => fileInputRef.current?.click()}
+                  disabled={photoActionBusy}
                 >
-                  Student Full Name
+                  <ImageIcon className="w-3.5 h-3.5" />
+                  <span>फोटो अपलोड करें</span>
+                </Button>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={startWebcamCapture}
+                  disabled={photoActionBusy}
+                >
+                  <Camera className="w-3.5 h-3.5" />
+                  <span>कैमरे से लें</span>
+                </Button>
+                {activePhotoUrl && (
+                  <Button
+                    variant="secondary"
+                    size="sm"
+                    onClick={handleRemovePhoto}
+                    disabled={photoActionBusy}
+                    className="text-red-600 dark:text-red-400 hover:bg-red-50"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                    <span>हटाएं</span>
+                  </Button>
+                )}
+              </div>
+            </div>
+          </div>
+
+          <form onSubmit={handleSaveFullProfile} className="space-y-5">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <label htmlFor="edit-name" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  पूरा नाम (Full Name) *
                 </label>
                 <input
-                  id="profile-edit-fullname"
+                  id="edit-name"
                   type="text"
                   required
                   value={editFullName}
                   onChange={(e) => setEditFullName(e.target.value)}
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  placeholder="अपना नाम दर्ज करें"
+                  className="w-full min-h-11 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
                 />
               </div>
 
-              <div className="space-y-1">
-                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Account Email
-                </span>
-                <p className="min-h-11 px-3 py-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-900 font-mono text-xs text-slate-700 dark:text-slate-300 break-all">
-                  {user.email}
-                </p>
-              </div>
-
-              <div className="space-y-1">
-                <span className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
-                  Class Level
-                </span>
-                <div
-                  role="group"
-                  aria-label="Profile Class Level"
-                  className="grid grid-cols-2 gap-1 p-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-950"
-                >
-                  {([10, 12] as const).map((lvl) => (
-                    <button
-                      key={lvl}
-                      type="button"
-                      onClick={() => {
-                        setEditClassLevel(lvl);
-                        if (lvl === 10) setEditStreamId('');
-                      }}
-                      aria-pressed={editClassLevel === lvl}
-                      className={`min-h-10 px-3 py-2 rounded-md text-xs font-semibold cursor-pointer ${
-                        editClassLevel === lvl
-                          ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
-                          : 'text-slate-700 dark:text-slate-300 hover:bg-white/70 dark:hover:bg-slate-800'
-                      }`}
-                    >
-                      Class {lvl}
-                    </button>
-                  ))}
+              <div>
+                <label htmlFor="edit-user" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  यूज़रनेम (Username / Handle)
+                </label>
+                <div className="relative">
+                  <span className="absolute left-3.5 top-3 text-slate-400 text-xs font-bold">@</span>
+                  <input
+                    id="edit-user"
+                    type="text"
+                    value={editUsername}
+                    onChange={(e) => setEditUsername(e.target.value.replace(/[^a-zA-Z0-9_-]/g, ''))}
+                    placeholder="username"
+                    className="w-full min-h-11 pl-8 pr-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
+                  />
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="profile-edit-board"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Education Board
+              <div>
+                <label htmlFor="edit-dob" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  जन्म तिथि (Date of Birth)
+                </label>
+                <input
+                  id="edit-dob"
+                  type="date"
+                  value={editDob}
+                  onChange={(e) => setEditDob(e.target.value)}
+                  className="w-full min-h-11 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-phone" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  फ़ोन नंबर (Phone Number)
+                </label>
+                <input
+                  id="edit-phone"
+                  type="tel"
+                  value={editPhone}
+                  onChange={(e) => setEditPhone(e.target.value)}
+                  placeholder="+91 98765 43210"
+                  className="w-full min-h-11 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-board" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  शिक्षा बोर्ड (Education Board) *
                 </label>
                 <select
-                  id="profile-edit-board"
+                  id="edit-board"
                   value={editBoardId}
                   onChange={(e) => setEditBoardId(e.target.value)}
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                 >
                   {boards.map((b) => (
                     <option key={b.id} value={b.id}>
@@ -1401,688 +1562,980 @@ export function StudentProfilePanel({
                 </select>
               </div>
 
-              {/* Strictly show Class 12 Stream ONLY when Class 12 is selected */}
+              <div>
+                <label htmlFor="edit-class" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  कक्षा (Class Level) *
+                </label>
+                <select
+                  id="edit-class"
+                  value={editClassLevel}
+                  onChange={(e) => setEditClassLevel(Number(e.target.value) === 10 ? 10 : 12)}
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                >
+                  <option value={10}>कक्षा 10 (Class 10 - Secondary)</option>
+                  <option value={12}>कक्षा 12 (Class 12 - Senior Secondary)</option>
+                </select>
+              </div>
+
               {editClassLevel === 12 && (
-                <div className="space-y-1">
-                  <label
-                    htmlFor="profile-edit-stream"
-                    className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                  >
-                    Class 12 Academic Stream
+                <div>
+                  <label htmlFor="edit-stream" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                    स्ट्रीम (Academic Stream) *
                   </label>
                   <select
-                    id="profile-edit-stream"
+                    id="edit-stream"
                     value={editStreamId}
                     onChange={(e) => setEditStreamId(e.target.value)}
-                    className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                    className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                   >
-                    {editStreams.map((st) => (
-                      <option key={st.id} value={st.id}>
-                        {st.name}
+                    {editStreams.map((s) => (
+                      <option key={s.id} value={s.id}>
+                        {s.name}
                       </option>
                     ))}
                   </select>
                 </div>
               )}
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="profile-edit-language"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Preferred Study Language
+              <div>
+                <label htmlFor="edit-medium" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  शिक्षा का माध्यम (Medium of Education)
                 </label>
                 <select
-                  id="profile-edit-language"
-                  value={editPreferredLanguage}
-                  onChange={(e) =>
-                    setEditPreferredLanguage(e.target.value === 'hi' ? 'hi' : 'en')
-                  }
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
+                  id="edit-medium"
+                  value={editMedium}
+                  onChange={(e) => setEditMedium(e.target.value === 'english' ? 'english' : 'hindi')}
+                  className="w-full min-h-11 px-3 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
                 >
-                  <option value="en">English</option>
-                  <option value="hi">हिन्दी (Hindi)</option>
+                  <option value="hindi">हिन्दी माध्यम (Hindi Medium)</option>
+                  <option value="english">English Medium</option>
                 </select>
               </div>
 
-              <div className="space-y-1">
-                <label
-                  htmlFor="profile-edit-mode"
-                  className="block text-xs font-semibold text-slate-700 dark:text-slate-300"
-                >
-                  Preferred Learning Mode
+              <div>
+                <label htmlFor="edit-target" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  लक्ष्य परीक्षा (Target Examination)
                 </label>
-                <select
-                  id="profile-edit-mode"
-                  value={editPreferredMode}
-                  onChange={(e) =>
-                    setEditPreferredMode(e.target.value === 'audio' ? 'audio' : 'normal')
-                  }
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
-                >
-                  <option value="normal">Normal Learning Mode</option>
-                  <option value="audio">Audio Learning Mode</option>
-                </select>
+                <input
+                  id="edit-target"
+                  type="text"
+                  value={editTargetExam}
+                  onChange={(e) => setEditTargetExam(e.target.value)}
+                  placeholder="उदा. CBSE 2026 / State Board / JEE / NEET"
+                  className="w-full min-h-11 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
+                />
+              </div>
+
+              <div>
+                <label htmlFor="edit-session" className="block text-xs font-semibold text-slate-700 dark:text-slate-300 mb-1">
+                  शैक्षणिक सत्र (Academic Session)
+                </label>
+                <input
+                  id="edit-session"
+                  type="text"
+                  value={editAcademicSession}
+                  onChange={(e) => setEditAcademicSession(e.target.value)}
+                  placeholder="2025-2026"
+                  className="w-full min-h-11 px-3.5 py-2 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs shadow-inner"
+                />
               </div>
             </div>
 
-            {/* Selected Subjects */}
-            <div className="space-y-2 border-t border-slate-200 dark:border-slate-800 pt-4">
-              <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                Selected Subjects ({editSelectedSubjectIds.length} chosen)
-              </p>
-              {editSubjectsCatalog.length === 0 ? (
-                <p className="text-xs text-slate-500 dark:text-slate-400">
-                  No published subjects found yet for this Class and Board selection. Once administrators publish subjects, you can personalize them here.
-                </p>
-              ) : (
-                <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-                  {editSubjectsCatalog.map((sub) => {
-                    const checked = editSelectedSubjectIds.includes(sub.id);
-                    return (
-                      <label
-                        key={sub.id}
-                        className={`min-h-11 px-3 py-2 rounded-lg border text-xs flex items-center gap-2 cursor-pointer ${
-                          checked
-                            ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30 dark:border-blue-400 font-semibold text-slate-900 dark:text-slate-100'
-                            : 'border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-300'
-                        }`}
-                      >
-                        <input
-                          type="checkbox"
-                          checked={checked}
-                          onChange={() => handleToggleSubjectSelection(sub.id)}
-                          className="w-4 h-4 accent-blue-700"
-                        />
-                        <span className="truncate">
-                          {sub.name} ({sub.code})
-                        </span>
-                      </label>
-                    );
-                  })}
-                </div>
-              )}
+            {/* Subjects Selection */}
+            <div className="space-y-2 pt-2 border-t border-slate-100 dark:border-slate-800">
+              <div className="flex items-center justify-between">
+                <label className="block text-xs font-bold text-slate-900 dark:text-slate-100">
+                  चुने हुए विषय (Enrolled Subjects)
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  {editSelectedSubjectIds.length} विषय चयनित
+                </span>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-2">
+                {editSubjectsCatalog.map((subj) => {
+                  const isChecked = editSelectedSubjectIds.includes(subj.id);
+                  return (
+                    <button
+                      type="button"
+                      key={subj.id}
+                      onClick={() => {
+                        setEditSelectedSubjectIds((prev) =>
+                          isChecked ? prev.filter((id) => id !== subj.id) : [...prev, subj.id]
+                        );
+                      }}
+                      className={`min-h-10 px-3 py-2 rounded-xl border text-left text-xs font-semibold flex items-center justify-between cursor-pointer transition-colors ${
+                        isChecked
+                          ? 'border-blue-600 bg-blue-50/80 text-blue-900 dark:border-blue-500 dark:bg-blue-950/60 dark:text-blue-100'
+                          : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <span>{subj.name}</span>
+                      {isChecked ? (
+                        <CheckSquare className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" />
+                      ) : (
+                        <Square className="w-4 h-4 text-slate-400 shrink-0" />
+                      )}
+                    </button>
+                  );
+                })}
+              </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 pt-2">
+            {/* Form Action Buttons */}
+            <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100 dark:border-slate-800">
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => setActiveTab('dashboard')}
+                disabled={saving}
+              >
+                <span>रद्द करें (Cancel)</span>
+              </Button>
               <Button type="submit" variant="primary" disabled={saving}>
-                <Save className="w-4 h-4" aria-hidden="true" />
-                <span>{saving ? 'Saving Profile...' : 'Save Profile & Academic Preferences'}</span>
+                <Save className="w-3.5 h-3.5" />
+                <span>{saving ? 'सहेज रहे हैं...' : 'बदलाव सहेजें (Save Changes)'}</span>
               </Button>
             </div>
           </form>
-          </SurfacePanel>
-        </div>
+        </SurfacePanel>
       )}
 
-      {/* TAB 2B: DAILY REDEEM COINS & REWARDED ADS */}
-      {user && activeTab === 'rewards' && (
-        <DailyRewardsSection highContrast={highContrast} onAnnounce={onAnnounce} />
-      )}
-
-      {/* TAB 3: UNIFIED NORMAL + AUDIO LEARNING HISTORY */}
-      {user && activeTab === 'history' && (
-        <div role="tabpanel" aria-labelledby="learning-history-heading">
-          <SurfacePanel
-            highContrast={highContrast}
-            className="space-y-4"
-            ariaLabelledBy="learning-history-heading"
-          >
-          <div className="flex flex-wrap items-center justify-between gap-2">
+      {/* =====================================================================
+          TAB 3: DEDICATED ACADEMIC INFORMATION SECTION
+          ===================================================================== */}
+      {user && activeTab === 'academics' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-6 p-5 sm:p-6 rounded-3xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
-              <h3
-                id="learning-history-heading"
-                className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
-              >
-                Unified Learning History ({filteredHistory.length})
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                Tracks your study sessions across both Normal Mode and Audio Mode. Resume any item explicitly when ready.
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                <GraduationCap className="w-5 h-5 text-indigo-600" />
+                <span>शैक्षणिक प्रोफ़ाइल (Academic Profile)</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                आपकी वर्तमान कक्षा, शिक्षा बोर्ड, विषय और आगामी लक्ष्य परीक्षा।
               </p>
             </div>
-            {(historyModeFilter !== 'all' ||
-              historySubjectFilter !== 'all' ||
-              historyChapterFilter !== 'all' ||
-              historyDateFrom ||
-              historyDateTo) && (
-              <Button
-                variant="secondary"
-                onClick={() => {
-                  setHistoryModeFilter('all');
-                  setHistorySubjectFilter('all');
-                  setHistoryChapterFilter('all');
-                  setHistoryDateFrom('');
-                  setHistoryDateTo('');
-                }}
-              >
-                Reset Filters
+            <div className="flex items-center gap-2">
+              <Button variant="secondary" size="sm" onClick={() => setActiveTab('profile')}>
+                <Edit3 className="w-3.5 h-3.5" />
+                <span>संपादित करें</span>
               </Button>
+              <Button variant="primary" size="sm" onClick={handleSyncToWorkspace}>
+                <RotateCw className="w-3.5 h-3.5" />
+                <span>वर्कस्पेस सिंक करें</span>
+              </Button>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500 font-medium">शिक्षा बोर्ड (Board)</span>
+              <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                {activeBoard?.name || activeBoardName}
+              </p>
+              <span className="text-[11px] text-blue-600 dark:text-blue-400 font-semibold">
+                कोड: {activeBoardName}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500 font-medium">कक्षा (Class Level)</span>
+              <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                कक्षा {activeClassLevel}
+              </p>
+              <span className="text-[11px] text-slate-500">
+                {activeClassLevel === 10 ? 'माध्यमिक (Secondary)' : 'उच्च माध्यमिक (Sr. Secondary)'}
+              </span>
+            </div>
+
+            {activeStreamName && (
+              <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+                <span className="text-xs text-slate-500 font-medium">स्ट्रीम (Academic Stream)</span>
+                <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                  {activeStreamName}
+                </p>
+                <span className="text-[11px] text-indigo-600 dark:text-indigo-400 font-semibold">
+                  Class 12 Specialized
+                </span>
+              </div>
+            )}
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500 font-medium">शिक्षा का माध्यम</span>
+              <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                {studentProfile?.mediumOfEducation === 'english' ? 'English Medium' : 'हिन्दी माध्यम'}
+              </p>
+              <span className="text-[11px] text-slate-500">अध्ययन सामग्री व स्पष्टीकरण</span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500 font-medium">लक्ष्य परीक्षा (Target Exam)</span>
+              <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100 truncate">
+                {studentProfile?.targetExam || 'बोर्ड परीक्षाएं 2026'}
+              </p>
+              <span className="text-[11px] text-slate-500">वार्षिक परीक्षा लक्ष्य</span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/80 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500 font-medium">शैक्षणिक सत्र (Session)</span>
+              <p className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+                {studentProfile?.academicSession || '2025-2026'}
+              </p>
+              <span className="text-[11px] text-slate-500">सक्रिय शैक्षणिक वर्ष</span>
+            </div>
+          </div>
+
+          {/* Subjects Card */}
+          <div className="space-y-3 pt-2">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              आपके चयनित विषय ({studentProfile?.selectedSubjectIds?.length || 0})
+            </h3>
+            {(!studentProfile?.selectedSubjectIds || studentProfile.selectedSubjectIds.length === 0) ? (
+              <p className="text-xs text-slate-500 py-3">
+                आपने अभी तक कोई विषय विशेष रूप से नहीं चुना है। सभी प्रकाशित विषय उपलब्ध हैं।
+              </p>
+            ) : (
+              <div className="flex flex-wrap gap-2">
+                {studentProfile.selectedSubjectIds.map((sid) => (
+                  <span
+                    key={sid}
+                    className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-blue-50 dark:bg-blue-950/70 border border-blue-200 dark:border-blue-800 text-xs font-bold text-blue-900 dark:text-blue-200"
+                  >
+                    <span>{subjectLookup.get(sid) || sid}</span>
+                  </span>
+                ))}
+              </div>
             )}
           </div>
+        </SurfacePanel>
+      )}
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3">
+      {/* =====================================================================
+          TAB 4: SAVED CONTENT (Bookmarks)
+          ===================================================================== */}
+      {user && activeTab === 'bookmarks' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-5 p-5 sm:p-6 rounded-3xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
             <div>
-              <label htmlFor="hist-mode-filter" className="block text-[11px] font-semibold mb-1">
-                Learning Mode
-              </label>
-              <select
-                id="hist-mode-filter"
-                value={historyModeFilter}
-                onChange={(e) =>
-                  setHistoryModeFilter(e.target.value as 'all' | LearningMode)
-                }
-                className="w-full min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="all">All Modes</option>
-                <option value="normal">Normal Mode</option>
-                <option value="audio">Audio Mode</option>
-              </select>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                <Bookmark className="w-5 h-5 text-sky-600" />
+                <span>सहेजी गई सामग्री (Saved &amp; Bookmarked Content)</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                आपके द्वारा सहेजे गए नोट्स, PDF पेज, PYQs और अध्याय।
+              </p>
             </div>
+            <span className="text-xs font-bold px-3 py-1 rounded-full bg-sky-100 text-sky-800 dark:bg-sky-950 dark:text-sky-300">
+              कुल {bookmarks.length} सहेजे गए
+            </span>
+          </div>
 
-            <div>
-              <label htmlFor="hist-subject-filter" className="block text-[11px] font-semibold mb-1">
-                Subject
-              </label>
-              <select
-                id="hist-subject-filter"
-                value={historySubjectFilter}
-                onChange={(e) => setHistorySubjectFilter(e.target.value)}
-                className="w-full min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="all">All Subjects</option>
-                {Array.from(subjectLookup.entries()).map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="hist-chapter-filter" className="block text-[11px] font-semibold mb-1">
-                Chapter
-              </label>
-              <select
-                id="hist-chapter-filter"
-                value={historyChapterFilter}
-                onChange={(e) => setHistoryChapterFilter(e.target.value)}
-                className="w-full min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="all">All Chapters</option>
-                {Array.from(chapterLookup.entries()).map(([id, title]) => (
-                  <option key={id} value={id}>
-                    {title}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="hist-date-from" className="block text-[11px] font-semibold mb-1">
-                From Date
-              </label>
+          {/* Search & Filter pills */}
+          <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3">
+            <div className="relative flex-1">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3.5 top-3" />
               <input
-                id="hist-date-from"
-                type="date"
-                value={historyDateFrom}
-                onChange={(e) => setHistoryDateFrom(e.target.value)}
-                className="w-full min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                type="search"
+                value={bookmarkSearch}
+                onChange={(e) => setBookmarkSearch(e.target.value)}
+                placeholder="बुकमार्क खोजें..."
+                className="w-full min-h-10 pl-9 pr-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
               />
             </div>
-
-            <div>
-              <label htmlFor="hist-date-to" className="block text-[11px] font-semibold mb-1">
-                To Date
-              </label>
-              <input
-                id="hist-date-to"
-                type="date"
-                value={historyDateTo}
-                onChange={(e) => setHistoryDateTo(e.target.value)}
-                className="w-full min-h-10 px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
+            <div className="flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar">
+              {(['all', 'note', 'pdf', 'pyq', 'chapter'] as const).map((kind) => (
+                <button
+                  key={kind}
+                  type="button"
+                  onClick={() => setBookmarkTypeFilter(kind)}
+                  className={`min-h-9 px-3 rounded-xl text-xs font-semibold cursor-pointer whitespace-nowrap transition-colors ${
+                    bookmarkTypeFilter === kind
+                      ? 'bg-sky-600 text-white shadow-xs'
+                      : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-300'
+                  }`}
+                >
+                  {kind === 'all'
+                    ? 'सभी'
+                    : kind === 'note'
+                    ? 'नोट्स'
+                    : kind === 'pdf'
+                    ? 'PDFs'
+                    : kind === 'pyq'
+                    ? 'PYQs'
+                    : 'अध्याय'}
+                </button>
+              ))}
             </div>
           </div>
 
-          {filteredHistory.length === 0 ? (
-            <EmptyState
-              icon={<History className="w-5 h-5" />}
-              readinessLabel="Unified Normal + Audio Log"
-              title="No Learning History Matches"
-              description="As you read notes, open PDFs, play audio lessons, attempt PYQs, or complete tests, every session appears here across both modes."
-            />
+          {filteredBookmarks.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <Bookmark className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                कोई सहेजी गई सामग्री नहीं मिली
+              </p>
+              <p className="text-xs text-slate-500 max-w-sm mx-auto">
+                नोट्स पढ़ते समय या PYQ हल करते समय बुकमार्क आइकन दबाकर सामग्री को यहां सहेजें।
+              </p>
+            </div>
           ) : (
-            <ul className="space-y-2.5">
-              {filteredHistory.map((ev) => (
-                <li
-                  key={ev.id}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+              {filteredBookmarks.map((bm) => (
+                <div
+                  key={bm.id}
+                  className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs space-y-2 flex flex-col justify-between"
                 >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span
-                        className={`px-2 py-0.5 rounded border text-[10px] font-mono uppercase ${
-                          ev.mode === 'audio'
-                            ? 'bg-teal-50 text-teal-800 border-teal-300 dark:bg-teal-950/50 dark:text-teal-300 dark:border-teal-800'
-                            : 'bg-blue-50 text-blue-800 border-blue-300 dark:bg-blue-950/50 dark:text-blue-300 dark:border-blue-800'
-                        }`}
-                      >
-                        {ev.mode}
+                  <div className="space-y-1.5">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-extrabold uppercase tracking-wider px-2 py-0.5 rounded bg-sky-100 dark:bg-sky-950 text-sky-800 dark:text-sky-300">
+                        {BOOKMARK_TYPE_LABELS[bm.resourceType] || bm.resourceType}
                       </span>
-                      <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
-                        {ACTIVITY_TYPE_LABELS[ev.activityType]}
-                      </span>
-                      {ev.completed && (
-                        <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                          <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
-                          Completed
+                      {bm.pageNumber && (
+                        <span className="text-[11px] font-mono text-slate-500">
+                          पेज {bm.pageNumber}
                         </span>
                       )}
                     </div>
-                    <p className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
+                    <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 line-clamp-1">
+                      {bm.title}
+                    </h3>
+                    {bm.snippet && (
+                      <p className="text-xs text-slate-500 line-clamp-2">{bm.snippet}</p>
+                    )}
+                  </div>
+
+                  <div className="flex items-center justify-between pt-2 border-t border-slate-100 dark:border-slate-800/80">
+                    <button
+                      type="button"
+                      onClick={() => onOpenBookmarkTarget?.(bm)}
+                      className="text-xs font-bold text-blue-600 dark:text-blue-400 hover:underline inline-flex items-center gap-1 cursor-pointer"
+                    >
+                      <span>खोलें (Open)</span>
+                      <ExternalLink className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDeleteBookmark(bm.id, bm.title)}
+                      className="text-xs font-semibold text-red-600 hover:text-red-700 cursor-pointer p-1"
+                      title="बुकमार्क हटाएं"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          TAB 5: UNIFIED LEARNING HISTORY
+          ===================================================================== */}
+      {user && activeTab === 'history' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-5 p-5 sm:p-6 rounded-3xl">
+          <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-100 dark:border-slate-800 pb-4">
+            <div>
+              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+                <History className="w-5 h-5 text-emerald-600" />
+                <span>सीखने का इतिहास (Unified Learning History)</span>
+              </h2>
+              <p className="text-xs text-slate-500 mt-1">
+                सामान्य और ऑडियो मोड में पढ़ी गई सामग्री, टेस्ट और PYQ गतिविधि।
+              </p>
+            </div>
+            <span className="text-xs font-bold px-3 py-1 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">
+              कुल {history.length} गतिविधियां
+            </span>
+          </div>
+
+          {filteredHistory.length === 0 ? (
+            <div className="py-12 text-center space-y-2">
+              <History className="w-10 h-10 text-slate-300 dark:text-slate-600 mx-auto" />
+              <p className="text-sm font-bold text-slate-700 dark:text-slate-300">
+                अभी कोई गतिविधि दर्ज नहीं है
+              </p>
+              <p className="text-xs text-slate-500">
+                जब आप नोट्स पढ़ेंगे, ऑडियो सुनेंगे या टेस्ट देंगे, तो वे यहां दिखाई देंगे।
+              </p>
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredHistory.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-2xs flex items-center justify-between gap-3"
+                >
+                  <div className="min-w-0 space-y-0.5">
+                    <div className="flex items-center gap-2">
+                      <span
+                        className={`text-[10px] font-bold px-2 py-0.2 rounded ${
+                          ev.mode === 'audio'
+                            ? 'bg-purple-100 text-purple-800 dark:bg-purple-950 dark:text-purple-300'
+                            : 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                        }`}
+                      >
+                        {ev.mode === 'audio' ? 'Audio Mode' : 'Normal Mode'}
+                      </span>
+                      <span className="text-[11px] text-slate-500">
+                        {ACTIVITY_TYPE_LABELS[ev.activityType] || ev.activityType}
+                      </span>
+                    </div>
+                    <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 truncate">
                       {ev.title}
                     </p>
-                    <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      {ev.subjectName || subjectLookup.get(ev.subjectId) || 'General'}
-                      {ev.chapterTitle || chapterLookup.get(ev.chapterId)
-                        ? ` · ${ev.chapterTitle || chapterLookup.get(ev.chapterId)}`
-                        : ''}
-                      {typeof ev.pageNumber === 'number' ? ` · Page ${ev.pageNumber}` : ''}
-                      {typeof ev.durationSeconds === 'number' && ev.durationSeconds > 0
-                        ? ` · ${formatStudyDuration(ev.durationSeconds)}`
-                        : ''}
-                      {' · '}
+                    <p className="text-[11px] text-slate-500">
                       {new Date(ev.timestamp).toLocaleString()}
+                      {ev.durationSeconds ? ` • ${Math.round(ev.durationSeconds / 60)} मिनट` : ''}
                     </p>
                   </div>
 
                   {onResumeActivity && (
-                    <Button variant="secondary" onClick={() => onResumeActivity(ev)}>
-                      <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                      <span>{ev.completed ? 'Review' : 'Resume'}</span>
-                    </Button>
-                  )}
-                </li>
-              ))}
-            </ul>
-          )}
-          </SurfacePanel>
-        </div>
-      )}
-
-      {/* TAB 4: SMART BOOKMARKS & SAVED CONTENT */}
-      {user && activeTab === 'bookmarks' && (
-        <div role="tabpanel" aria-labelledby="smart-bookmarks-heading">
-          <SurfacePanel
-            highContrast={highContrast}
-            className="space-y-4"
-            ariaLabelledBy="smart-bookmarks-heading"
-          >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h3
-                id="smart-bookmarks-heading"
-                className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
-              >
-                Smart Bookmarks &amp; Saved Content ({filteredBookmarks.length})
-              </h3>
-              <p className="text-xs text-slate-600 dark:text-slate-300">
-                Save notes, PDFs, exact PDF pages, chapters, PYQs, audio lessons, and AI explanations across Normal and Audio modes.
-              </p>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3">
-            <div className="relative">
-              <Search
-                className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2 pointer-events-none"
-                aria-hidden="true"
-              />
-              <label htmlFor="bm-search-input" className="sr-only">
-                Search saved bookmarks
-              </label>
-              <input
-                id="bm-search-input"
-                type="search"
-                value={bookmarkSearch}
-                onChange={(e) => setBookmarkSearch(e.target.value)}
-                placeholder="Search title, subject, snippet..."
-                className="w-full min-h-11 pl-9 pr-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              />
-            </div>
-
-            <div>
-              <label htmlFor="bm-type-filter" className="sr-only">
-                Filter bookmarks by content type
-              </label>
-              <select
-                id="bm-type-filter"
-                value={bookmarkTypeFilter}
-                onChange={(e) =>
-                  setBookmarkTypeFilter(e.target.value as 'all' | BookmarkResourceType)
-                }
-                className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="all">All Content Types</option>
-                {ALLOWED_BOOKMARK_TYPES.map((t) => (
-                  <option key={t} value={t}>
-                    {BOOKMARK_TYPE_LABELS[t]}
-                  </option>
-                ))}
-              </select>
-            </div>
-
-            <div>
-              <label htmlFor="bm-subject-filter" className="sr-only">
-                Filter bookmarks by subject
-              </label>
-              <select
-                id="bm-subject-filter"
-                value={bookmarkSubjectFilter}
-                onChange={(e) => setBookmarkSubjectFilter(e.target.value)}
-                className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="all">All Subjects</option>
-                {Array.from(subjectLookup.entries()).map(([id, name]) => (
-                  <option key={id} value={id}>
-                    {name}
-                  </option>
-                ))}
-              </select>
-            </div>
-          </div>
-
-          {initialChapters.length > 0 && (
-            <div className="rounded-lg border border-slate-200 dark:border-slate-800 p-3 flex flex-col sm:flex-row gap-2 items-stretch sm:items-center">
-              <select
-                aria-label="Quick bookmark a published chapter"
-                value={quickBookmarkChapterId}
-                onChange={(e) => setQuickBookmarkChapterId(e.target.value)}
-                className="flex-1 min-h-10 px-3 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-              >
-                <option value="">Quick-save a chapter to bookmarks...</option>
-                {initialChapters.map((ch) => (
-                  <option key={ch.id} value={ch.id}>
-                    {subjectLookup.get(ch.subjectId) ?? 'Subject'} · Ch {ch.chapterNumber}:{' '}
-                    {ch.title}
-                  </option>
-                ))}
-              </select>
-              <Button
-                variant="secondary"
-                disabled={!quickBookmarkChapterId}
-                onClick={() => void handleQuickBookmarkChapter()}
-              >
-                <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Save Chapter</span>
-              </Button>
-            </div>
-          )}
-
-          {filteredBookmarks.length === 0 ? (
-            <EmptyState
-              icon={<Bookmark className="w-5 h-5" />}
-              readinessLabel="Cloud Bookmarks"
-              title="No Saved Bookmarks Found"
-              description="Bookmark study notes, PDFs, specific PDF pages, chapters, PYQs, audio lessons, or AI Teacher explanations to jump straight back to them anytime."
-            />
-          ) : (
-            <ul className="space-y-2.5">
-              {filteredBookmarks.map((bm) => (
-                <li
-                  key={bm.id}
-                  className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs"
-                >
-                  <div className="space-y-1 min-w-0 flex-1">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="px-2 py-0.5 rounded border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 text-blue-800 dark:text-blue-300 text-[10px] font-mono uppercase">
-                        {BOOKMARK_TYPE_LABELS[bm.resourceType] ?? bm.resourceType}
-                      </span>
-                      {typeof bm.pageNumber === 'number' && (
-                        <span className="font-mono text-[11px] text-teal-700 dark:text-teal-400">
-                          Page {bm.pageNumber}
-                        </span>
-                      )}
-                      {(bm.subjectName || subjectLookup.get(bm.subjectId)) && (
-                        <span className="text-[11px] text-slate-500 dark:text-slate-400">
-                          {bm.subjectName || subjectLookup.get(bm.subjectId)}
-                        </span>
-                      )}
-                    </div>
-                    <p className="font-semibold text-sm text-slate-900 dark:text-slate-100 truncate">
-                      {bm.title}
-                    </p>
-                    {bm.snippet && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 line-clamp-2">
-                        {bm.snippet}
-                      </p>
-                    )}
-                  </div>
-
-                  <div className="flex items-center gap-2 shrink-0">
-                    {onOpenBookmarkTarget && (
-                      <Button variant="secondary" onClick={() => onOpenBookmarkTarget(bm)}>
-                        <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Open</span>
-                      </Button>
-                    )}
                     <Button
                       variant="secondary"
-                      onClick={() => void handleRemoveBookmark(bm.id)}
-                      aria-label={`Remove bookmark ${bm.title}`}
+                      size="sm"
+                      onClick={() => onResumeActivity(ev)}
+                      className="shrink-0"
                     >
-                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>फिर से देखें</span>
                     </Button>
-                  </div>
-                </li>
-              ))}
-            </ul>
-          )}
-          </SurfacePanel>
-        </div>
-      )}
-
-      {/* TAB 5: POSITIVE ACHIEVEMENTS & MILESTONES */}
-      {user && activeTab === 'achievements' && (
-        <div role="tabpanel" aria-labelledby="achievements-heading">
-          <SurfacePanel
-            highContrast={highContrast}
-            className="space-y-4"
-            ariaLabelledBy="achievements-heading"
-          >
-          <div className="space-y-1">
-            <h3
-              id="achievements-heading"
-              className="font-display text-base font-bold text-slate-900 dark:text-slate-100"
-            >
-              Learning Milestones ({earnedAchievementsCount} / {achievements.length} Earned)
-            </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Stress-free recognition earned strictly from your real completed chapters, PYQs, audio lessons, and tests. No public leaderboards, comparisons, or penalties.
-            </p>
-          </div>
-
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
-            {achievements.map((ach) => {
-              const pct =
-                ach.targetValue > 0
-                  ? Math.min(100, Math.round((ach.currentValue / ach.targetValue) * 100))
-                  : 0;
-              return (
-                <div
-                  key={ach.id}
-                  className={`rounded-xl border p-4 space-y-2.5 ${
-                    ach.earned
-                      ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50/60 dark:bg-emerald-950/30'
-                      : 'border-slate-200 dark:border-slate-800'
-                  }`}
-                >
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="space-y-0.5">
-                      <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
-                        {ach.title}
-                      </p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        {ach.description}
-                      </p>
-                    </div>
-                    <span
-                      className={`px-2 py-0.5 rounded border text-[10px] font-mono uppercase shrink-0 ${
-                        ach.earned
-                          ? 'bg-emerald-700 text-white border-emerald-700 dark:bg-emerald-500 dark:text-slate-950'
-                          : 'bg-slate-100 text-slate-600 border-slate-300 dark:bg-slate-800 dark:text-slate-300 dark:border-slate-700'
-                      }`}
-                    >
-                      {ach.earned ? 'Earned' : 'In Progress'}
-                    </span>
-                  </div>
-
-                  <div className="space-y-1">
-                    <div className="flex items-center justify-between text-[11px] text-slate-600 dark:text-slate-300">
-                      <span>{ach.criteriaLabel}</span>
-                      <span className="font-mono">
-                        {ach.currentValue} / {ach.targetValue}
-                      </span>
-                    </div>
-                    <div
-                      role="progressbar"
-                      aria-label={ach.title}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={pct}
-                      className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden"
-                    >
-                      <div
-                        className={`h-full ${
-                          ach.earned
-                            ? 'bg-emerald-600 dark:bg-emerald-400'
-                            : 'bg-blue-600 dark:bg-blue-400'
-                        }`}
-                        style={{ width: `${pct}%` }}
-                      />
-                    </div>
-                  </div>
-
-                  {ach.earned && ach.earnedAt && (
-                    <p className="text-[11px] font-mono text-emerald-800 dark:text-emerald-300">
-                      Unlocked on {new Date(ach.earnedAt).toLocaleDateString()}
-                    </p>
                   )}
                 </div>
-              );
-            })}
-          </div>
-          </SurfacePanel>
-        </div>
+              ))}
+            </div>
+          )}
+        </SurfacePanel>
       )}
 
-      {/* TAB 6: PRIVACY & DATA CONTROLS */}
-      {user && activeTab === 'privacy' && (
-        <div className="space-y-6" role="tabpanel" aria-label="Privacy and Data Controls">
-          <SurfacePanel highContrast={highContrast} className="space-y-4">
-            <div className="flex items-center gap-2">
-              <Lock className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-                Privacy &amp; Visibility Settings
-              </h3>
-            </div>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Your personal learning profile is always private from other students. Choose whether authorized educators/admins can include your aggregate learning activity in classroom summaries.
+      {/* =====================================================================
+          TAB 6: ACHIEVEMENTS & MILESTONES
+          ===================================================================== */}
+      {user && activeTab === 'achievements' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-5 p-5 sm:p-6 rounded-3xl">
+          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Award className="w-5 h-5 text-amber-500" />
+              <span>उपलब्धियां और माइलस्टोन (Achievements &amp; Milestones)</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              अपनी निरंतर पढ़ाई और टेस्ट पूर्णता से बैज अनलॉक करें।
             </p>
+          </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
-              <div className="space-y-1">
-                <label htmlFor="priv-profile-vis" className="block text-xs font-semibold">
-                  Profile Visibility
-                </label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            {achievements.map((a) => (
+              <div
+                key={a.id}
+                className={`p-4 rounded-2xl border transition-all ${
+                  a.earned
+                    ? 'bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800 shadow-xs'
+                    : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 opacity-80'
+                }`}
+              >
+                <div className="flex items-start gap-3">
+                  <div
+                    className={`w-10 h-10 rounded-xl flex items-center justify-center shrink-0 ${
+                      a.earned
+                        ? 'bg-amber-500 text-white shadow-md'
+                        : 'bg-slate-200 dark:bg-slate-800 text-slate-500'
+                    }`}
+                  >
+                    <Award className="w-5 h-5" />
+                  </div>
+                  <div className="space-y-1 min-w-0">
+                    <div className="flex items-center gap-2">
+                      <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+                        {a.title}
+                      </h3>
+                      {a.earned && (
+                        <span className="text-[10px] font-bold text-amber-800 dark:text-amber-400 bg-amber-100 dark:bg-amber-950 px-2 py-0.2 rounded-full">
+                          Unlocked
+                        </span>
+                      )}
+                    </div>
+                    <p className="text-xs text-slate-500">{a.description}</p>
+                    <div className="flex items-center justify-between text-[11px] font-mono text-slate-600 dark:text-slate-400 pt-1">
+                      <span>{a.criteriaLabel}</span>
+                      <span>
+                        {a.currentValue}/{a.targetValue}
+                      </span>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            ))}
+          </div>
+        </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          TAB 7: NOTIFICATION & APP PREFERENCES
+          ===================================================================== */}
+      {user && activeTab === 'settings' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-6 p-5 sm:p-6 rounded-3xl">
+          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Bell className="w-5 h-5 text-blue-600" />
+              <span>अधिसूचना व ऐप सेटिंग्स (Preferences &amp; Settings)</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              अध्ययन रिमाइंडर, सूचनाएं और सुरक्षा प्राथमिकताएं प्रबंधित करें।
+            </p>
+          </div>
+
+          <div className="space-y-4">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              अध्ययन अधिसूचनाएं (Study Notifications)
+            </h3>
+            <div className="space-y-2.5">
+              {[
+                {
+                  key: 'studyRemindersEnabled' as const,
+                  title: 'दैनिक अध्ययन रिमाइंडर (Daily Study Reminders)',
+                  desc: 'आपके स्टडी प्लान और रिवीजन समय पर सूचना भेजें।',
+                },
+                {
+                  key: 'newStudyMaterialEnabled' as const,
+                  title: 'नए नोट्स व सामग्री अलर्ट (New Notes & PDFs)',
+                  desc: 'जब एडमिन नया अध्याय या PDF प्रकाशित करे।',
+                },
+                {
+                  key: 'examAlertsEnabled' as const,
+                  title: 'नए PYQ प्रश्न व परीक्षा अलर्ट (PYQs & Exam Alerts)',
+                  desc: 'कक्षा और बोर्ड के लिए नए पिछले वर्षों के प्रश्न व परीक्षा अलर्ट।',
+                },
+                {
+                  key: 'testAnnouncementsEnabled' as const,
+                  title: 'मॉक टेस्ट और परीक्षा सूचनाएं (Mock Tests)',
+                  desc: 'नए टेस्ट जारी होने और आगामी परीक्षा तिथियों के अलर्ट।',
+                },
+                {
+                  key: 'adminAnnouncementsEnabled' as const,
+                  title: 'महत्वपूर्ण घोषणाएं (Important Announcements)',
+                  desc: 'बोर्ड अपडेट, अवकाश और परीक्षा समय सारणी।',
+                },
+                {
+                  key: 'soundEnabled' as const,
+                  title: 'सामान्य ऐप ध्वनियाँ व सूचनाएं (App Sound Alerts)',
+                  desc: 'ऑडियो मार्गदर्शन, ऑडियो नोटिफिकेशन और उपलब्धि अलर्ट।',
+                },
+              ].map((item) => {
+                const checked = Boolean(notifPrefs[item.key]);
+                return (
+                  <div
+                    key={item.key}
+                    className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shadow-2xs"
+                  >
+                    <div>
+                      <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                        {item.title}
+                      </p>
+                      <p className="text-[11px] text-slate-500">{item.desc}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setNotifPrefs((prev) => ({ ...prev, [item.key]: !prev[item.key] }))
+                      }
+                      className={`w-12 h-6 rounded-full transition-colors relative cursor-pointer shrink-0 ${
+                        checked ? 'bg-blue-600' : 'bg-slate-300 dark:bg-slate-700'
+                      }`}
+                      aria-label={`Toggle ${item.title}`}
+                    >
+                      <span
+                        className={`absolute top-1 w-4 h-4 rounded-full bg-white transition-transform ${
+                          checked ? 'left-7' : 'left-1'
+                        }`}
+                      />
+                    </button>
+                  </div>
+                );
+              })}
+            </div>
+            <div className="pt-2">
+              <Button variant="primary" size="sm" onClick={handleSaveNotificationPrefs} disabled={saving}>
+                <Save className="w-3.5 h-3.5" />
+                <span>अधिसूचना प्राथमिकताएं सहेजें</span>
+              </Button>
+            </div>
+          </div>
+
+          {/* Password Reset */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-3">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              पासवर्ड और लॉगिन सुरक्षा
+            </h3>
+            <p className="text-xs text-slate-500">
+              अपना पासवर्ड बदलने के लिए नीचे दिए गए बटन से सुरक्षित पासवर्ड रीसेट ईमेल प्राप्त करें।
+            </p>
+            <Button variant="secondary" size="sm" onClick={handlePasswordReset}>
+              <KeyRound className="w-3.5 h-3.5" />
+              <span>पासवर्ड रीसेट ईमेल भेजें</span>
+            </Button>
+          </div>
+        </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          TAB 8: ACCOUNT INFORMATION, PRIVACY & DATA SECURITY
+          ===================================================================== */}
+      {user && activeTab === 'privacy' && (
+        <SurfacePanel highContrast={highContrast} className="space-y-6 p-5 sm:p-6 rounded-3xl">
+          <div className="border-b border-slate-100 dark:border-slate-800 pb-4">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Shield className="w-5 h-5 text-indigo-600" />
+              <span>खाता जानकारी और गोपनीयता (Account &amp; Privacy)</span>
+            </h2>
+            <p className="text-xs text-slate-500 mt-1">
+              आपका पंजीकृत खाता विवरण, सक्रिय सत्र, डेटा डाउनलोड और गोपनीयता नियंत्रण।
+            </p>
+          </div>
+
+          {/* Account Details Card */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500">पंजीकृत ईमेल</span>
+              <p className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                {user.email || 'उपलब्ध नहीं'}
+              </p>
+              <span className="text-[11px] text-emerald-600 font-semibold">
+                {user.emailVerified ? 'सत्यापित ईमेल' : 'सत्यापन आवश्यक'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500">अद्वितीय छात्र पहचान (Student ID)</span>
+              <p className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                {uniqueStudentId}
+              </p>
+              <span className="text-[11px] text-slate-500">
+                खाता निर्माण:{' '}
+                {user.metadata.creationTime
+                  ? new Date(user.metadata.creationTime).toLocaleDateString()
+                  : 'उपलब्ध नहीं'}
+              </span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500">लॉगिन प्रदाता (Auth Provider)</span>
+              <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                {user.providerData[0]?.providerId === 'google.com'
+                  ? 'Google Account'
+                  : 'Email & Password'}
+              </p>
+              <span className="text-[11px] text-slate-500">Firebase सुरक्षित प्रमाणीकरण</span>
+            </div>
+
+            <div className="p-4 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200 dark:border-slate-800 space-y-1">
+              <span className="text-xs text-slate-500">सक्रिय डिवाइस सत्र (Active Session)</span>
+              <p className="text-xs font-bold text-slate-900 dark:text-slate-100 truncate">
+                {typeof navigator !== 'undefined' ? navigator.userAgent.split(') ')[0] + ')' : 'Current Device'}
+              </p>
+              <span className="text-[11px] text-emerald-600 font-semibold">
+                सुरक्षित SSL सत्र सक्रिय
+              </span>
+            </div>
+          </div>
+
+          {/* Privacy Visibility Toggles */}
+          <div className="space-y-4 pt-2">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              डेटा गोपनीयता सेटिंग्स (Privacy Visibility)
+            </h3>
+            <div className="space-y-3">
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    प्रोफ़ाइल दृश्यता (Profile Visibility)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    आपकी प्रोफ़ाइल केवल आपके लिए निजी रहेगी या केवल शिक्षक/एडमिन देख सकेंगे।
+                  </p>
+                </div>
                 <select
-                  id="priv-profile-vis"
                   value={privacySettings.profileVisibility}
                   onChange={(e) =>
-                    setPrivacySettings((p) => ({
-                      ...p,
+                    setPrivacySettings((prev) => ({
+                      ...prev,
                       profileVisibility: e.target.value as StudentPrivacyVisibility,
                     }))
                   }
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="private">Private (Only Me)</option>
-                  <option value="admins_only">Authorized Admins &amp; Teachers Only</option>
+                  <option value="private">निजी (Private)</option>
+                  <option value="admins_only">केवल शिक्षक/एडमिन</option>
                 </select>
               </div>
 
-              <div className="space-y-1">
-                <label htmlFor="priv-activity-vis" className="block text-xs font-semibold">
-                  Learning Activity Visibility
-                </label>
+              <div className="p-3.5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3">
+                <div>
+                  <p className="text-xs font-bold text-slate-900 dark:text-slate-100">
+                    अध्ययन गतिविधि दृश्यता (Learning Activity Visibility)
+                  </p>
+                  <p className="text-[11px] text-slate-500">
+                    आपकी टेस्ट और चैप्टर रिपोर्ट को शिक्षक मॉनिटर कर सकते हैं।
+                  </p>
+                </div>
                 <select
-                  id="priv-activity-vis"
                   value={privacySettings.learningActivityVisibility}
                   onChange={(e) =>
-                    setPrivacySettings((p) => ({
-                      ...p,
+                    setPrivacySettings((prev) => ({
+                      ...prev,
                       learningActivityVisibility: e.target.value as StudentPrivacyVisibility,
                     }))
                   }
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                  className="px-3 py-1.5 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
                 >
-                  <option value="admins_only">Include in Aggregate Reports</option>
-                  <option value="private">Private (Exclude Activity Events)</option>
-                </select>
-              </div>
-
-              <div className="space-y-1">
-                <label htmlFor="priv-achievement-vis" className="block text-xs font-semibold">
-                  Achievement Visibility
-                </label>
-                <select
-                  id="priv-achievement-vis"
-                  value={privacySettings.achievementVisibility}
-                  onChange={(e) =>
-                    setPrivacySettings((p) => ({
-                      ...p,
-                      achievementVisibility: e.target.value as StudentPrivacyVisibility,
-                    }))
-                  }
-                  className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                >
-                  <option value="private">Private (Only Me)</option>
-                  <option value="admins_only">Authorized Admins &amp; Teachers Only</option>
+                  <option value="admins_only">केवल शिक्षक/एडमिन</option>
+                  <option value="private">निजी (Private)</option>
                 </select>
               </div>
             </div>
-
-            <Button variant="primary" onClick={() => void handleSavePrivacy()} disabled={saving}>
-              <Save className="w-4 h-4" aria-hidden="true" />
-              <span>{saving ? 'Saving...' : 'Save Privacy Preferences'}</span>
+            <Button variant="primary" size="sm" onClick={handleSavePrivacy} disabled={saving}>
+              <Save className="w-3.5 h-3.5" />
+              <span>गोपनीयता सेटिंग्स सहेजें</span>
             </Button>
-          </SurfacePanel>
+          </div>
 
-          <SurfacePanel highContrast={highContrast} className="space-y-4">
-            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
-              Account Data Export &amp; Retention Notice
+          {/* Export Data */}
+          <div className="pt-4 border-t border-slate-100 dark:border-slate-800 space-y-2">
+            <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100">
+              डेटा डाउनलोड (Data Portability)
             </h3>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Download a private JSON copy containing your student profile, bookmarks, study plans, unified learning history, achievements, and test attempts. Only your verified student account can access this export.
+            <p className="text-xs text-slate-500">
+              अपना संपूर्ण शैक्षणिक रिकॉर्ड, सहेजे गए बुकमार्क और टेस्ट अटेम्प्ट JSON प्रारूप में डाउनलोड करें।
             </p>
+            <Button variant="secondary" size="sm" onClick={handleExportStudentData} disabled={exporting}>
+              <Download className="w-3.5 h-3.5" />
+              <span>{exporting ? 'तैयार कर रहे हैं...' : 'मेरा डेटा डाउनलोड करें (JSON)'}</span>
+            </Button>
+          </div>
+
+          {/* Danger Zone: Deactivate & Delete */}
+          <div className="pt-4 border-t border-red-200 dark:border-red-950 space-y-3">
+            <h3 className="font-display text-sm font-bold text-red-700 dark:text-red-400">
+              खाता प्रबंधन (Account Management)
+            </h3>
             <div className="flex flex-wrap items-center gap-3">
               <Button
                 variant="secondary"
-                onClick={() => void handleExportStudentData()}
-                disabled={exporting}
+                size="sm"
+                onClick={() => setDeactivateModalOpen(true)}
+                className="text-amber-800 dark:text-amber-300 border-amber-300 dark:border-amber-800"
               >
-                <Download className="w-4 h-4" aria-hidden="true" />
-                <span>{exporting ? 'Preparing Export...' : 'Download My Learning Data (JSON)'}</span>
+                <span>खाता निष्क्रिय करें (Deactivate)</span>
+              </Button>
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => {
+                  setDeleteConfirmationText('');
+                  setDeleteAccountModalOpen(true);
+                }}
+                className="text-red-700 dark:text-red-400 border-red-300 dark:border-red-900"
+              >
+                <Trash2 className="w-3.5 h-3.5" />
+                <span>खाता व डेटा हटाएं (Delete Account)</span>
               </Button>
             </div>
-            <p className="text-[11px] text-slate-500 dark:text-slate-400">
-              Your learning records are never automatically deleted or reset. Permanent deletion of the underlying authentication identity is managed explicitly through Firebase Authentication re-authentication or administrative support.
+          </div>
+        </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          PHOTO PREVIEW BEFORE SAVING MODAL
+          ===================================================================== */}
+      {previewPhotoUrl && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full space-y-5 shadow-2xl text-center">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              प्रोफ़ाइल फ़ोटो का पूर्वावलोकन (Preview Photo)
+            </h3>
+            <div className="flex justify-center">
+              <img
+                src={previewPhotoUrl}
+                alt="Preview"
+                className="w-36 h-36 rounded-full object-cover border-4 border-blue-600 shadow-lg"
+              />
+            </div>
+            <p className="text-xs text-slate-500">
+              क्या आप इस तस्वीर को अपनी प्रोफ़ाइल फ़ोटो के रूप में सहेजना चाहते हैं?
             </p>
-          </SurfacePanel>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <Button
+                variant="secondary"
+                size="sm"
+                onClick={() => setPreviewPhotoUrl(null)}
+                disabled={photoActionBusy}
+              >
+                <span>रद्द करें</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleSavePreviewPhoto}
+                disabled={photoActionBusy}
+              >
+                <Save className="w-3.5 h-3.5" />
+                <span>{photoActionBusy ? 'सहेज रहे हैं...' : 'फ़ोटो सहेजें'}</span>
+              </Button>
+            </div>
+          </div>
         </div>
       )}
 
-      {user && <ProfileFooterAdSlot isAuthenticated={Boolean(user)} />}
+      {/* =====================================================================
+          CAMERA VIEWFINDER MODAL
+          ===================================================================== */}
+      {cameraActive && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-5 max-w-md w-full space-y-4 shadow-2xl">
+            <div className="flex items-center justify-between">
+              <h3 className="font-display text-sm font-bold text-slate-900 dark:text-slate-100 flex items-center gap-2">
+                <Camera className="w-4 h-4 text-blue-600" />
+                <span>कैमरे से फ़ोटो लें (Camera Snapshot)</span>
+              </h3>
+              <button
+                type="button"
+                onClick={stopWebcamCapture}
+                className="text-slate-500 hover:text-slate-700 p-1"
+                aria-label="Close camera"
+              >
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+
+            <div className="relative rounded-2xl overflow-hidden bg-black aspect-square flex items-center justify-center">
+              <video
+                ref={videoRef}
+                autoPlay
+                playsInline
+                className="w-full h-full object-cover"
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 pt-2">
+              <Button variant="secondary" size="sm" onClick={stopWebcamCapture}>
+                <span>रद्द करें</span>
+              </Button>
+              <Button variant="primary" size="sm" onClick={captureWebcamSnapshot}>
+                <Camera className="w-3.5 h-3.5" />
+                <span>फ़ोटो कैप्चर करें</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          SIGN OUT CONFIRMATION MODAL
+          ===================================================================== */}
+      {signOutModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl text-center">
+            <LogOut className="w-10 h-10 text-red-600 mx-auto" />
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              क्या आप साइन आउट करना चाहते हैं?
+            </h3>
+            <p className="text-xs text-slate-500">
+              साइन आउट करने के बाद दोबारा लॉगिन करके अपनी प्रगति और नोट्स तक पहुंच सकते हैं।
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <Button variant="secondary" size="sm" onClick={() => setSignOutModalOpen(false)}>
+                <span>रद्द करें</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={async () => {
+                  setSignOutModalOpen(false);
+                  await logout();
+                }}
+                className="bg-red-600 hover:bg-red-700 text-white"
+              >
+                <span>हां, साइन आउट करें</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          DEACTIVATE ACCOUNT MODAL
+          ===================================================================== */}
+      {deactivateModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-sm w-full space-y-4 shadow-2xl text-center">
+            <AlertCircle className="w-10 h-10 text-amber-600 mx-auto" />
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              खाता निष्क्रिय करें?
+            </h3>
+            <p className="text-xs text-slate-500">
+              आपका खाता निष्क्रिय हो जाएगा। आप जब चाहें दोबारा लॉगिन करके इसे सक्रिय कर सकते हैं।
+            </p>
+            <div className="flex items-center justify-center gap-3 pt-2">
+              <Button variant="secondary" size="sm" onClick={() => setDeactivateModalOpen(false)}>
+                <span>रद्द करें</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleDeactivateAccount}
+                className="bg-amber-600 hover:bg-amber-700 text-white"
+                disabled={saving}
+              >
+                <span>निष्क्रिय करें</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* =====================================================================
+          DELETE ACCOUNT CONFIRMATION MODAL (Type DELETE)
+          ===================================================================== */}
+      {deleteAccountModalOpen && (
+        <div className="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-3xl p-6 max-w-md w-full space-y-4 shadow-2xl">
+            <div className="flex items-center gap-3 text-red-600">
+              <Trash2 className="w-6 h-6 shrink-0" />
+              <h3 className="font-display text-base font-bold">
+                खाता और सभी डेटा हमेशा के लिए हटाएं?
+              </h3>
+            </div>
+            <p className="text-xs text-slate-600 dark:text-slate-400">
+              चेतावनी: यह क्रिया अपरिवर्तनीय है। आपकी सभी अध्ययन प्रगति, टेस्ट परिणाम, बुकमार्क और व्यक्तिगत डेटा हमेशा के लिए हटा दिए जाएंगे।
+            </p>
+            <div className="space-y-1">
+              <label htmlFor="confirm-del-input" className="block text-xs font-semibold text-slate-700 dark:text-slate-300">
+                पुष्टि के लिए <strong>DELETE</strong> लिखें:
+              </label>
+              <input
+                id="confirm-del-input"
+                type="text"
+                value={deleteConfirmationText}
+                onChange={(e) => setDeleteConfirmationText(e.target.value)}
+                placeholder="DELETE"
+                className="w-full min-h-10 px-3 rounded-xl border border-red-300 dark:border-red-900 bg-white dark:bg-slate-950 text-xs font-mono"
+              />
+            </div>
+            <div className="flex items-center justify-end gap-3 pt-2">
+              <Button variant="secondary" size="sm" onClick={() => setDeleteAccountModalOpen(false)}>
+                <span>रद्द करें</span>
+              </Button>
+              <Button
+                variant="primary"
+                size="sm"
+                onClick={handleDeleteAccount}
+                disabled={deleteConfirmationText !== 'DELETE' || saving}
+                className="bg-red-600 hover:bg-red-700 text-white disabled:opacity-50"
+              >
+                <span>स्थायी रूप से हटाएं</span>
+              </Button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

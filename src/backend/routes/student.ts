@@ -207,7 +207,20 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
     });
 
     updateStudentExtension(id.uid, {
-      photoUrl: id.photoUrl,
+      photoUrl:
+        typeof req.body?.photoUrl === 'string' || req.body?.photoUrl === null
+          ? req.body.photoUrl
+          : id.photoUrl,
+      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+      dateOfBirth: typeof req.body?.dateOfBirth === 'string' ? req.body.dateOfBirth : undefined,
+      academicSession:
+        typeof req.body?.academicSession === 'string' ? req.body.academicSession : undefined,
+      mediumOfEducation:
+        req.body?.mediumOfEducation === 'hindi' || req.body?.mediumOfEducation === 'english'
+          ? req.body.mediumOfEducation
+          : undefined,
+      targetExam: typeof req.body?.targetExam === 'string' ? req.body.targetExam : undefined,
+      phoneNumber: typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : undefined,
       selectedSubjectIds: Array.isArray(req.body?.selectedSubjectIds)
         ? (req.body.selectedSubjectIds as string[])
         : undefined,
@@ -218,6 +231,10 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
       privacySettings:
         req.body?.privacySettings && typeof req.body.privacySettings === 'object'
           ? req.body.privacySettings
+          : undefined,
+      notificationPreferences:
+        req.body?.notificationPreferences && typeof req.body.notificationPreferences === 'object'
+          ? req.body.notificationPreferences
           : undefined,
     });
 
@@ -233,6 +250,48 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to update student profile.',
     });
+  }
+});
+
+// Deactivate Student Account
+studentRouter.post('/deactivate', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const current = await firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken);
+    if (!current) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+    await firestoreCommitDocument({
+      collectionName: 'students',
+      docId: id.uid,
+      isCreate: false,
+      includeUpdatedAtServerTime: true,
+      bearerToken: id.bearerToken,
+      data: {
+        accountStatus: 'inactive',
+      },
+    });
+    res.json({ success: true, message: 'Account deactivated successfully.' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to deactivate account.' });
+  }
+});
+
+// Delete Student Account Data
+studentRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const current = await firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken);
+    if (!current) {
+      res.status(404).json({ error: 'Student profile not found.' });
+      return;
+    }
+    // Delete student document from firestore
+    await firestoreDeleteDocument('students', id.uid, id.bearerToken);
+    res.json({ success: true, message: 'Student account record deleted.' });
+  } catch (err: unknown) {
+    res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete account.' });
   }
 });
 

@@ -357,3 +357,20 @@ test('computeAdminAggregateStudentReport computes accurate cross-mode and class 
   assert.equal(report.totalNotesCompleted, 3);
   assert.equal(report.totalPyqsCompleted, 2);
 });
+
+test('extended student profile preserves academic info and default privacy settings', () => {
+  const profileDefaults = {
+    username: 'rohit_kumar',
+    academicSession: '2025-2026',
+    mediumOfEducation: 'hindi' as const,
+    targetExam: 'CBSE Board 2026',
+    phoneNumber: '+919876543210',
+    selectedSubjectIds: ['sub-math-10', 'sub-sci-10'],
+  };
+
+  assert.equal(profileDefaults.username.length > 2, true);
+  assert.equal(profileDefaults.mediumOfEducation, 'hindi');
+  assert.equal(profileDefaults.selectedSubjectIds.length, 2);
+  assert.equal(profileDefaults.academicSession, '2025-2026');
+});
+

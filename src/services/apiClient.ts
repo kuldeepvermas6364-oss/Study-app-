@@ -350,6 +350,13 @@ export async function updateStudentProfile(
   token: string,
   payload: {
     fullName?: string;
+    photoUrl?: string | null;
+    username?: string | null;
+    dateOfBirth?: string | null;
+    academicSession?: string | null;
+    mediumOfEducation?: 'hindi' | 'english' | null;
+    targetExam?: string | null;
+    phoneNumber?: string | null;
     preferredMode?: LearningMode;
     boardId?: string;
     classLevel?: ClassLevel;
@@ -357,12 +364,31 @@ export async function updateStudentProfile(
     selectedSubjectIds?: string[];
     preferredLanguage?: PreferredStudyLanguage;
     privacySettings?: Partial<StudentPrivacySettings>;
+    notificationPreferences?: Partial<StudentNotificationPreferences>;
   }
 ): Promise<{ profile: ExtendedStudentProfile }> {
   return apiJson('/api/student/profile', {
     method: 'PUT',
     headers: authHeaders(token),
     body: JSON.stringify(payload),
+  });
+}
+
+export async function deactivateStudentAccount(
+  token: string
+): Promise<{ success: boolean; message: string }> {
+  return apiJson('/api/student/deactivate', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function deleteStudentAccountData(
+  token: string
+): Promise<{ success: boolean; message: string }> {
+  return apiJson('/api/student/account', {
+    method: 'DELETE',
+    headers: authHeaders(token),
   });
 }
 

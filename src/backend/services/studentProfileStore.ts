@@ -29,13 +29,22 @@ import {
   type RichStudentBookmark,
   type StudentPrivacySettings,
 } from '../../shared/types/student.ts';
+import type { StudentNotificationPreferences } from '../../shared/types/notifications.ts';
+import { createDefaultNotificationPreferences } from '../../shared/domain/notifications.ts';
 
 export interface StudentProfileExtensionRecord {
   uid: string;
   photoUrl?: string | null;
+  username?: string | null;
+  dateOfBirth?: string | null;
+  academicSession?: string | null;
+  mediumOfEducation?: 'hindi' | 'english' | null;
+  targetExam?: string | null;
+  phoneNumber?: string | null;
   selectedSubjectIds: string[];
   preferredLanguage: PreferredStudyLanguage;
   privacySettings: StudentPrivacySettings;
+  notificationPreferences: StudentNotificationPreferences;
   updatedAt: string;
 }
 
@@ -102,15 +111,31 @@ export function getStudentExtension(uid: string): StudentProfileExtensionRecord 
     return {
       uid,
       photoUrl: null,
+      username: null,
+      dateOfBirth: null,
+      academicSession: null,
+      mediumOfEducation: null,
+      targetExam: null,
+      phoneNumber: null,
       selectedSubjectIds: [],
       preferredLanguage: 'en',
       privacySettings: { ...DEFAULT_STUDENT_PRIVACY_SETTINGS },
+      notificationPreferences: createDefaultNotificationPreferences(),
       updatedAt: new Date(0).toISOString(),
     };
   }
   return {
     uid,
     photoUrl: existing.photoUrl ?? null,
+    username: existing.username ?? null,
+    dateOfBirth: existing.dateOfBirth ?? null,
+    academicSession: existing.academicSession ?? null,
+    mediumOfEducation:
+      existing.mediumOfEducation === 'hindi' || existing.mediumOfEducation === 'english'
+        ? existing.mediumOfEducation
+        : null,
+    targetExam: existing.targetExam ?? null,
+    phoneNumber: existing.phoneNumber ?? null,
     selectedSubjectIds: Array.isArray(existing.selectedSubjectIds)
       ? [...existing.selectedSubjectIds]
       : [],
@@ -127,17 +152,26 @@ export function getStudentExtension(uid: string): StudentProfileExtensionRecord 
           ? 'admins_only'
           : 'private',
     },
-    updatedAt: existing.updatedAt,
-  };
-}
+      notificationPreferences:
+        existing.notificationPreferences ?? createDefaultNotificationPreferences(),
+      updatedAt: existing.updatedAt,
+    };
+  }
 
 export function updateStudentExtension(
   uid: string,
   patch: {
     photoUrl?: string | null;
+    username?: string | null;
+    dateOfBirth?: string | null;
+    academicSession?: string | null;
+    mediumOfEducation?: 'hindi' | 'english' | null;
+    targetExam?: string | null;
+    phoneNumber?: string | null;
     selectedSubjectIds?: string[];
     preferredLanguage?: PreferredStudyLanguage;
     privacySettings?: Partial<StudentPrivacySettings>;
+    notificationPreferences?: Partial<StudentNotificationPreferences>;
   }
 ): StudentProfileExtensionRecord {
   ensureLoaded();
@@ -176,19 +210,77 @@ export function updateStudentExtension(
         : current.privacySettings.achievementVisibility,
   };
 
+  const nextNotif: StudentNotificationPreferences = patch.notificationPreferences
+    ? {
+        ...current.notificationPreferences,
+        ...patch.notificationPreferences,
+        updatedAt: new Date().toISOString(),
+      }
+    : current.notificationPreferences;
+
   const nextPhotoUrl =
     patch.photoUrl !== undefined
-      ? typeof patch.photoUrl === 'string' && /^https?:\/\//i.test(patch.photoUrl)
-        ? patch.photoUrl.slice(0, 500)
+      ? typeof patch.photoUrl === 'string' &&
+        (/^https?:\/\//i.test(patch.photoUrl) || /^data:image\/(jpeg|png|webp|gif);base64,/i.test(patch.photoUrl))
+        ? patch.photoUrl.slice(0, 100_000)
         : null
       : current.photoUrl ?? null;
+
+  const nextUsername =
+    patch.username !== undefined
+      ? typeof patch.username === 'string' && patch.username.trim()
+        ? patch.username.trim().replace(/^@/, '').slice(0, 50)
+        : null
+      : current.username;
+
+  const nextDob =
+    patch.dateOfBirth !== undefined
+      ? typeof patch.dateOfBirth === 'string'
+        ? patch.dateOfBirth.trim().slice(0, 30)
+        : null
+      : current.dateOfBirth;
+
+  const nextSession =
+    patch.academicSession !== undefined
+      ? typeof patch.academicSession === 'string'
+        ? patch.academicSession.trim().slice(0, 30)
+        : null
+      : current.academicSession;
+
+  const nextMedium =
+    patch.mediumOfEducation !== undefined
+      ? patch.mediumOfEducation === 'hindi' || patch.mediumOfEducation === 'english'
+        ? patch.mediumOfEducation
+        : null
+      : current.mediumOfEducation;
+
+  const nextTargetExam =
+    patch.targetExam !== undefined
+      ? typeof patch.targetExam === 'string'
+        ? patch.targetExam.trim().slice(0, 100)
+        : null
+      : current.targetExam;
+
+  const nextPhone =
+    patch.phoneNumber !== undefined
+      ? typeof patch.phoneNumber === 'string'
+        ? patch.phoneNumber.trim().slice(0, 30)
+        : null
+      : current.phoneNumber;
 
   const updated: StudentProfileExtensionRecord = {
     uid,
     photoUrl: nextPhotoUrl,
+    username: nextUsername,
+    dateOfBirth: nextDob,
+    academicSession: nextSession,
+    mediumOfEducation: nextMedium,
+    targetExam: nextTargetExam,
+    phoneNumber: nextPhone,
     selectedSubjectIds: nextSelectedSubjects,
     preferredLanguage: nextLang,
     privacySettings: nextPrivacy,
+    notificationPreferences: nextNotif,
     updatedAt: new Date().toISOString(),
   };
 
@@ -205,9 +297,16 @@ export function mergeStudentProfileWithExtension(
   return {
     ...base,
     photoUrl: ext.photoUrl || tokenPhotoUrl || null,
+    username: ext.username,
+    dateOfBirth: ext.dateOfBirth,
+    academicSession: ext.academicSession,
+    mediumOfEducation: ext.mediumOfEducation,
+    targetExam: ext.targetExam,
+    phoneNumber: ext.phoneNumber,
     selectedSubjectIds: ext.selectedSubjectIds,
     preferredLanguage: ext.preferredLanguage,
     privacySettings: ext.privacySettings,
+    notificationPreferences: ext.notificationPreferences,
   };
 }
 
