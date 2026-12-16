@@ -292,6 +292,7 @@ test('Vidya AI Revenue Assistant answers queries from real synced data without h
   const dummyCtx = {
     adminUid: 'admin_test_1',
     adminEmail: 'admin@vidyasetu.app',
+    now: new Date('2026-12-15T12:00:00Z'),
   };
 
   // Test 1: Today's earning query

@@ -750,10 +750,19 @@ export default function App() {
       {mapsQuotaExceeded && (
         <div
           role="alert"
-          className="sticky top-0 z-50 bg-amber-100 dark:bg-amber-950/90 border-b border-amber-300 dark:border-amber-800 px-4 py-2 text-xs text-amber-950 dark:text-amber-100 flex items-center justify-between gap-3"
+          className="sticky top-0 z-50 bg-amber-50 dark:bg-amber-950/90 border-b border-amber-200 dark:border-amber-800 px-4 py-2.5 text-xs md:text-sm text-amber-900 dark:text-amber-100 flex items-center justify-between gap-3 shadow-sm"
         >
           <span>
-            Maps service is temporarily unavailable because the shared demo API key has reached its quota limit. You can upgrade to your own Cloud project key when ready.
+            Google Maps Platform quota reached. If you are the app owner, visit{' '}
+            <a
+              href="https://developers.google.com/maps/ai/ai-studio?utm_campaign=gmp_mcp_codeassist_v1_aistudio#quota_exceeded_errors"
+              target="_blank"
+              rel="noopener noreferrer"
+              className="underline font-semibold text-amber-950 dark:text-amber-50 hover:text-amber-800"
+            >
+              maps developer site
+            </a>{' '}
+            for instructions to update your account.
           </span>
           <button
             type="button"

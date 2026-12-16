@@ -1,26 +1,20 @@
 /**
- * In-Memory Google Workspace OAuth Bridge (Secondary App: gen-lang-client-0758294167)
+ * In-Memory Google Workspace OAuth Bridge (Project: gen-lang-client-0136602547)
  *
  * SECURITY:
  * - Access tokens are kept STRICTLY in JavaScript RAM (never written to localStorage,
  *   sessionStorage, IndexedDB, cookies, or logs).
- * - Existing Firebase Auth & Firestore remain untouched on the primary project.
+ * - Reuses the primary Firebase App/Auth instance initialized in src/firebase.ts.
  */
 
-import { getApp, getApps, initializeApp, type FirebaseApp } from 'firebase/app';
 import {
-  getAuth,
   GoogleAuthProvider,
+  onAuthStateChanged,
+  reauthenticateWithPopup,
   signInWithPopup,
-  signOut,
-  type Auth,
 } from 'firebase/auth';
-import {
-  CONFIGURED_WORKSPACE_SCOPES,
-  WORKSPACE_OAUTH_CONFIG,
-} from '../config/workspaceOAuthConfig.ts';
-
-const WORKSPACE_APP_NAME = 'vidyasetu-workspace-oauth';
+import { CONFIGURED_WORKSPACE_SCOPES } from '../config/workspaceOAuthConfig.ts';
+import { auth } from '../firebase.ts';
 
 export interface InMemoryWorkspaceSession {
   accessToken: string;
@@ -42,26 +36,12 @@ function notifyListeners() {
   }
 }
 
-function getWorkspaceFirebaseAuth(): Auth {
-  let app: FirebaseApp;
-  const existing = getApps().find((a) => a.name === WORKSPACE_APP_NAME);
-  if (existing) {
-    app = getApp(WORKSPACE_APP_NAME);
-  } else {
-    app = initializeApp(
-      {
-        apiKey: WORKSPACE_OAUTH_CONFIG.apiKey,
-        authDomain: WORKSPACE_OAUTH_CONFIG.authDomain,
-        projectId: WORKSPACE_OAUTH_CONFIG.projectId,
-        storageBucket: WORKSPACE_OAUTH_CONFIG.storageBucket,
-        messagingSenderId: WORKSPACE_OAUTH_CONFIG.messagingSenderId,
-        appId: WORKSPACE_OAUTH_CONFIG.appId,
-      },
-      WORKSPACE_APP_NAME
-    );
+onAuthStateChanged(auth, (firebaseUser) => {
+  if (!firebaseUser && memorySession) {
+    memorySession = null;
+    notifyListeners();
   }
-  return getAuth(app);
-}
+});
 
 export function getWorkspaceSessionInfo(): InMemoryWorkspaceSession | null {
   if (!memorySession) return null;
@@ -90,18 +70,41 @@ export async function connectWorkspaceOAuth(
   scopes: readonly string[] = CONFIGURED_WORKSPACE_SCOPES,
   loginHintEmail?: string
 ): Promise<InMemoryWorkspaceSession> {
-  const workspaceAuth = getWorkspaceFirebaseAuth();
   const provider = new GoogleAuthProvider();
   for (const s of scopes) {
     provider.addScope(s);
   }
+  const effectiveHint = loginHintEmail || auth.currentUser?.email || undefined;
   provider.setCustomParameters({
     include_granted_scopes: 'true',
     prompt: 'consent',
-    ...(loginHintEmail ? { login_hint: loginHintEmail } : {}),
+    ...(effectiveHint ? { login_hint: effectiveHint } : {}),
   });
 
-  const result = await signInWithPopup(workspaceAuth, provider);
+  const currentUser = auth.currentUser;
+  const hasGoogleProvider = Boolean(
+    currentUser?.providerData.some((p) => p.providerId === 'google.com')
+  );
+
+  let result;
+  if (currentUser && hasGoogleProvider) {
+    try {
+      result = await reauthenticateWithPopup(currentUser, provider);
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/user-mismatch') {
+        result = await signInWithPopup(auth, provider);
+      } else {
+        throw err;
+      }
+    }
+  } else {
+    result = await signInWithPopup(auth, provider);
+  }
+
   const credential = GoogleAuthProvider.credentialFromResult(result);
   const accessToken = credential?.accessToken;
   if (!accessToken) {
@@ -112,7 +115,7 @@ export async function connectWorkspaceOAuth(
 
   memorySession = {
     accessToken,
-    accountEmail: result.user.email || loginHintEmail || 'Verified Google Account',
+    accountEmail: result.user.email || effectiveHint || 'Verified Google Account',
     expiresAtMs: Date.now() + 55 * 60 * 1000,
     requestedScopes: [...scopes],
   };
@@ -123,12 +126,4 @@ export async function connectWorkspaceOAuth(
 export async function disconnectWorkspaceOAuth(): Promise<void> {
   memorySession = null;
   notifyListeners();
-  try {
-    const existing = getApps().find((a) => a.name === WORKSPACE_APP_NAME);
-    if (existing) {
-      await signOut(getAuth(existing));
-    }
-  } catch {
-    // Non-fatal
-  }
 }

@@ -609,8 +609,8 @@ async function dispatchConnectorCall(params: {
         id: p.id || '',
         name: p.displayName?.text || 'Unnamed Place',
         address: p.formattedAddress || '',
-        lat: p.location?.latitude ?? 28.6139,
-        lng: p.location?.longitude ?? 77.209,
+        lat: typeof p.location?.latitude === 'number' ? p.location.latitude : null,
+        lng: typeof p.location?.longitude === 'number' ? p.location.longitude : null,
       }));
       return {
         ok: true,

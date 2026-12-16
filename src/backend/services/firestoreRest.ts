@@ -1,5 +1,5 @@
 /**
- * Firestore v1 REST Client for Express / Vercel Serverless Routes
+ * Firestore v1 REST Client for Express Server Routes
  * Calls Firestore using the caller's Firebase ID Token so Firestore Security Rules
  * enforce authorization in depth alongside server-side route checks.
  */

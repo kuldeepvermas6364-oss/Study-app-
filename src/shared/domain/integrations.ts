@@ -153,7 +153,7 @@ export const INTEGRATION_CATALOG: readonly IntegrationCatalogDefinition[] = [
       { moduleId: 'admin_panel', moduleLabel: 'Admin Panel', purpose: 'Authorizes Google Workspace connectors on behalf of authenticated admins', readOrWrite: 'read_write' },
       { moduleId: 'student_profile', moduleLabel: 'Student Profile', purpose: 'Supports Google Sign-In authentication for Class 10 & 12 students', readOrWrite: 'read' },
     ],
-    deploymentNotes: 'OAuth brand provisioned on project gen-lang-client-0758294167; access tokens stay strictly in browser memory.',
+    deploymentNotes: 'OAuth brand provisioned on project gen-lang-client-0136602547; access tokens stay strictly in browser memory.',
     setupInstructions: [
       'Click "Connect Workspace OAuth" in Integration Center to grant scoped in-memory access.',
       'Optional custom OAuth Client ID/Secret metadata can be stored encrypted server-side without ever exposing secrets to the UI.',
@@ -403,9 +403,9 @@ export const INTEGRATION_CATALOG: readonly IntegrationCatalogDefinition[] = [
       { moduleId: 'admin_panel', moduleLabel: 'Admin Panel', purpose: 'Notify admin team spaces about new content reviews', readOrWrite: 'read_write' },
     ],
     deploymentNotes:
-      'Requires a Business/Enterprise Workspace account AND one-time Chat App configuration in Google Cloud Console (gen-lang-client-0758294167).',
+      'Requires a Business/Enterprise Workspace account AND one-time Chat App configuration in Google Cloud Console (gen-lang-client-0136602547).',
     setupInstructions: [
-      'Configure the Chat App in Google Cloud Console -> Google Chat API -> Configuration for project gen-lang-client-0758294167.',
+      'Configure the Chat App in Google Cloud Console -> Google Chat API -> Configuration for project gen-lang-client-0136602547.',
       'Requires a Google Workspace Business/Enterprise account (consumer @gmail.com returns 404/403).',
     ],
     supportsLiveExecution: true,

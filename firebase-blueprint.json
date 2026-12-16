@@ -603,6 +603,66 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "resourceType", "resourceId", "title", "changeSummary", "editedByActor", "actorUid", "beforeSnapshotJson", "afterSnapshotJson", "istTimestamp", "createdAt"]
+    },
+    "IntegrationRegistryConfig": {
+      "title": "IntegrationRegistryConfig",
+      "description": "Centralized configuration, module permissions, and redacted health status for one of the 18 integrations.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "enum": ["firebase", "cloud_sql", "oauth", "google_drive", "google_picker", "google_docs", "google_sheets", "google_slides", "google_keep", "google_tasks", "gmail", "google_chat", "google_meet", "contacts", "google_classroom", "google_forms", "google_calendar", "google_maps"] },
+        "enabled": { "type": "boolean" },
+        "allowedModules": {
+          "type": "object",
+          "properties": {
+            "study_material": { "type": "boolean" },
+            "notes": { "type": "boolean" },
+            "pdf_reader": { "type": "boolean" },
+            "admin_panel": { "type": "boolean" },
+            "study_planner": { "type": "boolean" },
+            "practice_mcq": { "type": "boolean" },
+            "online_tests": { "type": "boolean" },
+            "student_profile": { "type": "boolean" },
+            "vidya_ai": { "type": "boolean" }
+          },
+          "required": ["study_material", "notes", "pdf_reader", "admin_panel", "study_planner", "practice_mcq", "online_tests", "student_profile", "vidya_ai"]
+        },
+        "customSettings": { "type": "object" },
+        "hasEncryptedSecretConfig": { "type": "boolean" },
+        "secretHint": { "type": "string", "maxLength": 32 },
+        "lastHealthStatus": { "type": "string", "enum": ["healthy", "connected", "requires_authorization", "warning", "error", "disabled"] },
+        "lastHealthMessage": { "type": "string", "maxLength": 400 },
+        "lastTestedAt": { "type": "string", "maxLength": 64 },
+        "lastSuccessAt": { "type": "string", "maxLength": 64 },
+        "lastErrorAt": { "type": "string", "maxLength": 64 },
+        "lastErrorMessage": { "type": "string", "maxLength": 400 },
+        "lastLatencyMs": { "type": "number" },
+        "updatedAt": { "type": "string", "format": "date-time" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" }
+      },
+      "required": ["id", "enabled", "allowedModules", "customSettings", "hasEncryptedSecretConfig", "updatedAt", "updatedByUid"]
+    },
+    "IntegrationActivityLog": {
+      "title": "IntegrationActivityLog",
+      "description": "Immutable, secret-redacted audit entry for centralized integration execution and tests.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "integrationId": { "type": "string", "enum": ["firebase", "cloud_sql", "oauth", "google_drive", "google_picker", "google_docs", "google_sheets", "google_slides", "google_keep", "google_tasks", "gmail", "google_chat", "google_meet", "contacts", "google_classroom", "google_forms", "google_calendar", "google_maps"] },
+        "integrationName": { "type": "string", "minLength": 2, "maxLength": 120 },
+        "moduleId": { "type": "string", "enum": ["study_material", "notes", "pdf_reader", "admin_panel", "study_planner", "practice_mcq", "online_tests", "student_profile", "vidya_ai"] },
+        "action": { "type": "string", "minLength": 2, "maxLength": 100 },
+        "actorUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "actorEmail": { "type": "string", "minLength": 3, "maxLength": 254 },
+        "actorType": { "type": "string", "enum": ["human_admin", "vidya_ai_admin", "system"] },
+        "outcome": { "type": "string", "enum": ["success", "blocked", "error"] },
+        "statusCode": { "type": "integer" },
+        "latencyMs": { "type": "number" },
+        "summary": { "type": "string", "minLength": 2, "maxLength": 500 },
+        "errorMessage": { "type": "string", "maxLength": 400 },
+        "istTimestamp": { "type": "string", "minLength": 2, "maxLength": 64 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "integrationId", "integrationName", "moduleId", "action", "actorUid", "actorEmail", "actorType", "outcome", "statusCode", "latencyMs", "summary", "istTimestamp", "createdAt"]
     }
   },
   "firestore": {
@@ -721,6 +781,14 @@
     "/content_revisions/{revisionId}": {
       "schema": { "$ref": "#/entities/ContentRevision" },
       "description": "Immutable content edit snapshots for version restore."
+    },
+    "/integration_registry/{integrationId}": {
+      "schema": { "$ref": "#/entities/IntegrationRegistryConfig" },
+      "description": "Centralized integration enablement, module RBAC matrix, and redacted health telemetry."
+    },
+    "/integration_activity_logs/{logId}": {
+      "schema": { "$ref": "#/entities/IntegrationActivityLog" },
+      "description": "Immutable secret-redacted audit trail for integration API actions."
     }
   }
 }

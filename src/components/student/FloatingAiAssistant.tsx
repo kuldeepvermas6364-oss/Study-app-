@@ -71,7 +71,7 @@ function clampMascotPosition(x: number, y: number): { x: number; y: number } {
   if (typeof window === 'undefined') return { x, y };
   return {
     x: Math.max(12, Math.min(Math.max(12, window.innerWidth - 76), x)),
-    y: Math.max(76, Math.min(Math.max(76, window.innerHeight - 96), y)),
+    y: Math.max(76, Math.min(Math.max(76, window.innerHeight - 156), y)),
   };
 }
 

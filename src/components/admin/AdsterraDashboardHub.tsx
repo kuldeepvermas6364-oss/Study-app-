@@ -335,7 +335,7 @@ export function AdsterraDashboardHub({
               <span className="mx-1.5 opacity-60">·</span>
               <span className="opacity-90">
                 {!isConfigured
-                  ? `Add ${sync?.envVarName || 'ADSTERRA_API_KEY'} in Vercel Environment Variables or configure it in Settings tab below.`
+                  ? `Add ${sync?.envVarName || 'ADSTERRA_API_KEY'} in App Secrets / Server Environment Variables or configure it in API Connection below.`
                   : sync?.lastError
                   ? sync.lastError
                   : `Last Synced: ${sync?.lastSyncedAt ? new Date(sync.lastSyncedAt).toLocaleString() : 'Pending'}`}
@@ -345,7 +345,7 @@ export function AdsterraDashboardHub({
 
           <div className="flex items-center gap-2 shrink-0 font-mono text-[11px]">
             <span className="px-2 py-0.5 rounded bg-white/70 dark:bg-slate-900/70 border border-current">
-              Source: {sync?.tokenSource === 'env_var' ? 'Vercel Env Var (ADSTERRA_API_KEY)' : sync?.tokenSource === 'sealed_admin_secret' ? 'Sealed Admin Secret' : 'Not Configured'}
+              Source: {sync?.tokenSource === 'env_var' ? 'Server Env Var (ADSTERRA_API_KEY)' : sync?.tokenSource === 'sealed_admin_secret' ? 'Sealed Admin Secret' : 'Not Configured'}
             </span>
           </div>
         </div>
@@ -632,7 +632,7 @@ export function AdsterraDashboardHub({
             {activeChartPoints.length === 0 ? (
               <div className="p-8 text-center text-xs text-slate-500 dark:text-slate-400">
                 {!isConfigured
-                  ? 'No synchronized Adsterra statistics yet. Configure ADSTERRA_API_KEY in Vercel to load live reporting.'
+                  ? 'No synchronized Adsterra statistics yet. Configure ADSTERRA_API_KEY in App Secrets or API Connection settings to load live reporting.'
                   : 'No activity recorded in the selected period.'}
               </div>
             ) : (
@@ -793,7 +793,7 @@ export function AdsterraDashboardHub({
                   <tr>
                     <td colSpan={9} className="p-6 text-center text-slate-500">
                       {!isConfigured
-                        ? 'No placement data. Connect ADSTERRA_API_KEY in Vercel to sync.'
+                        ? 'No placement data. Configure ADSTERRA_API_KEY in App Secrets or API Connection settings to sync.'
                         : 'No placements found matching query.'}
                     </td>
                   </tr>
@@ -1209,20 +1209,20 @@ export function AdsterraDashboardHub({
             </p>
           </div>
 
-          {/* Vercel Environment Variable Instructions Card */}
+          {/* Server Environment Variable / Secrets Instructions Card */}
           <div className="p-4 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50/60 dark:bg-blue-950/20 space-y-2 text-xs">
             <div className="flex items-center gap-2 font-bold text-blue-900 dark:text-blue-300">
               <Sparkles className="w-4 h-4 text-blue-600" aria-hidden="true" />
-              <span>Recommended Setup for Vercel:</span>
+              <span>Recommended Setup (Server Secrets):</span>
             </div>
             <p className="text-slate-700 dark:text-slate-300">
-              Add your Adsterra Publisher API Token in your <strong>Vercel Project Settings &rarr; Environment Variables</strong> under the exact name:
+              Add your Adsterra Publisher API Token in your <strong>AI Studio Secrets &rarr; Environment Variables</strong> under the exact name:
             </p>
             <div className="p-2 rounded-lg bg-white dark:bg-slate-900 font-mono font-bold text-sm text-blue-700 dark:text-blue-400 border border-blue-200 dark:border-blue-800 inline-block">
               ADSTERRA_API_KEY
             </div>
             <p className="text-[11px] text-slate-500">
-              Once added in Vercel, redeploy your app or trigger a redeployment. The server will automatically read <code className="font-mono">process.env.ADSTERRA_API_KEY</code> across all serverless invocations.
+              Once configured, the server automatically reads <code className="font-mono">process.env.ADSTERRA_API_KEY</code> securely across all backend requests.
             </p>
           </div>
 

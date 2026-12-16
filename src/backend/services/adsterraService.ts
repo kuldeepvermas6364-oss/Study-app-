@@ -3,7 +3,7 @@
  *
  * Connects securely to https://api3.adsterratools.com/publisher using X-API-Key.
  * Token priority:
- *   1. Server Environment Variable: process.env.ADSTERRA_API_KEY (recommended for Vercel)
+ *   1. Server Environment Variable: process.env.ADSTERRA_API_KEY (recommended via AI Studio Secrets)
  *   2. AES-256-GCM sealed server secret configured from Admin Panel -> Monetization -> API Settings
  *
  * ZERO DUMMY DATA POLICY:
@@ -298,7 +298,7 @@ function buildAdsterraUrl(
 function sanitizeProviderError(status: number, rawMessage: string): string {
   const cleaned = rawMessage.replace(/(X-API-Key|Bearer)\s*[:=]?\s*\S+/gi, '[REDACTED]').trim();
   if (status === 401 || status === 403) {
-    return 'Adsterra API rejected authentication (HTTP 401/403). Verify ADSTERRA_API_KEY in Vercel or API Connection Settings.';
+    return 'Adsterra API rejected authentication (HTTP 401/403). Verify ADSTERRA_API_KEY in Server Secrets or API Connection Settings.';
   }
   if (status === 429) {
     return 'Adsterra API rate limit reached (HTTP 429). Please retry after a short pause.';
@@ -318,7 +318,7 @@ export async function callAdsterraApi<T = unknown>(params: {
       ok: false,
       status: 412,
       data: null,
-      errorMessage: `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Vercel Environment Variables or save it in API Connection Settings.`,
+      errorMessage: `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Server Secrets or save it in API Connection Settings.`,
     };
   }
 
@@ -450,7 +450,7 @@ export async function testAdsterraConnection(params?: {
   const tokenInfo = resolveAdsterraTokenInfo();
   if (!tokenInfo.token) {
     cache.status = 'not_configured';
-    cache.lastError = `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Vercel Environment Variables or save a token below.`;
+    cache.lastError = `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Server Secrets or save a token below.`;
     flushCache();
     return {
       ok: false,
@@ -578,7 +578,7 @@ export async function syncAdsterraData(params?: {
     const tokenInfo = resolveAdsterraTokenInfo();
     if (!tokenInfo.token) {
       cache.status = 'not_configured';
-      cache.lastError = `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Vercel Environment Variables or save a token below.`;
+      cache.lastError = `Adsterra API token not configured. Add ${ADSTERRA_ENV_VAR_NAME} in Server Secrets or save a token below.`;
       flushCache();
       return {
         ok: false,

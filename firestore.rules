@@ -640,6 +640,66 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isIntegrationId(val) {
+      return val in ['firebase', 'cloud_sql', 'oauth', 'google_drive', 'google_picker', 'google_docs', 'google_sheets', 'google_slides', 'google_keep', 'google_tasks', 'gmail', 'google_chat', 'google_meet', 'contacts', 'google_classroom', 'google_forms', 'google_calendar', 'google_maps'];
+    }
+
+    function isVidyaModuleId(val) {
+      return val in ['study_material', 'notes', 'pdf_reader', 'admin_panel', 'study_planner', 'practice_mcq', 'online_tests', 'student_profile', 'vidya_ai'];
+    }
+
+    function isValidIntegrationRegistryConfig(data) {
+      return data.keys().hasAll(['id', 'enabled', 'allowedModules', 'customSettings', 'hasEncryptedSecretConfig', 'updatedAt', 'updatedByUid'])
+        && data.keys().hasOnly(['id', 'enabled', 'allowedModules', 'customSettings', 'hasEncryptedSecretConfig', 'secretHint', 'lastHealthStatus', 'lastHealthMessage', 'lastTestedAt', 'lastSuccessAt', 'lastErrorAt', 'lastErrorMessage', 'lastLatencyMs', 'updatedAt', 'updatedByUid'])
+        && isIntegrationId(data.id)
+        && data.enabled is bool
+        && data.allowedModules is map
+        && data.allowedModules.keys().hasAll(['study_material', 'notes', 'pdf_reader', 'admin_panel', 'study_planner', 'practice_mcq', 'online_tests', 'student_profile', 'vidya_ai'])
+        && data.allowedModules.keys().hasOnly(['study_material', 'notes', 'pdf_reader', 'admin_panel', 'study_planner', 'practice_mcq', 'online_tests', 'student_profile', 'vidya_ai'])
+        && data.allowedModules.study_material is bool
+        && data.allowedModules.notes is bool
+        && data.allowedModules.pdf_reader is bool
+        && data.allowedModules.admin_panel is bool
+        && data.allowedModules.study_planner is bool
+        && data.allowedModules.practice_mcq is bool
+        && data.allowedModules.online_tests is bool
+        && data.allowedModules.student_profile is bool
+        && data.allowedModules.vidya_ai is bool
+        && data.customSettings is map
+        && data.customSettings.size() <= 20
+        && data.hasEncryptedSecretConfig is bool
+        && (!('secretHint' in data) || (data.secretHint is string && data.secretHint.size() <= 32))
+        && (!('lastHealthStatus' in data) || (data.lastHealthStatus in ['healthy', 'connected', 'requires_authorization', 'warning', 'error', 'disabled']))
+        && (!('lastHealthMessage' in data) || (data.lastHealthMessage is string && data.lastHealthMessage.size() <= 400))
+        && (!('lastTestedAt' in data) || (data.lastTestedAt is string && data.lastTestedAt.size() <= 64))
+        && (!('lastSuccessAt' in data) || (data.lastSuccessAt is string && data.lastSuccessAt.size() <= 64))
+        && (!('lastErrorAt' in data) || (data.lastErrorAt is string && data.lastErrorAt.size() <= 64))
+        && (!('lastErrorMessage' in data) || (data.lastErrorMessage is string && data.lastErrorMessage.size() <= 400))
+        && (!('lastLatencyMs' in data) || (data.lastLatencyMs is number && data.lastLatencyMs >= 0 && data.lastLatencyMs <= 300000))
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidIntegrationActivityLog(data) {
+      return data.keys().hasAll(['id', 'integrationId', 'integrationName', 'moduleId', 'action', 'actorUid', 'actorEmail', 'actorType', 'outcome', 'statusCode', 'latencyMs', 'summary', 'istTimestamp', 'createdAt'])
+        && data.keys().hasOnly(['id', 'integrationId', 'integrationName', 'moduleId', 'action', 'actorUid', 'actorEmail', 'actorType', 'outcome', 'statusCode', 'latencyMs', 'summary', 'errorMessage', 'istTimestamp', 'createdAt'])
+        && isValidId(data.id)
+        && isIntegrationId(data.integrationId)
+        && data.integrationName is string && data.integrationName.size() >= 2 && data.integrationName.size() <= 120
+        && isVidyaModuleId(data.moduleId)
+        && data.action is string && data.action.size() >= 2 && data.action.size() <= 100
+        && isValidId(data.actorUid)
+        && data.actorEmail is string && data.actorEmail.size() >= 3 && data.actorEmail.size() <= 254
+        && data.actorType in ['human_admin', 'vidya_ai_admin', 'system']
+        && data.outcome in ['success', 'blocked', 'error']
+        && data.statusCode is int && data.statusCode >= 100 && data.statusCode <= 599
+        && data.latencyMs is number && data.latencyMs >= 0 && data.latencyMs <= 300000
+        && data.summary is string && data.summary.size() >= 2 && data.summary.size() <= 500
+        && (!('errorMessage' in data) || (data.errorMessage is string && data.errorMessage.size() <= 400))
+        && data.istTimestamp is string && data.istTimestamp.size() >= 2 && data.istTimestamp.size() <= 64
+        && data.createdAt is timestamp;
+    }
+
     // 4. Collection Access Policies
 
     match /admins/{adminId} {
@@ -949,6 +1009,44 @@ service cloud.firestore {
       allow get: if isValidId(revisionId) && isAdmin();
       allow list: if isAdmin();
       allow create: if isValidId(revisionId) && isContentEditor() && isValidContentRevision(incoming()) && incoming().id == revisionId && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /integration_registry/{integrationId} {
+      allow get: if isValidId(integrationId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(integrationId)
+        && isPlatformAdmin()
+        && isValidIntegrationRegistryConfig(incoming())
+        && incoming().id == integrationId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(integrationId)
+        && isAdmin()
+        && isValidIntegrationRegistryConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time
+        && (
+          (isPlatformAdmin() && incoming().diff(existing()).affectedKeys().hasOnly(['enabled', 'allowedModules', 'customSettings', 'hasEncryptedSecretConfig', 'secretHint', 'lastHealthStatus', 'lastHealthMessage', 'lastTestedAt', 'lastSuccessAt', 'lastErrorAt', 'lastErrorMessage', 'lastLatencyMs', 'updatedAt', 'updatedByUid'])) ||
+          (incoming().enabled == existing().enabled
+            && incoming().allowedModules == existing().allowedModules
+            && incoming().customSettings == existing().customSettings
+            && incoming().hasEncryptedSecretConfig == existing().hasEncryptedSecretConfig
+            && incoming().diff(existing()).affectedKeys().hasOnly(['lastHealthStatus', 'lastHealthMessage', 'lastTestedAt', 'lastSuccessAt', 'lastErrorAt', 'lastErrorMessage', 'lastLatencyMs', 'updatedAt', 'updatedByUid']))
+        );
+      allow delete: if false;
+    }
+
+    match /integration_activity_logs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+      allow create: if isValidId(logId)
+        && isAdmin()
+        && isValidIntegrationActivityLog(incoming())
+        && incoming().id == logId
+        && incoming().actorUid == request.auth.uid
+        && incoming().createdAt == request.time;
       allow update, delete: if false;
     }
   }

@@ -17,7 +17,7 @@ import {
 
 const MOCK_CTX = {
   adminUid: 'admin-test-1',
-  adminEmail: 'yrathour90@gmail.com',
+  adminEmail: 'did78994@gmail.com',
   actorType: 'human_admin' as const,
 };
 
@@ -131,7 +131,7 @@ test('tokeninfo verification + mocked Drive & Gmail calls transition status hone
     if (url.includes('oauth2.googleapis.com/tokeninfo')) {
       return new Response(
         JSON.stringify({
-          email: 'yrathour90@gmail.com',
+          email: 'did78994@gmail.com',
           expires_in: '3500',
           scope:
             'https://www.googleapis.com/auth/drive.file https://www.googleapis.com/auth/drive.metadata.readonly https://www.googleapis.com/auth/gmail.readonly https://www.googleapis.com/auth/gmail.send',
@@ -157,7 +157,7 @@ test('tokeninfo verification + mocked Drive & Gmail calls transition status hone
     fetchImpl: mockFetch,
   });
   assert.equal(verified.valid, true);
-  assert.equal(verified.email, 'yrathour90@gmail.com');
+  assert.equal(verified.email, 'did78994@gmail.com');
 
   const driveResult = await executeIntegrationAction({
     integrationId: 'google_drive',
@@ -300,5 +300,26 @@ test('Vidya AI answers integration queries honestly without secrets and requires
   });
   assert.equal(applied.ok, true);
   assert.equal(getIntegrationConfig('google_sheets').allowedModules.practice_mcq, false);
+});
+
+test('firebase-applet-config.json and WORKSPACE_OAUTH_CONFIG align on current project without legacy IDs', async () => {
+  const fs = await import('node:fs');
+  const path = await import('node:path');
+  const { WORKSPACE_OAUTH_CONFIG, CONFIGURED_WORKSPACE_SCOPES } = await import(
+    '../../config/workspaceOAuthConfig.ts'
+  );
+  const rawCfg = JSON.parse(
+    fs.readFileSync(path.resolve(process.cwd(), 'firebase-applet-config.json'), 'utf8')
+  ) as Record<string, string>;
+
+  assert.equal(rawCfg.projectId, 'gen-lang-client-0136602547');
+  assert.equal(
+    rawCfg.firestoreDatabaseId,
+    'ai-studio-vidyasetu-377116e8-2477-4d0f-bc41-da1e23a4a319'
+  );
+  assert.equal(WORKSPACE_OAUTH_CONFIG.projectId, rawCfg.projectId);
+  assert.equal(WORKSPACE_OAUTH_CONFIG.appId, rawCfg.appId);
+  assert.equal(WORKSPACE_OAUTH_CONFIG.oAuthClientId, rawCfg.oAuthClientId);
+  assert.equal(CONFIGURED_WORKSPACE_SCOPES.length, 17);
 });
 

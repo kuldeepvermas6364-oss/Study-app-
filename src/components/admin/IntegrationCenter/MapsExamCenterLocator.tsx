@@ -11,9 +11,10 @@ import {
   AdvancedMarker,
   Map as GoogleMap,
   Pin,
+  useMap,
 } from '@vis.gl/react-google-maps';
 import { AlertTriangle, MapPin, Search } from 'lucide-react';
-import { Component, useState, type FormEvent, type ReactNode } from 'react';
+import { Component, useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { executeIntegrationActionApi } from '../../../services/apiClient.ts';
 import { Button } from '../../design-system/Button.tsx';
 
@@ -51,25 +52,25 @@ class MapRenderBoundary extends Component<
   }
 }
 
+function MapCameraSync({ target }: { target: { lat: number; lng: number } | null }) {
+  const map = useMap();
+  useEffect(() => {
+    if (map && target) {
+      map.panTo(target);
+      map.setZoom(13);
+    }
+  }, [map, target]);
+  return null;
+}
+
 export function MapsExamCenterLocator({ token }: { token: string }) {
   const apiKey = (import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined)?.trim() || '';
   const [query, setQuery] = useState('CBSE Regional Office Delhi');
   const [busy, setBusy] = useState(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
-  const [places, setPlaces] = useState<PlaceSearchResult[]>([
-    {
-      name: 'Central Board of Secondary Education (CBSE HQ)',
-      address: 'Shiksha Kendra, 2 Community Centre, Preet Vihar, Delhi',
-      lat: 28.6368,
-      lng: 77.2952,
-      rating: null,
-    },
-  ]);
+  const [places, setPlaces] = useState<PlaceSearchResult[]>([]);
   const [selectedPlace, setSelectedPlace] = useState<PlaceSearchResult | null>(null);
-  const [mapCenter, setMapCenter] = useState<{ lat: number; lng: number }>({
-    lat: 28.6368,
-    lng: 77.2952,
-  });
+  const [cameraTarget, setCameraTarget] = useState<{ lat: number; lng: number } | null>(null);
 
   const handleSearch = async (e: FormEvent) => {
     e.preventDefault();
@@ -94,13 +95,17 @@ export function MapsExamCenterLocator({ token }: { token: string }) {
       const dataObj = res.data as { places?: PlaceSearchResult[] } | undefined;
       const found = Array.isArray(dataObj?.places) ? dataObj.places : [];
       if (found.length === 0) {
+        setPlaces([]);
+        setSelectedPlace(null);
         setErrorMsg('No matching centers found for this search.');
       } else {
         setPlaces(found);
         const firstWithCoords = found.find((p) => p.lat !== null && p.lng !== null);
         if (firstWithCoords && firstWithCoords.lat !== null && firstWithCoords.lng !== null) {
-          setMapCenter({ lat: firstWithCoords.lat, lng: firstWithCoords.lng });
+          setCameraTarget({ lat: firstWithCoords.lat, lng: firstWithCoords.lng });
           setSelectedPlace(firstWithCoords);
+        } else {
+          setSelectedPlace(found[0] ?? null);
         }
       }
     } catch (err: unknown) {
@@ -159,12 +164,12 @@ export function MapsExamCenterLocator({ token }: { token: string }) {
             <GoogleMap
               mapId="DEMO_MAP_ID"
               internalUsageAttributionIds={['gmp_mcp_codeassist_v1_aistudio']}
-              defaultCenter={mapCenter}
-              center={mapCenter}
+              defaultCenter={{ lat: 28.6139, lng: 77.209 }}
               defaultZoom={11}
               gestureHandling="cooperative"
               style={{ width: '100%', height: '100%' }}
             >
+              <MapCameraSync target={cameraTarget} />
               {places.map((p, idx) =>
                 p.lat !== null && p.lng !== null ? (
                   <AdvancedMarker
@@ -173,7 +178,7 @@ export function MapsExamCenterLocator({ token }: { token: string }) {
                     title={p.name}
                     onClick={() => {
                       setSelectedPlace(p);
-                      setMapCenter({ lat: p.lat!, lng: p.lng! });
+                      setCameraTarget({ lat: p.lat!, lng: p.lng! });
                     }}
                   >
                     <Pin background="#1d4ed8" glyphColor="#ffffff" borderColor="#1e3a8a" />
@@ -184,6 +189,12 @@ export function MapsExamCenterLocator({ token }: { token: string }) {
           </APIProvider>
         </div>
       </MapRenderBoundary>
+
+      {places.length === 0 && !busy && !errorMsg && (
+        <p className="text-[11px] text-slate-500 dark:text-slate-400">
+          Click <strong>Search Places</strong> to load live Exam Centers, Regional Offices, or Public Libraries directly from Google Places API (New).
+        </p>
+      )}
 
       {selectedPlace && (
         <div className="p-3 rounded-lg border border-blue-200 dark:border-blue-900 bg-blue-50/70 dark:bg-blue-950/30 text-xs space-y-0.5">
@@ -207,7 +218,7 @@ export function MapsExamCenterLocator({ token }: { token: string }) {
               onClick={() => {
                 setSelectedPlace(p);
                 if (p.lat !== null && p.lng !== null) {
-                  setMapCenter({ lat: p.lat, lng: p.lng });
+                  setCameraTarget({ lat: p.lat, lng: p.lng });
                 }
               }}
               className="text-left p-2 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-xs cursor-pointer"

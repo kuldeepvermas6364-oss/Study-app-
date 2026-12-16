@@ -8,6 +8,8 @@
 5. All IDs match `^[a-zA-Z0-9_\-]+$` (max 128 chars) and all timestamps (`createdAt`, `updatedAt`) enforce `request.time`.
 6. Every write enforces strict allowlisted keys (`hasAll` + `hasOnly` on create; `affectedKeys().hasOnly(...)` on update) to block shadow fields and privilege escalation.
 
+7. `integration_registry` and `integration_activity_logs` are readable only by verified active admins (`isAdmin()`). Global enablement, module RBAC matrix, and customSettings updates require `isPlatformAdmin()`, while `integration_activity_logs` is strictly append-only (`update` and `delete` denied).
+
 ## 2. Dirty Dozen Attack Vectors (Expected: PERMISSION_DENIED)
 1. Student attempts `create` in `/admins/{uid}` to grant self admin privileges -> DENIED (`isAdmin()` false).
 2. Student attempts `update` on `/students/{uid}` setting `accountStatus: "active"` after suspension -> DENIED (`affectedKeys().hasOnly` blocks `accountStatus`).
@@ -25,4 +27,8 @@
 14. Reviewer or content manager attempts `create`/`update` on `ai_admin_config` to escalate AI permissions -> DENIED (`isPlatformAdmin()` required).
 15. Admin attempts `update` or `delete` on `ai_admin_audit_logs` or `content_revisions` -> DENIED (`allow update, delete: if false`).
 16. Admin attempts shadow field injection on `ai_admin_tasks` or `ai_admin_config` -> DENIED (`keys().hasOnly(...)` fails).
+17. Student or unauthenticated user attempts `get`/`list`/`write` on `integration_registry` or `integration_activity_logs` -> DENIED (`isAdmin()` required).
+18. Reviewer or content manager attempts to toggle `enabled` or `allowedModules` in `integration_registry` -> DENIED (`isPlatformAdmin()` required for policy changes).
+19. Admin attempts `update` or `delete` on `integration_activity_logs/{id}` -> DENIED (`allow update, delete: if false`).
+20. Admin attempts shadow field injection (e.g. `rawOAuthToken: "..."`) in `integration_registry` or `integration_activity_logs` -> DENIED (`keys().hasOnly(...)` fails).
 

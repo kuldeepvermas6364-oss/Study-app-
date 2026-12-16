@@ -2233,7 +2233,7 @@ export async function toolQueryAdsterraRevenue(
   let message = '';
   if (!snapshot.configured) {
     message =
-      'Adsterra API Token is currently not configured in server environment (ADSTERRA_API_KEY). Please add ADSTERRA_API_KEY to your Vercel Environment Variables or configure it under Admin Panel -> Monetization -> API Settings to view real revenue analytics. (Zero dummy figures generated).';
+      'Adsterra API Token is currently not configured in server environment (ADSTERRA_API_KEY). Please add ADSTERRA_API_KEY to your Server Environment Secrets or configure it under Admin Panel -> Monetization -> API Settings to view real revenue analytics. (Zero dummy figures generated).';
   } else if (snapshot.status === 'error' && !snapshot.kpis.hasData) {
     message = `Adsterra API connection error: ${snapshot.lastError || 'Failed to authenticate or fetch statistics'}. Please check your token or network connection.`;
   } else if (!snapshot.kpis.hasData) {

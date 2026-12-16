@@ -80,7 +80,7 @@ export function IntegrationDetailDrawer({
     label: string;
     description: string;
   } | null>(null);
-  const [confirmEmailTo, setConfirmEmailTo] = useState('yrathour90@gmail.com');
+  const [confirmEmailTo, setConfirmEmailTo] = useState('did78994@gmail.com');
   const [confirmTitleInput, setConfirmTitleInput] = useState(`VidyaSetu ${def.shortName} Update`);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
 

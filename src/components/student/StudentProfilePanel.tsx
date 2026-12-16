@@ -11,6 +11,7 @@ import {
   ChevronRight,
   ClipboardCheck,
   Clock,
+  Coins,
   Download,
   Edit3,
   ExternalLink,
@@ -96,6 +97,7 @@ import { DEFAULT_STUDENT_PRIVACY_SETTINGS } from '../../shared/types/student.ts'
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
+import { DailyRewardsSection } from './DailyRewardsSection.tsx';
 
 type AuthFormMode = 'login' | 'register' | 'reset';
 
@@ -106,6 +108,7 @@ export type ProfileWorkspaceTab =
   | 'history'
   | 'bookmarks'
   | 'achievements'
+  | 'rewards'
   | 'settings'
   | 'privacy';
 
@@ -855,6 +858,7 @@ export function StudentProfilePanel({
     { id: 'bookmarks', label: 'सहेजी गई सामग्री', icon: Bookmark, badge: bookmarks.length },
     { id: 'history', label: 'सीखने का इतिहास', icon: History, badge: history.length },
     { id: 'achievements', label: 'उपलब्धियां', icon: Award, badge: earnedAchievementsCount },
+    { id: 'rewards', label: 'कॉइन्स व रिवॉर्ड्स', icon: Coins },
     { id: 'settings', label: 'प्राथमिकताएं व सेटिंग्स', icon: Bell },
     { id: 'privacy', label: 'खाता और सुरक्षा', icon: Shield },
   ];
@@ -2066,6 +2070,13 @@ export function StudentProfilePanel({
             ))}
           </div>
         </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          TAB 6B: DAILY COINS & REWARDS
+          ===================================================================== */}
+      {user && activeTab === 'rewards' && (
+        <DailyRewardsSection highContrast={highContrast} onAnnounce={onAnnounce} />
       )}
 
       {/* =====================================================================
