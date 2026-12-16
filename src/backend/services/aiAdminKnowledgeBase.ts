@@ -609,6 +609,20 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     targetModule: 'personal_ai',
     description: 'Run real diagnostics on Groq API, Firestore database, IST scheduler, Integration Center, and recent AI error logs.',
   },
+  manage_memory: {
+    toolName: 'manage_memory',
+    defaultMode: 'automatic',
+    requiredPermission: 'readDashboard',
+    targetModule: 'personal_ai',
+    description: 'Permanently store, update, retrieve, or delete administrator preferences, project instructions, and operational facts.',
+  },
+  execute_voice_approval: {
+    toolName: 'execute_voice_approval',
+    defaultMode: 'automatic',
+    requiredPermission: 'publishApprovedContent',
+    targetModule: 'personal_ai',
+    description: 'Authorize and execute pending operations immediately upon natural spoken admin approval without redundant UI clicks.',
+  },
   // Mode 3: Strictly Restricted Operations
   delete_permanent: {
     toolName: 'delete_permanent',
@@ -798,6 +812,8 @@ const TOOL_CATEGORY_MAP: Record<AiAdminToolName, ToolRegistryCatalogEntry['categ
   retry_task: 'diagnostics',
   run_workflow: 'diagnostics',
   check_system_health: 'diagnostics',
+  manage_memory: 'memory',
+  execute_voice_approval: 'diagnostics',
   query_integrations: 'integrations',
   manage_integration_policy: 'integrations',
   delete_permanent: 'restricted',
@@ -821,6 +837,8 @@ const TOOL_SCHEMA_MAP: Partial<Record<AiAdminToolName, string>> = {
   query_integrations: '{ integrationQuery?: string, dateFilter?: "today"|"7d"|"30d"|"all" }',
   manage_integration_policy: '{ integrationId: string, enabled?: boolean, moduleId?: string, moduleEnabled?: boolean, reason?: string }',
   query_adsterra_revenue: '{ question?: string, queryType?: string }',
+  manage_memory: '{ action: "save"|"retrieve"|"delete"|"clear", category?: string, key?: string, value?: string, query?: string }',
+  execute_voice_approval: '{ confirmed: boolean, targetTaskId?: string, explicitInstruction?: string }',
 };
 
 export function getToolRegistryCatalog(config: AiAdminConfig): ToolRegistryCatalogEntry[] {

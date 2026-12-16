@@ -40,6 +40,7 @@ export type AiJarvisState =
   | 'EXECUTING'
   | 'WAITING_FOR_APPROVAL'
   | 'SPEAKING'
+  | 'INTERRUPTED'
   | 'COMPLETED'
   | 'ERROR';
 
@@ -285,6 +286,8 @@ export type AiAdminToolName =
   | 'manage_tests'
   | 'inspect_students_summary'
   | 'check_system_health'
+  | 'manage_memory'
+  | 'execute_voice_approval'
   | 'delete_permanent'
   | 'modify_permissions'
   | 'modify_security_settings'
@@ -292,7 +295,7 @@ export type AiAdminToolName =
 
 export interface ToolRegistryCatalogEntry {
   toolName: AiAdminToolName;
-  category: 'navigation' | 'content' | 'tests' | 'notifications' | 'analytics' | 'diagnostics' | 'integrations' | 'restricted';
+  category: 'navigation' | 'content' | 'tests' | 'notifications' | 'analytics' | 'diagnostics' | 'integrations' | 'memory' | 'restricted';
   defaultMode: AiAdminExecutionMode;
   requiredPermission: AiAdminPermissionKey | null;
   targetModule: string;
@@ -396,6 +399,15 @@ export interface AiConversationSession {
 }
 
 export type AiMemoryCategory =
+  | 'user_preference'
+  | 'communication_preference'
+  | 'application_instruction'
+  | 'project_info'
+  | 'important_decision'
+  | 'repeated_instruction'
+  | 'workflow_preference'
+  | 'saved_fact'
+  | 'custom_reminder'
   | 'preference'
   | 'task_reference'
   | 'frequent_command'
@@ -403,11 +415,15 @@ export type AiMemoryCategory =
 
 export interface AiMemoryItem {
   id: string;
+  userId?: string;
   category: AiMemoryCategory;
   key: string;
   value: string;
+  createdAt?: string;
   updatedAt: string;
+  sourceReference?: string;
   source: 'admin' | 'system';
+  active?: boolean;
 }
 
 export interface AiAdminMemoryState {
