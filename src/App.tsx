@@ -317,7 +317,7 @@ export default function App() {
 
   const announce = useCallback(
     (message: string, priority: 'critical' | 'playback' | 'navigation' = 'navigation') => {
-      if (!message.trim()) return;
+      if (typeof message !== 'string' || !message.trim()) return;
       if (!shouldAllowLiveAnnouncement(audioState, priority)) return;
       if (lastAnnouncementRef.current === message) return;
       lastAnnouncementRef.current = message;

@@ -243,8 +243,14 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
 
   const handleFeedback = useCallback(
     (msg: string, isError = false) => {
-      setFeedback({ text: msg, isError });
-      onAnnounce(msg);
+      const safeMsg =
+        typeof msg === 'string' && msg.trim()
+          ? msg
+          : isError
+          ? 'Action failed.'
+          : 'Completed.';
+      setFeedback({ text: safeMsg, isError });
+      onAnnounce(safeMsg);
     },
     [onAnnounce]
   );

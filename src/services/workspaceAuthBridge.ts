@@ -87,22 +87,43 @@ export async function connectWorkspaceOAuth(
   );
 
   let result;
-  if (currentUser && hasGoogleProvider) {
-    try {
-      result = await reauthenticateWithPopup(currentUser, provider);
-    } catch (err: unknown) {
-      const code =
-        typeof err === 'object' && err !== null && 'code' in err
-          ? String((err as { code?: unknown }).code)
-          : '';
-      if (code === 'auth/user-mismatch') {
-        result = await signInWithPopup(auth, provider);
-      } else {
-        throw err;
+  try {
+    if (currentUser && hasGoogleProvider) {
+      try {
+        result = await reauthenticateWithPopup(currentUser, provider);
+      } catch (err: unknown) {
+        const code =
+          typeof err === 'object' && err !== null && 'code' in err
+            ? String((err as { code?: unknown }).code)
+            : '';
+        if (code === 'auth/user-mismatch') {
+          result = await signInWithPopup(auth, provider);
+        } else {
+          throw err;
+        }
       }
+    } else {
+      result = await signInWithPopup(auth, provider);
     }
-  } else {
-    result = await signInWithPopup(auth, provider);
+  } catch (err: unknown) {
+    const code =
+      typeof err === 'object' && err !== null && 'code' in err
+        ? String((err as { code?: unknown }).code)
+        : '';
+    if (code === 'auth/popup-blocked') {
+      throw new Error(
+        'Google OAuth popup was blocked by your browser. Allow popups for this site and click Authorize again.'
+      );
+    }
+    if (code === 'auth/popup-closed-by-user' || code === 'auth/cancelled-popup-request') {
+      throw new Error('Google OAuth consent window was closed before completing authorization.');
+    }
+    if (code === 'auth/unauthorized-domain') {
+      throw new Error(
+        'This domain is not authorized in Firebase Authentication. Verify firebase-applet-config.json matches this applet.'
+      );
+    }
+    throw err;
   }
 
   const credential = GoogleAuthProvider.credentialFromResult(result);

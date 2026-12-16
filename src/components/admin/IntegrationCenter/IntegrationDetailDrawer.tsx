@@ -172,6 +172,7 @@ export function IntegrationDetailDrawer({
         input.subject = confirmTitleInput.trim() || 'VidyaSetu Admin Notification';
         input.body = 'Verified administrative communication sent via VidyaSetu Integration Center.';
       } else {
+        input.folderName = confirmTitleInput.trim();
         input.title = confirmTitleInput.trim();
         input.summary = confirmTitleInput.trim();
       }
@@ -195,6 +196,25 @@ export function IntegrationDetailDrawer({
     }
   };
 
+  const handleAuthorizeWorkspaceInDrawer = async () => {
+    setBusy(true);
+    setActionResult(null);
+    try {
+      await onConnectWorkspace();
+      setActionResult({
+        ok: true,
+        message: 'Google Workspace OAuth authorized for this session.',
+      });
+    } catch (err: unknown) {
+      const msg =
+        err instanceof Error ? err.message : 'Google Workspace OAuth authorization failed.';
+      setActionResult({ ok: false, message: msg });
+      onFeedback(msg, true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleLaunchPicker = async () => {
     setBusy(true);
     try {
@@ -204,7 +224,9 @@ export function IntegrationDetailDrawer({
         onFeedback(`Selected ${picked.length} Drive file(s) via Google Picker.`);
       }
     } catch (err: unknown) {
-      onFeedback(err instanceof Error ? err.message : 'Google Picker failed.', true);
+      const msg = err instanceof Error ? err.message : 'Google Picker failed.';
+      setActionResult({ ok: false, message: msg });
+      onFeedback(msg, true);
     } finally {
       setBusy(false);
     }
@@ -336,8 +358,12 @@ export function IntegrationDetailDrawer({
                 <span>OAuth Scopes ({integration.authorizedScopes.length}/{def.requiredScopes.length})</span>
               </h3>
               {integration.missingScopes.length > 0 && def.authType === 'oauth_workspace' && (
-                <Button variant="secondary" disabled={busy} onClick={() => void onConnectWorkspace()}>
-                  Authorize Workspace Scopes
+                <Button
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void handleAuthorizeWorkspaceInDrawer()}
+                >
+                  {busy ? 'Authorizing...' : 'Authorize Workspace Scopes'}
                 </Button>
               )}
             </div>

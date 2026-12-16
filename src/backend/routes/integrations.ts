@@ -27,6 +27,7 @@ import {
   buildIntegrationCenterOverview,
   buildIntegrationViewModel,
   clearIntegrationSecretAndHealth,
+  getEphemeralWorkspaceSession,
   listIntegrationActivityLogs,
   setEphemeralWorkspaceSession,
   syncIntegrationRegistryFromFirestore,
@@ -56,6 +57,21 @@ function getWorkspaceHeaderToken(req: AuthenticatedRequest): string {
   return '';
 }
 
+async function restoreWorkspaceSessionIfHeaderPresent(
+  req: AuthenticatedRequest
+): Promise<string> {
+  const admin = req.adminContext!;
+  const headerToken = getWorkspaceHeaderToken(req);
+  if (headerToken && !getEphemeralWorkspaceSession(admin.uid)) {
+    await verifyAndRegisterWorkspaceToken({
+      accessToken: headerToken,
+      adminUid: admin.uid,
+      fallbackEmail: admin.email,
+    }).catch(() => null);
+  }
+  return headerToken;
+}
+
 function handleRouteError(res: Response, err: unknown) {
   if (err instanceof IntegrationAuthorizationError) {
     res.status(err.statusCode).json({
@@ -71,7 +87,10 @@ function handleRouteError(res: Response, err: unknown) {
 integrationsRouter.get('/overview', async (req: AuthenticatedRequest, res: Response) => {
   try {
     const admin = req.adminContext!;
-    await syncIntegrationRegistryFromFirestore(admin.bearerToken);
+    await Promise.all([
+      syncIntegrationRegistryFromFirestore(admin.bearerToken),
+      restoreWorkspaceSessionIfHeaderPresent(req),
+    ]);
     const overview = buildIntegrationCenterOverview({ adminUid: admin.uid });
     res.json(overview);
   } catch (err) {
@@ -166,7 +185,12 @@ integrationsRouter.post('/workspace/verify', async (req: AuthenticatedRequest, r
     }
 
     const overview = buildIntegrationCenterOverview({ adminUid: admin.uid });
-    res.json({ ok: true, session: result, overview });
+    res.json({
+      ok: true,
+      session: result,
+      message: `Authorized Google Workspace OAuth session (${result.email}) with ${result.grantedScopes.length} scope(s).`,
+      overview,
+    });
   } catch (err) {
     handleRouteError(res, err);
   }
@@ -205,7 +229,7 @@ integrationsRouter.post(
   async (req: AuthenticatedRequest, res: Response) => {
     try {
       const admin = req.adminContext!;
-      const workspaceAccessToken = getWorkspaceHeaderToken(req);
+      const workspaceAccessToken = await restoreWorkspaceSessionIfHeaderPresent(req);
       const results = await testAllIntegrationsHealth({
         adminUid: admin.uid,
         adminEmail: admin.email,
@@ -229,7 +253,10 @@ integrationsRouter.get('/:id', async (req: AuthenticatedRequest, res: Response) 
       return;
     }
     const admin = req.adminContext!;
-    await syncIntegrationRegistryFromFirestore(admin.bearerToken);
+    await Promise.all([
+      syncIntegrationRegistryFromFirestore(admin.bearerToken),
+      restoreWorkspaceSessionIfHeaderPresent(req),
+    ]);
     const integration = buildIntegrationViewModel({ integrationId: id, adminUid: admin.uid });
     const recentActivity = listIntegrationActivityLogs({ integrationId: id, limit: 30 });
     res.json({ integration, recentActivity });
@@ -464,7 +491,11 @@ integrationsRouter.post(
         admin.bearerToken
       );
       const integration = buildIntegrationViewModel({ integrationId: id, adminUid: admin.uid });
-      res.json({ ok: true, integration });
+      res.json({
+        ok: true,
+        integration,
+        message: `Cleared stored configuration & health state for ${INTEGRATION_CATALOG_BY_ID[id].name}.`,
+      });
     } catch (err) {
       handleRouteError(res, err);
     }

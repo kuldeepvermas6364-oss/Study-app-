@@ -154,10 +154,17 @@ export function IntegrationCenterHub({
     try {
       const session = await connectWorkspaceOAuth();
       const verified = await verifyWorkspaceTokenApi(token, session.accessToken);
+      if (verified.overview) {
+        setOverview(verified.overview);
+        setActivityLogs(verified.overview.recentActivity);
+      } else {
+        await loadOverview();
+      }
       onFeedback(verified.message || `Workspace OAuth connected (${session.accountEmail}).`);
-      await loadOverview();
     } catch (err: unknown) {
-      onFeedback(err instanceof Error ? err.message : 'Google Workspace OAuth connection failed.', true);
+      const msg = err instanceof Error ? err.message : 'Google Workspace OAuth connection failed.';
+      onFeedback(msg, true);
+      throw err instanceof Error ? err : new Error(msg);
     } finally {
       setBusy(false);
     }
@@ -287,7 +294,11 @@ export function IntegrationCenterHub({
                 <span>Disconnect Workspace</span>
               </Button>
             ) : (
-              <Button variant="primary" disabled={busy} onClick={() => void handleConnectWorkspace()}>
+              <Button
+                variant="primary"
+                disabled={busy}
+                onClick={() => void handleConnectWorkspace().catch(() => {})}
+              >
                 <KeyRound className="w-4 h-4" aria-hidden="true" />
                 <span>Connect Workspace OAuth</span>
               </Button>

@@ -10,6 +10,10 @@ import {
   readSafeJsonResponse,
   safeParseJsonText,
 } from '../shared/domain/jsonResponse.ts';
+import {
+  normalizeIntegrationExecutionEnvelope,
+  type NormalizedIntegrationExecutionResult,
+} from '../shared/domain/integrations.ts';
 import type {
   BoardFiveYearWindow,
   BoardPyqAnalyticsSummary,
@@ -2892,8 +2896,23 @@ export async function verifyWorkspaceTokenApi(
   email?: string;
   grantedScopes: string[];
   message: string;
+  overview?: IntegrationCenterOverviewResponse;
 }> {
-  return apiJson('/api/admin/integrations/workspace/verify', {
+  const raw = await apiJson<{
+    ok?: boolean;
+    valid?: boolean;
+    email?: string;
+    grantedScopes?: string[];
+    message?: string;
+    session?: {
+      valid?: boolean;
+      email?: string;
+      grantedScopes?: string[];
+      expiresInSeconds?: number;
+      error?: string;
+    };
+    overview?: IntegrationCenterOverviewResponse;
+  }>('/api/admin/integrations/workspace/verify', {
     method: 'POST',
     headers: {
       ...authHeaders(token),
@@ -2901,15 +2920,39 @@ export async function verifyWorkspaceTokenApi(
     },
     body: JSON.stringify({}),
   });
+  const email = raw.session?.email ?? raw.email;
+  const grantedScopes = raw.session?.grantedScopes ?? raw.grantedScopes ?? [];
+  const valid = Boolean(raw.session?.valid ?? raw.valid ?? raw.ok);
+  return {
+    ok: Boolean(raw.ok),
+    valid,
+    email,
+    grantedScopes,
+    message:
+      raw.message ||
+      (email
+        ? `Workspace OAuth connected (${email}, ${grantedScopes.length} scope(s)).`
+        : 'Workspace OAuth verified.'),
+    overview: raw.overview,
+  };
 }
 
 export async function disconnectWorkspaceSessionApi(
   token: string
-): Promise<{ ok: boolean; message: string }> {
-  return apiJson('/api/admin/integrations/workspace/disconnect', {
+): Promise<{ ok: boolean; message: string; overview?: IntegrationCenterOverviewResponse }> {
+  const raw = await apiJson<{
+    ok?: boolean;
+    message?: string;
+    overview?: IntegrationCenterOverviewResponse;
+  }>('/api/admin/integrations/workspace/disconnect', {
     method: 'POST',
     headers: authHeaders(token),
   });
+  return {
+    ok: Boolean(raw.ok),
+    message: raw.message || 'Disconnected Google Workspace OAuth session.',
+    overview: raw.overview,
+  };
 }
 
 export async function refreshIntegrationHealthApi(
@@ -2925,9 +2968,17 @@ export async function fetchIntegrationDetail(
   token: string,
   integrationId: IntegrationId
 ): Promise<{ integration: IntegrationViewModel; logs: IntegrationActivityLogEntry[] }> {
-  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}`, {
+  const raw = await apiJson<{
+    integration: IntegrationViewModel;
+    logs?: IntegrationActivityLogEntry[];
+    recentActivity?: IntegrationActivityLogEntry[];
+  }>(`/api/admin/integrations/${encodeURIComponent(integrationId)}`, {
     headers: integrationHeaders(token),
   });
+  return {
+    integration: raw.integration,
+    logs: raw.logs ?? raw.recentActivity ?? [],
+  };
 }
 
 export async function updateIntegrationConfigApi(
@@ -2958,17 +3009,7 @@ export async function updateIntegrationPermissionsApi(
   });
 }
 
-export interface IntegrationExecutionResponse {
-  ok: boolean;
-  integrationId: IntegrationId;
-  action: string;
-  statusCode: number;
-  healthStatus: string;
-  message: string;
-  latencyMs: number;
-  quotaExceeded?: boolean;
-  data?: unknown;
-}
+export type IntegrationExecutionResponse = NormalizedIntegrationExecutionResult;
 
 export async function testIntegrationConnectionApi(
   token: string,
@@ -2979,17 +3020,28 @@ export async function testIntegrationConnectionApi(
     headers: integrationHeaders(token),
     body: JSON.stringify({}),
   });
-  const parsed = await readSafeJsonResponse<IntegrationExecutionResponse>(
+  const parsed = await readSafeJsonResponse<Record<string, unknown>>(
     res,
     `Test integration (${integrationId})`
   );
   if (!parsed.ok || !parsed.data) {
     throw new Error(parsed.errorMessage || `Test failed (${res.status})`);
   }
-  if (parsed.data.quotaExceeded && typeof window !== 'undefined') {
+  if (!res.ok) {
+    throw new Error(
+      extractErrorMessageFromBody(parsed.data, `Test integration failed (${res.status})`)
+    );
+  }
+  const normalized = normalizeIntegrationExecutionEnvelope(
+    parsed.data,
+    integrationId,
+    'test_connection',
+    res.status
+  );
+  if (normalized.quotaExceeded && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   }
-  return parsed.data;
+  return normalized;
 }
 
 export async function executeIntegrationActionApi(
@@ -3007,30 +3059,47 @@ export async function executeIntegrationActionApi(
     headers: integrationHeaders(token),
     body: JSON.stringify(payload),
   });
-  const parsed = await readSafeJsonResponse<IntegrationExecutionResponse>(
+  const parsed = await readSafeJsonResponse<Record<string, unknown>>(
     res,
     `Execute integration (${integrationId})`
   );
   if (!parsed.ok || !parsed.data) {
     throw new Error(parsed.errorMessage || `Execution failed (${res.status})`);
   }
-  if (parsed.data.quotaExceeded && typeof window !== 'undefined') {
+  if (!res.ok && res.status !== 412 && !('result' in parsed.data)) {
+    throw new Error(
+      extractErrorMessageFromBody(parsed.data, `Execution failed (${res.status})`)
+    );
+  }
+  const normalized = normalizeIntegrationExecutionEnvelope(
+    parsed.data,
+    integrationId,
+    payload.actionId,
+    res.status
+  );
+  if (normalized.quotaExceeded && typeof window !== 'undefined') {
     window.dispatchEvent(new CustomEvent('gmp-quota-exceeded'));
   }
-  if (!res.ok && !parsed.data.message) {
-    throw new Error(`Request failed (${res.status})`);
-  }
-  return parsed.data;
+  return normalized;
 }
 
 export async function disconnectIntegrationApi(
   token: string,
   integrationId: IntegrationId
 ): Promise<{ ok: boolean; integration: IntegrationViewModel; message: string }> {
-  return apiJson(`/api/admin/integrations/${encodeURIComponent(integrationId)}/disconnect`, {
+  const raw = await apiJson<{
+    ok?: boolean;
+    integration: IntegrationViewModel;
+    message?: string;
+  }>(`/api/admin/integrations/${encodeURIComponent(integrationId)}/disconnect`, {
     method: 'POST',
     headers: integrationHeaders(token),
   });
+  return {
+    ok: Boolean(raw.ok),
+    integration: raw.integration,
+    message: raw.message || 'Disconnected and cleared stored integration credentials.',
+  };
 }
 
 

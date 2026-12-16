@@ -822,6 +822,8 @@ async function dispatchConnectorCall(params: {
             : `VidyaSetu Inventory Export (${new Date().toISOString().slice(0, 10)})`;
         const rows = Array.isArray(input.rows)
           ? (input.rows as Array<Array<string | number>>)
+          : Array.isArray(input.metrics) && input.metrics.length > 0
+          ? [['Metric', 'Count'], ...(input.metrics as Array<Array<string | number>>)]
           : [
               ['Collection', 'Count', 'Synced At (IST)'],
               ['Boards', Number(input.boardsCount ?? 0), new Date().toISOString()],

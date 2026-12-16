@@ -323,3 +323,158 @@ test('firebase-applet-config.json and WORKSPACE_OAUTH_CONFIG align on current pr
   assert.equal(CONFIGURED_WORKSPACE_SCOPES.length, 17);
 });
 
+test('normalizeIntegrationExecutionEnvelope unwraps { result, integration } and all 18 integrations return valid string messages', async () => {
+  __resetIntegrationRegistryForTests();
+  const { INTEGRATION_CATALOG, normalizeIntegrationExecutionEnvelope } = await import(
+    '../../shared/domain/integrations.ts'
+  );
+  const { CONFIGURED_WORKSPACE_SCOPES } = await import('../../config/workspaceOAuthConfig.ts');
+
+  const wrapped = normalizeIntegrationExecutionEnvelope(
+    {
+      result: {
+        ok: true,
+        integrationId: 'google_calendar',
+        action: 'list_upcoming_events',
+        statusCode: 200,
+        latencyMs: 12,
+        healthStatus: 'healthy',
+        message: 'Loaded 2 calendar events.',
+        data: { events: [] },
+      },
+      integration: { id: 'google_calendar' },
+    },
+    'google_calendar',
+    'list_upcoming_events',
+    200
+  );
+  assert.equal(wrapped.ok, true);
+  assert.equal(wrapped.message, 'Loaded 2 calendar events.');
+  assert.deepEqual(wrapped.data, { events: [] });
+
+  const prevMaps = process.env.VITE_GOOGLE_MAPS_API_KEY;
+  process.env.VITE_GOOGLE_MAPS_API_KEY = 'AIzaTestFakeKey1234567890';
+
+  const mockAllFetch: typeof fetch = async (url) => {
+    const u = String(url);
+    if (u.includes('oauth2.googleapis.com/tokeninfo')) {
+      return new Response(
+        JSON.stringify({
+          email: 'did78994@gmail.com',
+          scope: CONFIGURED_WORKSPACE_SCOPES.join(' '),
+          expires_in: 3500,
+        }),
+        { status: 200 }
+      );
+    }
+    if (u.includes('places.googleapis.com/v1/places:searchText')) {
+      return new Response(JSON.stringify({ places: [] }), { status: 200 });
+    }
+    if (u.includes('firestore.googleapis.com')) {
+      return new Response(JSON.stringify({ documents: [] }), { status: 200 });
+    }
+    return new Response(
+      JSON.stringify({
+        files: [],
+        items: [],
+        spaces: [],
+        connections: [],
+        courses: [],
+        emailAddress: 'did78994@gmail.com',
+        messagesTotal: 0,
+        meetingUri: 'https://meet.google.com/abc-defg-hij',
+        meetingCode: 'abc-defg-hij',
+      }),
+      { status: 200 }
+    );
+  };
+
+  try {
+    for (const def of INTEGRATION_CATALOG) {
+      const selectedAction =
+        def.availableActions.find((a) => !a.mutating) ?? def.availableActions[0];
+      const actionId = selectedAction?.actionId || 'test_connection';
+
+      if (def.id === 'cloud_sql') {
+        await assert.rejects(
+          async () => {
+            await executeIntegrationAction({
+              integrationId: def.id,
+              moduleId: 'admin_panel',
+              actionId,
+              confirmed: false,
+              ctx: {
+                ...MOCK_CTX,
+                workspaceAccessToken: 'ya29.mockAll18AccessToken',
+                fetchImpl: mockAllFetch,
+              },
+            });
+          },
+          (err: unknown) =>
+            err instanceof IntegrationAuthorizationError &&
+            err.code === 'INTEGRATION_DISABLED' &&
+            err.message.trim().length > 0
+        );
+        await updateIntegrationConfigRecord({
+          id: 'cloud_sql',
+          patch: { enabled: true },
+          adminUid: MOCK_CTX.adminUid,
+        });
+        const sqlRes = await executeIntegrationAction({
+          integrationId: 'cloud_sql',
+          moduleId: 'admin_panel',
+          actionId,
+          confirmed: false,
+          ctx: {
+            ...MOCK_CTX,
+            workspaceAccessToken: 'ya29.mockAll18AccessToken',
+            fetchImpl: mockAllFetch,
+          },
+        });
+        assert.equal(typeof sqlRes.message, 'string');
+        assert.ok(sqlRes.message.trim().length > 0);
+        assert.equal(sqlRes.statusCode, 412);
+        continue;
+      }
+
+      const probeRes = await executeIntegrationAction({
+        integrationId: def.id,
+        moduleId: 'admin_panel',
+        actionId: 'test_connection',
+        confirmed: false,
+        ctx: {
+          ...MOCK_CTX,
+          workspaceAccessToken: 'ya29.mockAll18AccessToken',
+          fetchImpl: mockAllFetch,
+        },
+      });
+      assert.equal(typeof probeRes.message, 'string');
+      assert.ok(probeRes.message.trim().length > 0, `Empty test_connection message for ${def.id}`);
+      if (def.id !== 'google_keep' && def.id !== 'firebase') {
+        assert.equal(probeRes.ok, true, `Expected ${def.id} test_connection ok=true, got: ${probeRes.message}`);
+      }
+
+      const res = await executeIntegrationAction({
+        integrationId: def.id,
+        moduleId: 'admin_panel',
+        actionId,
+        confirmed: Boolean(selectedAction?.mutating),
+        ctx: {
+          ...MOCK_CTX,
+          workspaceAccessToken: 'ya29.mockAll18AccessToken',
+          fetchImpl: mockAllFetch,
+        },
+      });
+
+      assert.equal(typeof res.message, 'string');
+      assert.ok(res.message.trim().length > 0, `Empty message for ${def.id}`);
+      if (def.id !== 'google_keep' && def.id !== 'firebase') {
+        assert.equal(res.ok, true, `Expected ${def.id} (${actionId}) ok=true, got: ${res.message}`);
+      }
+    }
+  } finally {
+    if (prevMaps === undefined) delete process.env.VITE_GOOGLE_MAPS_API_KEY;
+    else process.env.VITE_GOOGLE_MAPS_API_KEY = prevMaps;
+  }
+});
+

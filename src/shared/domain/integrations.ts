@@ -932,3 +932,61 @@ export function sanitizeForAuditLog<T>(input: T): T {
   }
   return input;
 }
+
+export interface NormalizedIntegrationExecutionResult {
+  ok: boolean;
+  integrationId: IntegrationId;
+  action: string;
+  statusCode: number;
+  healthStatus: string;
+  message: string;
+  latencyMs: number;
+  quotaExceeded: boolean;
+  data?: unknown;
+}
+
+/**
+ * Normalizes backend responses from `/api/admin/integrations/:id/test` and `/execute`,
+ * which wrap the connector outcome inside `{ result, integration }`.
+ */
+export function normalizeIntegrationExecutionEnvelope(
+  rawData: unknown,
+  integrationId: IntegrationId,
+  fallbackAction: string,
+  statusCode: number
+): NormalizedIntegrationExecutionResult {
+  const rec = (rawData && typeof rawData === 'object' ? rawData : {}) as Record<string, unknown>;
+  const nested =
+    rec.result && typeof rec.result === 'object'
+      ? (rec.result as Record<string, unknown>)
+      : rec;
+
+  const ok = Boolean(nested.ok);
+  const rawMessage =
+    typeof nested.message === 'string' && nested.message.trim()
+      ? nested.message.trim()
+      : typeof rec.error === 'string' && rec.error.trim()
+      ? rec.error.trim()
+      : typeof rec.message === 'string' && rec.message.trim()
+      ? rec.message.trim()
+      : ok
+      ? 'Integration action completed.'
+      : `Integration request failed (${statusCode}).`;
+
+  return {
+    ok,
+    integrationId: (nested.integrationId as IntegrationId) || integrationId,
+    action: typeof nested.action === 'string' && nested.action ? nested.action : fallbackAction,
+    statusCode: typeof nested.statusCode === 'number' ? nested.statusCode : statusCode,
+    healthStatus:
+      typeof nested.healthStatus === 'string' && nested.healthStatus
+        ? nested.healthStatus
+        : ok
+        ? 'healthy'
+        : 'error',
+    message: rawMessage,
+    latencyMs: typeof nested.latencyMs === 'number' ? nested.latencyMs : 0,
+    quotaExceeded: Boolean(nested.quotaExceeded),
+    data: nested.data,
+  };
+}
