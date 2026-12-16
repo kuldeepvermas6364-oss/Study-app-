@@ -14,6 +14,10 @@ import type {
   AiAdminToolName,
   AiAdminWorkflowDefinition,
   AiAdminWorkflowId,
+  AiProviderGovernanceConfig,
+  AiVoiceSettings,
+  ToolRegistryCatalogEntry,
+  VidyaSetuAppScreenInfo,
 } from '../../shared/types/aiAdmin.ts';
 
 export const IST_TIMEZONE = 'Asia/Kolkata' as const;
@@ -30,6 +34,24 @@ export const DEFAULT_AI_ADMIN_PERMISSIONS: AiAdminPermissions = {
   generateReports: true,
   viewAuditLogs: true,
   manageTasks: true,
+};
+
+export const DEFAULT_PROVIDER_GOVERNANCE_CONFIG: AiProviderGovernanceConfig = {
+  preferredModel: 'openai/gpt-oss-20b',
+  fallbackModel: 'llama-3.1-8b-instant',
+  temperature: 0.2,
+  maxTokens: 1200,
+  enableMultiStepPlanning: true,
+  enableMemoryContext: true,
+};
+
+export const DEFAULT_VOICE_SETTINGS: AiVoiceSettings = {
+  language: 'hinglish',
+  ttsEnabled: true,
+  autoSpeakResponses: false,
+  speechRate: 1.0,
+  preferredVoiceName: 'System Default (Academic)',
+  sttMode: 'auto',
 };
 
 export function createDefaultAiAdminConfig(updatedByUid = 'system'): AiAdminConfig {
@@ -50,6 +72,8 @@ export function createDefaultAiAdminConfig(updatedByUid = 'system'): AiAdminConf
       allowAutoScheduleApproved: true,
       allowAutoDraftOrganize: true,
     },
+    providerSettings: { ...DEFAULT_PROVIDER_GOVERNANCE_CONFIG },
+    voiceSettings: { ...DEFAULT_VOICE_SETTINGS },
     updatedByUid,
     updatedAt: new Date().toISOString(),
   };
@@ -557,6 +581,34 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     targetModule: 'adsterra_revenue',
     description: 'Query live synchronized Adsterra publisher revenue, earnings, impressions, CTR, CPM, and placement breakdown.',
   },
+  navigate_app: {
+    toolName: 'navigate_app',
+    defaultMode: 'automatic',
+    requiredPermission: 'readDashboard',
+    targetModule: 'overview',
+    description: 'Navigate inside VidyaSetu (Admin modules, Student Normal/Audio workspaces, Settings, Integrations) and apply context filters.',
+  },
+  manage_tests: {
+    toolName: 'manage_tests',
+    defaultMode: 'automatic',
+    requiredPermission: 'manageMaterials',
+    targetModule: 'tests',
+    description: 'Search practice tests, inspect question counts, create real draft tests, or add MCQ draft questions.',
+  },
+  inspect_students_summary: {
+    toolName: 'inspect_students_summary',
+    defaultMode: 'automatic',
+    requiredPermission: 'generateReports',
+    targetModule: 'students',
+    description: 'Inspect authorized aggregate student metrics (counts by Class 10/12, board split, incomplete academic profiles) without exposing PII.',
+  },
+  check_system_health: {
+    toolName: 'check_system_health',
+    defaultMode: 'automatic',
+    requiredPermission: 'readDashboard',
+    targetModule: 'personal_ai',
+    description: 'Run real diagnostics on Groq API, Firestore database, IST scheduler, Integration Center, and recent AI error logs.',
+  },
   // Mode 3: Strictly Restricted Operations
   delete_permanent: {
     toolName: 'delete_permanent',
@@ -587,6 +639,204 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     description: 'RESTRICTED: Accessing or exporting confidential student PII is blocked for AI.',
   },
 };
+
+export const VIDYASETU_APP_SCREENS: readonly VidyaSetuAppScreenInfo[] = [
+  {
+    id: 'student_landing',
+    area: 'public',
+    routePath: '/',
+    label: 'VidyaSetu Home / Landing',
+    purpose: 'Board & Class 10/12 selector, mode switcher (Normal / Audio), and quick learning entry.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_view', studentView: 'landing' },
+  },
+  {
+    id: 'student_normal',
+    area: 'student',
+    routePath: '/normal',
+    label: 'Normal Learning Dashboard',
+    purpose: 'Visual study workspace for subjects, notes, PDFs, PYQs, tests, planner, scanner, AI teacher, notifications, and profile.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_view', studentView: 'normal', studentSection: 'home' },
+  },
+  {
+    id: 'student_audio',
+    area: 'student',
+    routePath: '/audio',
+    label: 'Audio Learning Dashboard',
+    purpose: 'Hands-free TTS & recorded audio lesson mode with voice navigation and paragraph controls.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_view', studentView: 'audio', studentSection: 'home' },
+  },
+  {
+    id: 'student_study_material',
+    area: 'student',
+    routePath: '/normal?section=study_material',
+    label: 'Study Material Library',
+    purpose: 'Verified notes, PDF documents, and audio study materials filtered by Board/Class 10 & 12/Stream.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'study_material' },
+  },
+  {
+    id: 'student_pyq',
+    area: 'student',
+    routePath: '/normal?section=pyq',
+    label: 'PYQ Explorer & Exam Bank',
+    purpose: 'Verified Previous Year Questions and official question papers.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'pyq' },
+  },
+  {
+    id: 'student_tests',
+    area: 'student',
+    routePath: '/normal?section=tests',
+    label: 'Online Practice Tests',
+    purpose: 'Timed chapter and full-length mock tests with real result history.',
+    available: true,
+    requiredRole: 'student',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'tests' },
+  },
+  {
+    id: 'student_scanner',
+    area: 'student',
+    routePath: '/normal?section=scanner',
+    label: 'Smart Scan & Learn OCR',
+    purpose: 'Camera/file scan OCR extraction, reading, and doubt explanation.',
+    available: true,
+    requiredRole: 'student',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'scanner' },
+  },
+  {
+    id: 'student_ai_teacher',
+    area: 'student',
+    routePath: '/normal?section=ai_teacher',
+    label: 'Student AI Teacher',
+    purpose: 'Personalized curriculum-grounded Class 10 & 12 AI tutor.',
+    available: true,
+    requiredRole: 'student',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'ai_teacher' },
+  },
+  {
+    id: 'student_profile',
+    area: 'student',
+    routePath: '/normal?section=profile',
+    label: 'Student Profile & Progress',
+    purpose: 'Academic info (Board/Class/Stream/Subjects), photo capture/upload, and verified study progress.',
+    available: true,
+    requiredRole: 'student',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'profile' },
+  },
+  ...ADMIN_PANEL_MODULES.map((m) => ({
+    id: `admin_${m.id}`,
+    area: 'admin' as const,
+    routePath: `/admin#${m.id}`,
+    label: m.label,
+    purpose: m.purpose,
+    available: m.aiExecutionMode !== 'restricted',
+    unavailableReason:
+      m.aiExecutionMode === 'restricted'
+        ? 'Autonomous mutation restricted by Vidya AI security policy.'
+        : undefined,
+    requiredRole: 'admin' as const,
+    navTarget: { targetArea: 'admin_module' as const, moduleId: m.id },
+  })),
+  {
+    id: 'integration_cloud_sql',
+    area: 'admin',
+    routePath: '/admin#integrations',
+    label: 'Cloud SQL PostgreSQL Connector',
+    purpose: 'Relational SQL connector for external telemetry.',
+    available: false,
+    unavailableReason: 'Not configured in current Firebase-backed deployment (requires Cloud SQL credentials).',
+    requiredRole: 'admin',
+    navTarget: { targetArea: 'admin_module', moduleId: 'integrations' },
+  },
+  {
+    id: 'integration_google_keep',
+    area: 'admin',
+    routePath: '/admin#integrations',
+    label: 'Google Keep Enterprise Notes',
+    purpose: 'Google Keep sync integration.',
+    available: false,
+    unavailableReason: 'Requires Google Workspace Enterprise domain-wide delegation (unavailable on standard @gmail.com accounts).',
+    requiredRole: 'admin',
+    navTarget: { targetArea: 'admin_module', moduleId: 'integrations' },
+  },
+];
+
+const TOOL_CATEGORY_MAP: Record<AiAdminToolName, ToolRegistryCatalogEntry['category']> = {
+  navigate_app: 'navigation',
+  get_admin_dashboard: 'analytics',
+  generate_admin_report: 'analytics',
+  inspect_students_summary: 'analytics',
+  query_adsterra_revenue: 'analytics',
+  search_study_materials: 'content',
+  get_material_details: 'content',
+  create_material_draft: 'content',
+  update_material_metadata: 'content',
+  organize_material: 'content',
+  check_duplicates: 'content',
+  schedule_publication: 'content',
+  bulk_schedule_notes: 'content',
+  publish_approved_material: 'content',
+  get_publication_history: 'content',
+  create_content_revision: 'content',
+  edit_content_with_revision: 'content',
+  restore_content_revision: 'content',
+  search_web_content: 'content',
+  manage_tests: 'tests',
+  create_notification_draft: 'notifications',
+  schedule_notification: 'notifications',
+  send_approved_notification: 'notifications',
+  get_pending_approvals: 'diagnostics',
+  get_task_status: 'diagnostics',
+  retry_task: 'diagnostics',
+  run_workflow: 'diagnostics',
+  check_system_health: 'diagnostics',
+  query_integrations: 'integrations',
+  manage_integration_policy: 'integrations',
+  delete_permanent: 'restricted',
+  modify_permissions: 'restricted',
+  modify_security_settings: 'restricted',
+  export_student_pii: 'restricted',
+};
+
+const TOOL_SCHEMA_MAP: Partial<Record<AiAdminToolName, string>> = {
+  navigate_app: '{ targetArea?: "admin_module"|"student_view", moduleId?: string, studentView?: "landing"|"normal"|"audio", studentSection?: string }',
+  get_admin_dashboard: '{}',
+  search_study_materials: '{ query?: string, classLevel?: 10|12, subjectName?: string, status?: "draft"|"published"|"all", resourceType?: "all"|"note"|"pdf_document"|"pyq"|"test" }',
+  create_material_draft: '{ title?: string, contentText?: string, classLevel?: 10|12, subjectName?: string, chapterTitle?: string, language?: "en"|"hi" }',
+  organize_material: '{ resourceType?: "note"|"pdf_document", resourceId?: string, titleQuery?: string, classLevel?: 10|12, subjectName?: string, chapterTitle?: string }',
+  manage_tests: '{ action: "list"|"create_draft"|"add_question", testId?: string, title?: string, classLevel?: 10|12, subjectName?: string, durationMinutes?: number, questionText?: string, options?: string[], correctIndex?: number }',
+  bulk_schedule_notes: '{ subjectName?: string, classLevel?: 10|12, startDateIst?: "YYYY-MM-DD", timeIst?: "HH:MM", count?: number }',
+  create_notification_draft: '{ title: string, message: string, category?: string, priority?: "standard"|"important"|"urgent", classLevels?: (10|12)[], scheduledForIst?: "YYYY-MM-DD HH:MM" }',
+  inspect_students_summary: '{ classLevel?: 10|12, includeIncompleteProfiles?: boolean }',
+  check_system_health: '{ includeModelProbe?: boolean }',
+  run_workflow: '{ workflowId: "new_notes_publication"|"scheduled_notifications"|"daily_admin_report"|"content_quality_check"|"weekly_content_plan" }',
+  query_integrations: '{ integrationQuery?: string, dateFilter?: "today"|"7d"|"30d"|"all" }',
+  manage_integration_policy: '{ integrationId: string, enabled?: boolean, moduleId?: string, moduleEnabled?: boolean, reason?: string }',
+  query_adsterra_revenue: '{ question?: string, queryType?: string }',
+};
+
+export function getToolRegistryCatalog(config: AiAdminConfig): ToolRegistryCatalogEntry[] {
+  return (Object.keys(AI_ADMIN_TOOL_POLICIES) as AiAdminToolName[]).map((toolName) => {
+    const base = AI_ADMIN_TOOL_POLICIES[toolName];
+    return {
+      toolName,
+      category: TOOL_CATEGORY_MAP[toolName] ?? 'diagnostics',
+      defaultMode: resolveEffectiveToolExecutionMode(toolName, config),
+      requiredPermission: base.requiredPermission,
+      targetModule: base.targetModule,
+      description: base.description,
+      parametersSchema: TOOL_SCHEMA_MAP[toolName] ?? '{}',
+    };
+  });
+}
 
 export function resolveEffectiveToolExecutionMode(
   toolName: AiAdminToolName,

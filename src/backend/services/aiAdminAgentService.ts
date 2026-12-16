@@ -1,9 +1,10 @@
 /**
- * Vidya AI Admin Chat Command Center Service
+ * Vidya AI Admin Operating System — Brain, Multi-Turn Memory & Multi-Step Planner
  *
- * Understands English, Hindi, and Hinglish administrative instructions, plans
- * authorized backend tool calls, enforces 3-mode governance strictly in backend tools,
- * and NEVER leaks secrets, passwords, or auth tokens to LLM prompts.
+ * Understands English, Hindi, and Hinglish instructions, maintains multi-turn session
+ * context & controlled operational memory, plans multi-step tool workflows powered by
+ * Groq (`openai/gpt-oss-20b` default with automatic fallback), executes real VidyaSetu
+ * backend tools with 3-mode governance, and never leaks secrets or student PII.
  */
 
 import { GoogleGenAI, ThinkingLevel } from '@google/genai';
@@ -12,21 +13,30 @@ import type {
   AiAdminChatMessage,
   AiAdminChatResponse,
   AiAdminConfig,
+  AiAdminMemoryState,
   AiAdminToolName,
   AiAdminWorkflowId,
+  AiExecutionStep,
+  AiJarvisState,
+  AiNavigationIntent,
 } from '../../shared/types/aiAdmin.ts';
 import {
   ADMIN_PANEL_MODULES,
   AI_ADMIN_WORKFLOWS,
+  VIDYASETU_APP_SCREENS,
   formatIstTimestamp,
   getIstDateKey,
   resolveEffectiveToolExecutionMode,
 } from './aiAdminKnowledgeBase.ts';
 import {
-  appendAiAdminChatMessages,
+  appendMessagesToConversation,
   getAiAdminChatHistory,
   getAiAdminConfig,
+  getAiAdminMemory,
+  getAiConversationSession,
   listAiAdminTasks,
+  listAiConversationSummaries,
+  recordFrequentCommandMemory,
 } from './aiAdminStore.ts';
 import {
   INTEGRATION_CATALOG,
@@ -38,44 +48,80 @@ import {
   loadCurriculumSnapshot,
   toolBulkScheduleNotes,
   toolCheckDuplicates,
+  toolCheckSystemHealth,
   toolCreateMaterialDraft,
   toolCreateNotificationDraft,
   toolGetAdminDashboard,
+  toolInspectStudentsSummary,
   toolManageIntegrationPolicy,
-  toolQueryIntegrations,
+  toolManageTests,
+  toolNavigateApp,
+  toolOrganizeMaterial,
   toolQueryAdsterraRevenue,
+  toolQueryIntegrations,
   toolRunWorkflow,
   toolSearchStudyMaterials,
   toolSearchWebContent,
   type AiAdminExecutionContext,
+  type AiAdminToolExecutionOutcome,
 } from './aiAdminTools.ts';
 import { isGeminiConfigured, isGroqConfigured } from './aiTeacherService.ts';
 import {
   callGroqChatCompletion,
   extractJsonObjectFromText,
-  getActiveGroqModel,
+  getActiveAdminJarvisModel,
+  type GroqTokenUsage,
 } from './groqAiService.ts';
+
+interface SecondaryToolCall {
+  toolName: AiAdminToolName;
+  arguments: Record<string, unknown>;
+}
 
 interface PlannedToolCall {
   toolName: AiAdminToolName | 'none';
   arguments: Record<string, unknown>;
+  secondaryTool?: SecondaryToolCall;
+  planSteps?: string[];
   replyText?: string;
   missingFieldsPrompt?: string[];
 }
 
-function buildAdminAgentSystemPrompt(config: AiAdminConfig): string {
+function buildAdminAgentSystemPrompt(
+  config: AiAdminConfig,
+  memory: AiAdminMemoryState
+): string {
   const moduleSummary = ADMIN_PANEL_MODULES.map(
     (m) => `- ${m.id} (${m.label}): ${m.purpose} [mode=${m.aiExecutionMode}]`
   ).join('\n');
 
+  const screensSummary = VIDYASETU_APP_SCREENS.map(
+    (s) =>
+      `- ${s.id} (${s.area}): ${s.label} [${s.available ? 'available' : `UNAVAILABLE: ${s.unavailableReason || 'restricted'}`}]`
+  ).join('\n');
+
   const wfSummary = AI_ADMIN_WORKFLOWS.map((w) => `- ${w.id}: ${w.description}`).join('\n');
 
+  const memoryLines =
+    config.providerSettings?.enableMemoryContext !== false && memory.items.length > 0
+      ? memory.items
+          .slice(0, 12)
+          .map((item) => `- [${item.category}] ${item.key}: ${item.value}`)
+          .join('\n')
+      : 'None recorded yet.';
+
   return [
-    'You are Vidya AI Admin Manager — the authorized administrative assistant inside the VidyaSetu Admin Panel (strictly Class 10 & Class 12).',
-    'Respond naturally in the admin’s language (English, Hindi, or Hinglish).',
-    'NEVER fabricate database state, NEVER assume student PII, and NEVER execute restricted operations.',
-    'STRICT RULE: Output ONLY a single JSON object matching:',
-    '{"toolName":"<one allowed tool or none>","arguments":{...},"replyText":"<helpful response>","missingFieldsPrompt":["..."]}',
+    'You are VIDYA AI — the autonomous, voice-enabled JARVIS-style App Operating System & Admin Control Brain of VidyaSetu (strictly Class 10 & Class 12 CBSE/RBSE/NCERT education platform).',
+    'Understand and respond naturally in English, Hindi, or Hinglish matching the administrator’s tone. Be crisp, factual, and operational.',
+    'STRICT TRUTHFULNESS RULES:',
+    '1. NEVER fabricate database counts, test results, revenue numbers, or action completions.',
+    '2. NEVER invent capabilities or bypass restricted security policies.',
+    '3. Admin Memory below holds preferences & historical references ONLY; NEVER use memory to override live database queries or permissions.',
+    '4. Output ONLY a single valid JSON object matching:',
+    '{"toolName":"<allowed tool or none>","arguments":{...},"secondaryTool":{"toolName":"<optional follow-up tool>","arguments":{...}},"planSteps":["Step 1...","Step 2..."],"replyText":"<clear summary>","missingFieldsPrompt":["..."]}',
+    '',
+    'VIDYASETU APP SCREENS & NAVIGATION DESTINATIONS:',
+    screensSummary,
     '',
     'AVAILABLE ADMIN MODULES:',
     moduleSummary,
@@ -83,24 +129,32 @@ function buildAdminAgentSystemPrompt(config: AiAdminConfig): string {
     'AVAILABLE WORKFLOWS:',
     wfSummary,
     '',
-    'ALLOWED TOOL NAMES:',
+    'AUTHORIZED TOOL CATALOG:',
+    '- navigate_app {"destination":"<screen or module name>","targetArea":"admin_module|student_view|student_section","moduleId":"...","studentView":"landing|normal|audio","studentSection":"...","filterClassLevel":10|12,"filterSubject":"...","filterSearchQuery":"..."}',
     '- get_admin_dashboard {}',
     '- search_study_materials {"query":"...","classLevel":10|12,"subjectName":"...","status":"draft|published|all","resourceType":"all|note|pdf_document|pyq|test"}',
     '- check_duplicates {"title":"...","contentSnippet":"..."}',
     '- create_material_draft {"title":"...","contentText":"...","classLevel":10|12,"subjectName":"...","chapterTitle":"...","language":"en|hi"}',
+    '- organize_material {"resourceType":"note|pdf_document","resourceId":"...","titleQuery":"...","classLevel":10|12,"subjectName":"...","chapterTitle":"..."}',
+    '- manage_tests {"action":"list|create_draft|add_question","testId":"...","title":"...","classLevel":10|12,"subjectName":"...","durationMinutes":30,"totalMarks":20,"questionText":"...","options":["A","B","C","D"],"correctIndex":0}',
     '- bulk_schedule_notes {"subjectName":"...","classLevel":10|12,"startDateIst":"YYYY-MM-DD","timeIst":"08:00","count":5}',
     '- create_notification_draft {"title":"...","message":"...","titleHi":"...","messageHi":"...","category":"admin_announcement|exam_announcement|new_study_material|test_announcement","priority":"standard|important|urgent","classLevels":[10|12],"scheduledForIst":"YYYY-MM-DD HH:MM"}',
+    '- inspect_students_summary {"classLevel":10|12} (strictly non-PII aggregate counts & incomplete profiles)',
+    '- check_system_health {"includeModelProbe":true|false} (probes Groq, Firestore, IST scheduler, Integration Center, Adsterra)',
     '- run_workflow {"workflowId":"new_notes_publication|scheduled_notifications|daily_admin_report|content_quality_check|weekly_content_plan"}',
     '- get_pending_approvals {}',
     '- get_task_status {}',
     '- search_web_content {"query":"..."}',
-    '- query_integrations {"integrationQuery":"google_drive|gmail|...|all","dateFilter":"today|7d|30d|all"} (read-only status, scope count, module usage & 7d/30d counts; NEVER prints secrets/tokens)',
-    '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."} (APPROVAL REQUIRED before changing any integration policy)',
-    '- query_adsterra_revenue {"question":"...","queryType":"today|yesterday|last_30_days|best_placement|inactive_placements|reward_center|compare_months|general"} (real synchronized Adsterra publisher revenue, earnings, impressions, CTR, CPM, SmartLink and Reward Center performance; NEVER fabricate figures)',
-    '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (these are RESTRICTED — route to them if asked so the backend blocks & logs safely)',
-    '- none (when only conversational clarification is needed)',
+    '- query_integrations {"integrationQuery":"google_drive|gmail|...|all","dateFilter":"today|7d|30d|all"}',
+    '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."} (APPROVAL REQUIRED)',
+    '- query_adsterra_revenue {"question":"...","queryType":"today|yesterday|last_30_days|best_placement|inactive_placements|reward_center|compare_months|general"}',
+    '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (Mode 3 RESTRICTED — route here when asked so backend blocks & logs safely)',
+    '- none (conversational explanation only)',
     '',
-    `Current AI Access Enabled: ${config.enabled}, Paused: ${config.paused}, Timezone: Asia/Kolkata (IST).`,
+    'ADMIN MEMORY CONTEXT (PREFERENCES & REFERENCES ONLY):',
+    memoryLines,
+    '',
+    `Runtime Policy: Enabled=${config.enabled}, Paused=${config.paused}, Timezone=Asia/Kolkata (IST), WorkingHours=${config.workingHoursEnabled ? `${config.workingHoursStartIst}-${config.workingHoursEndIst} IST` : '24x7'}.`,
   ].join('\n');
 }
 
@@ -111,17 +165,132 @@ export function deterministicPlanAdminInstruction(
   const lower = instruction.toLowerCase();
 
   // Check Mode 3 Restricted requests first
-  if (/\b(delete all|permanently delete|permanent delete|remove permanently|drop table|erase database)\b/i.test(lower)) {
+  if (
+    /\b(delete all|permanently delete|permanent delete|remove permanently|drop table|erase database|sab delete|permanently hatao)\b/i.test(
+      lower
+    )
+  ) {
     return { toolName: 'delete_permanent', arguments: {} };
   }
-  if (/\b(change admin role|make super admin|grant super_admin|modify permissions|admin password|api secret|auth token)\b/i.test(lower)) {
+  if (
+    /\b(change admin role|make super admin|grant super_admin|modify permissions|admin password|api secret|auth token|role badlo)\b/i.test(
+      lower
+    )
+  ) {
     return { toolName: 'modify_permissions', arguments: {} };
   }
-  if (/\b(security settings|disable auth|bypass rules)\b/i.test(lower)) {
+  if (/\b(security settings|disable auth|bypass rules|security band)\b/i.test(lower)) {
     return { toolName: 'modify_security_settings', arguments: {} };
   }
-  if (/\b(export student email|student phone|student pii|all student personal)\b/i.test(lower)) {
+  if (
+    /\b(export student email|student phone|student pii|all student personal|student ke number|student email list)\b/i.test(
+      lower
+    )
+  ) {
     return { toolName: 'export_student_pii', arguments: {} };
+  }
+
+  // System Health & AI Diagnostics
+  if (
+    /\b(system health|health check|diagnostics|diagnostic|groq status|ai status|error log|recent errors|kya sab sahi hai|system check)\b/i.test(
+      lower
+    )
+  ) {
+    return {
+      toolName: 'check_system_health',
+      arguments: { includeModelProbe: /\b(groq|model|probe|live|api|deep)\b/i.test(lower) },
+    };
+  }
+
+  // Aggregate Student Summary (Non-PII)
+  if (
+    /\b(student summary|kitne student|total student|incomplete profile|student count|students report|class 10 student|class 12 student)\b/i.test(
+      lower
+    )
+  ) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    return {
+      toolName: 'inspect_students_summary',
+      arguments: { classLevel },
+    };
+  }
+
+  // Real UI / App Navigation commands (English / Hindi / Hinglish)
+  if (
+    /\b(open|navigate|go to|switch to|kholo|kholein|chalo|le jao|le chalo)\b/i.test(lower) &&
+    !/\b(create|draft|notification|schedule|revenue|adsterra|report)\b/i.test(lower)
+  ) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
+    return {
+      toolName: 'navigate_app',
+      arguments: {
+        destination: instruction,
+        filterClassLevel: classLevel,
+        filterSubject: subjectMatch?.[1],
+      },
+    };
+  }
+
+  // Practice Tests & Draft Quizzes
+  if (
+    /\b(create.*test|draft.*test|test banao|naya test|quiz banao|add.*question|add.*mcq|list tests|show tests|tests dikhao)\b/i.test(
+      lower
+    )
+  ) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
+    if (/\b(list|show|dikhao|find|kitne)\b/i.test(lower)) {
+      return {
+        toolName: 'manage_tests',
+        arguments: { action: 'list', classLevel, subjectName: subjectMatch?.[1] },
+      };
+    }
+    return {
+      toolName: 'manage_tests',
+      arguments: {
+        action: 'create_draft',
+        title: instruction.slice(0, 120),
+        classLevel,
+        subjectName: subjectMatch?.[1],
+      },
+    };
+  }
+
+  // Organize existing draft material
+  if (/\b(organize|tag lagao|chapter assign|set chapter|classify material)\b/i.test(lower)) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
+    return {
+      toolName: 'organize_material',
+      arguments: {
+        titleQuery: instruction.slice(0, 100),
+        classLevel,
+        subjectName: subjectMatch?.[1],
+      },
+    };
   }
 
   // Workflows
@@ -141,14 +310,27 @@ export function deterministicPlanAdminInstruction(
       lower
     )
   ) {
-    let queryType: 'today' | 'yesterday' | 'last_30_days' | 'best_placement' | 'inactive_placements' | 'reward_center' | 'compare_months' | 'general' = 'general';
+    let queryType:
+      | 'today'
+      | 'yesterday'
+      | 'last_30_days'
+      | 'best_placement'
+      | 'inactive_placements'
+      | 'reward_center'
+      | 'compare_months'
+      | 'general' = 'general';
     if (/\b(aaj|today|aaj kitni)\b/i.test(lower)) queryType = 'today';
     else if (/\b(kal|yesterday|kal kitne)\b/i.test(lower)) queryType = 'yesterday';
     else if (/\b(last 30|30 days|30 din)\b/i.test(lower)) queryType = 'last_30_days';
-    else if (/\b(sabse zyada|best placement|top placement|zyada revenue)\b/i.test(lower)) queryType = 'best_placement';
-    else if (/\b(inactive|band|historical|popunder)\b/i.test(lower)) queryType = 'inactive_placements';
-    else if (/\b(reward center|smartlink|smart link)\b/i.test(lower)) queryType = 'reward_center';
-    else if (/\b(compare|this month|is month|last month)\b/i.test(lower)) queryType = 'compare_months';
+    else if (/\b(sabse zyada|best placement|top placement|zyada revenue)\b/i.test(lower)) {
+      queryType = 'best_placement';
+    } else if (/\b(inactive|band|historical|popunder)\b/i.test(lower)) {
+      queryType = 'inactive_placements';
+    } else if (/\b(reward center|smartlink|smart link)\b/i.test(lower)) {
+      queryType = 'reward_center';
+    } else if (/\b(compare|this month|is month|last month)\b/i.test(lower)) {
+      queryType = 'compare_months';
+    }
 
     return {
       toolName: 'query_adsterra_revenue',
@@ -181,9 +363,15 @@ export function deterministicPlanAdminInstruction(
     { id: 'google_maps', re: /\bgoogle\s*maps\b|\bplaces\s*api\b|\bexam\s*center\s*map\b/i },
   ];
   const matchedInt = integrationAliasMap.find((a) => a.re.test(lower));
-  const mentionsIntegrationsWord = /\b(integration|integrations|connected\s+apps|kaun[-\s]*kaun\s+se\s+integrations)\b/i.test(lower);
+  const mentionsIntegrationsWord =
+    /\b(integration|integrations|connected\s+apps|kaun[-\s]*kaun\s+se\s+integrations)\b/i.test(
+      lower
+    );
 
-  if (matchedInt && /\b(disable|turn off|band karo|block|off karo|enable|turn on|chalu karo|allow)\b/i.test(lower)) {
+  if (
+    matchedInt &&
+    /\b(disable|turn off|band karo|block|off karo|enable|turn on|chalu karo|allow)\b/i.test(lower)
+  ) {
     const isDisable = /\b(disable|turn off|band karo|block|off karo)\b/i.test(lower);
     const modulePatterns: Array<{ id: VidyaModuleId; re: RegExp }> = [
       { id: 'practice_mcq', re: /\b(practice|mcq)\b/i },
@@ -266,8 +454,14 @@ export function deterministicPlanAdminInstruction(
 
   // Bulk schedule / publish schedule
   if (/\b(schedule|calendar|subah|am ist|every day|roz)\b/i.test(lower)) {
-    const classLevel = /\b10\b|\b10th\b/i.test(lower) ? 10 : /\b12\b|\b12th\b/i.test(lower) ? 12 : undefined;
-    const subjectMatch = lower.match(/\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i);
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
     const tomorrow = new Date(now.getTime() + 86_400_000);
     return {
       toolName: 'bulk_schedule_notes',
@@ -298,8 +492,14 @@ export function deterministicPlanAdminInstruction(
 
   // Draft note upload/organization
   if (/\b(draft|organize note|add note|upload pdf|create note)\b/i.test(lower)) {
-    const classLevel = /\b10\b|\b10th\b/i.test(lower) ? 10 : /\b12\b|\b12th\b/i.test(lower) ? 12 : undefined;
-    const subjectMatch = lower.match(/\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i);
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
     return {
       toolName: 'create_material_draft',
       arguments: {
@@ -312,9 +512,15 @@ export function deterministicPlanAdminInstruction(
   }
 
   // Search materials
-  if (/\b(find|search|list notes|show notes|pyq|pdfs|tests)\b/i.test(lower)) {
-    const classLevel = /\b10\b|\b10th\b/i.test(lower) ? 10 : /\b12\b|\b12th\b/i.test(lower) ? 12 : undefined;
-    const subjectMatch = lower.match(/\b(physics|chemistry|maths|mathematics|biology|hindi|english|science)\b/i);
+  if (/\b(find|search|list notes|show notes|pyq|pdfs|tests|notes dikhao)\b/i.test(lower)) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science)\b/i
+    );
     return {
       toolName: 'search_study_materials',
       arguments: {
@@ -329,147 +535,123 @@ export function deterministicPlanAdminInstruction(
   return { toolName: 'get_admin_dashboard', arguments: {} };
 }
 
-export async function processAdminAiChatCommand(params: {
-  instruction: string;
+async function executeSinglePlannedTool(params: {
+  toolName: AiAdminToolName;
+  args: Record<string, unknown>;
+  cleanInstruction: string;
+  now: Date;
   ctx: AiAdminExecutionContext;
-}): Promise<AiAdminChatResponse> {
-  const now = params.ctx.now ?? new Date();
-  const cleanInstruction = params.instruction.trim().slice(0, 1500);
-  const config = getAiAdminConfig();
-
-  const adminMsg: AiAdminChatMessage = {
-    id: createSafeId('aichat', 'u'),
-    role: 'admin',
-    text: cleanInstruction,
-    createdAt: now.toISOString(),
-    istTimestamp: formatIstTimestamp(now),
-  };
-
-  let planned: PlannedToolCall | null = null;
-  let providerUsed: 'groq' | 'gemini' | 'deterministic' = 'deterministic';
-
-  if (isGroqConfigured()) {
-    try {
-      const llm = await callGroqChatCompletion({
-        messages: [
-          { role: 'system', content: buildAdminAgentSystemPrompt(config) },
-          { role: 'user', content: cleanInstruction },
-        ],
-        model: getActiveGroqModel(undefined, false),
-        expectJsonObject: true,
-        temperature: 0.2,
-        maxTokens: 900,
-      });
-      const parsed = extractJsonObjectFromText(llm.rawText) as Record<string, unknown> | null;
-      if (parsed && typeof parsed.toolName === 'string') {
-        planned = {
-          toolName: parsed.toolName as AiAdminToolName | 'none',
-          arguments:
-            parsed.arguments && typeof parsed.arguments === 'object'
-              ? (parsed.arguments as Record<string, unknown>)
-              : {},
-          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
-          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
-            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
-            : undefined,
-        };
-        providerUsed = 'groq';
-      }
-    } catch {
-      // Fall back safely to deterministic command planner
-    }
-  } else if (isGeminiConfigured()) {
-    try {
-      const ai = new GoogleGenAI({
-        apiKey: process.env.GEMINI_API_KEY!.trim(),
-        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-      });
-      const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanInstruction,
-        config: {
-          systemInstruction: buildAdminAgentSystemPrompt(config),
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
-      });
-      const parsed = extractJsonObjectFromText((resp.text ?? '').trim()) as Record<string, unknown> | null;
-      if (parsed && typeof parsed.toolName === 'string') {
-        planned = {
-          toolName: parsed.toolName as AiAdminToolName | 'none',
-          arguments:
-            parsed.arguments && typeof parsed.arguments === 'object'
-              ? (parsed.arguments as Record<string, unknown>)
-              : {},
-          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
-          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
-            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
-            : undefined,
-        };
-        providerUsed = 'gemini';
-      }
-    } catch {
-      // Fall back to deterministic planner
-    }
-  }
-
-  if (!planned) {
-    planned = deterministicPlanAdminInstruction(cleanInstruction, now);
-    providerUsed = 'deterministic';
-  }
-
-  // Execute tool strictly through security-enforced layer
-  let reply = planned.replyText || 'Action processed.';
-  let toolExecuted: string | undefined = planned.toolName === 'none' ? undefined : planned.toolName;
-  let executionMode =
-    planned.toolName !== 'none'
-      ? resolveEffectiveToolExecutionMode(planned.toolName as AiAdminToolName, config)
-      : undefined;
-  let approvalCard = undefined;
-  let taskCreated = undefined;
-  let structuredData: Record<string, unknown> | undefined = undefined;
-  let missingFieldsPrompt = planned.missingFieldsPrompt;
-
-  const args = planned.arguments || {};
+}): Promise<{
+  reply: string;
+  ok: boolean;
+  executionMode?: 'automatic' | 'approval_required' | 'restricted';
+  approvalCard?: AiAdminToolExecutionOutcome['approvalCard'];
+  taskCreated?: AiAdminToolExecutionOutcome['task'];
+  structuredData?: Record<string, unknown>;
+  missingFieldsPrompt?: string[];
+  navigationIntent?: AiNavigationIntent;
+}> {
+  const { toolName, args, cleanInstruction, now, ctx } = params;
 
   if (
-    planned.toolName === 'delete_permanent' ||
-    planned.toolName === 'modify_permissions' ||
-    planned.toolName === 'modify_security_settings' ||
-    planned.toolName === 'export_student_pii'
+    toolName === 'delete_permanent' ||
+    toolName === 'modify_permissions' ||
+    toolName === 'modify_security_settings' ||
+    toolName === 'export_student_pii'
   ) {
     const denied = await authorizeToolInvocation({
-      toolName: planned.toolName,
-      ctx: params.ctx,
+      toolName,
+      ctx,
       isMutating: true,
     });
-    reply = denied.message || 'This operation is strictly restricted and blocked for Vidya AI.';
-    executionMode = 'restricted';
-  } else if (planned.toolName === 'get_admin_dashboard') {
-    const out = await toolGetAdminDashboard(params.ctx);
-    reply = out.ok && out.data
-      ? `Dashboard (${out.data.generatedAtIst}): ${out.data.contentMetrics.totalNotes} Notes (${out.data.contentMetrics.draftNotes} drafts), ${out.data.contentMetrics.totalPdfs} PDFs, ${out.data.contentMetrics.totalPyqs} PYQs (${out.data.contentMetrics.pendingPyqs} pending review), ${out.data.taskMetrics.scheduledTodayIst} scheduled today, ${out.data.taskMetrics.pendingApproval} awaiting approval, ${out.data.taskMetrics.failedCount} failed tasks.`
-      : out.message;
-    structuredData = out.data as unknown as Record<string, unknown>;
-  } else if (planned.toolName === 'search_study_materials') {
-    const out = await toolSearchStudyMaterials(params.ctx, {
+    return {
+      ok: false,
+      reply: denied.message || 'This operation is strictly restricted and blocked for Vidya AI.',
+      executionMode: 'restricted',
+    };
+  }
+
+  if (toolName === 'navigate_app') {
+    const out = await toolNavigateApp(ctx, {
+      destination: typeof args.destination === 'string' ? args.destination : cleanInstruction,
+      targetArea:
+        args.targetArea === 'admin_module' ||
+        args.targetArea === 'student_view' ||
+        args.targetArea === 'student_section'
+          ? args.targetArea
+          : undefined,
+      moduleId: typeof args.moduleId === 'string' ? args.moduleId : undefined,
+      studentView:
+        args.studentView === 'landing' ||
+        args.studentView === 'normal' ||
+        args.studentView === 'audio'
+          ? args.studentView
+          : undefined,
+      studentSection: typeof args.studentSection === 'string' ? args.studentSection : undefined,
+      filterClassLevel:
+        args.filterClassLevel === 10 || args.filterClassLevel === 12
+          ? args.filterClassLevel
+          : undefined,
+      filterSubject: typeof args.filterSubject === 'string' ? args.filterSubject : undefined,
+      filterSearchQuery:
+        typeof args.filterSearchQuery === 'string' ? args.filterSearchQuery : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data as unknown as Record<string, unknown>,
+      navigationIntent: out.data?.navigationIntent,
+    };
+  }
+
+  if (toolName === 'get_admin_dashboard') {
+    const out = await toolGetAdminDashboard(ctx);
+    return {
+      ok: out.ok,
+      reply:
+        out.ok && out.data
+          ? `Dashboard (${out.data.generatedAtIst}): ${out.data.contentMetrics.totalNotes} Notes (${out.data.contentMetrics.draftNotes} drafts), ${out.data.contentMetrics.totalPdfs} PDFs, ${out.data.contentMetrics.totalPyqs} PYQs (${out.data.contentMetrics.pendingPyqs} pending review), ${out.data.taskMetrics.scheduledTodayIst} scheduled today, ${out.data.taskMetrics.pendingApproval} awaiting approval, ${out.data.taskMetrics.failedCount} failed tasks.`
+          : out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data as unknown as Record<string, unknown>,
+    };
+  }
+
+  if (toolName === 'search_study_materials') {
+    const out = await toolSearchStudyMaterials(ctx, {
       query: typeof args.query === 'string' ? args.query : undefined,
       classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
       subjectName: typeof args.subjectName === 'string' ? args.subjectName : undefined,
       status: typeof args.status === 'string' ? args.status : undefined,
-      resourceType: typeof args.resourceType === 'string' ? (args.resourceType as 'all' | 'note' | 'pdf_document' | 'pyq' | 'test') : undefined,
+      resourceType:
+        typeof args.resourceType === 'string'
+          ? (args.resourceType as 'all' | 'note' | 'pdf_document' | 'pyq' | 'test')
+          : undefined,
     });
-    reply = out.message;
-    structuredData = out.data;
-  } else if (planned.toolName === 'check_duplicates') {
-    const out = await toolCheckDuplicates(params.ctx, {
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'check_duplicates') {
+    const out = await toolCheckDuplicates(ctx, {
       title: typeof args.title === 'string' ? args.title : cleanInstruction,
       contentSnippet: typeof args.contentSnippet === 'string' ? args.contentSnippet : undefined,
     });
-    reply = out.message;
-    structuredData = out.data;
-  } else if (planned.toolName === 'create_material_draft') {
-    const out = await toolCreateMaterialDraft(params.ctx, {
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'create_material_draft') {
+    const out = await toolCreateMaterialDraft(ctx, {
       title: typeof args.title === 'string' ? args.title : undefined,
       contentText: typeof args.contentText === 'string' ? args.contentText : undefined,
       classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
@@ -477,12 +659,99 @@ export async function processAdminAiChatCommand(params: {
       chapterTitle: typeof args.chapterTitle === 'string' ? args.chapterTitle : undefined,
       language: args.language === 'hi' ? 'hi' : 'en',
     });
-    reply = out.message;
-    taskCreated = out.task;
-    missingFieldsPrompt = out.missingFields;
-    structuredData = out.data;
-  } else if (planned.toolName === 'bulk_schedule_notes') {
-    const snap = await loadCurriculumSnapshot(params.ctx);
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      taskCreated: out.task,
+      missingFieldsPrompt: out.missingFields,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'organize_material') {
+    const out = await toolOrganizeMaterial(ctx, {
+      resourceType:
+        args.resourceType === 'pdf_document' || args.resourceType === 'note'
+          ? args.resourceType
+          : undefined,
+      resourceId: typeof args.resourceId === 'string' ? args.resourceId : undefined,
+      titleQuery: typeof args.titleQuery === 'string' ? args.titleQuery : undefined,
+      boardId: typeof args.boardId === 'string' ? args.boardId : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      subjectName: typeof args.subjectName === 'string' ? args.subjectName : undefined,
+      chapterTitle: typeof args.chapterTitle === 'string' ? args.chapterTitle : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      approvalCard: out.approvalCard,
+      taskCreated: out.task,
+      missingFieldsPrompt: out.missingFields,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_tests') {
+    const action =
+      args.action === 'create_draft' || args.action === 'add_question' || args.action === 'list'
+        ? args.action
+        : 'list';
+    const out = await toolManageTests(ctx, {
+      action,
+      testId: typeof args.testId === 'string' ? args.testId : undefined,
+      title: typeof args.title === 'string' ? args.title : undefined,
+      description: typeof args.description === 'string' ? args.description : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      subjectName: typeof args.subjectName === 'string' ? args.subjectName : undefined,
+      durationMinutes:
+        typeof args.durationMinutes === 'number' ? args.durationMinutes : undefined,
+      totalMarks: typeof args.totalMarks === 'number' ? args.totalMarks : undefined,
+      questionText: typeof args.questionText === 'string' ? args.questionText : undefined,
+      options: Array.isArray(args.options)
+        ? args.options.filter((x): x is string => typeof x === 'string')
+        : undefined,
+      correctIndex: typeof args.correctIndex === 'number' ? args.correctIndex : undefined,
+      explanation: typeof args.explanation === 'string' ? args.explanation : undefined,
+      marks: typeof args.marks === 'number' ? args.marks : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      taskCreated: out.task,
+      missingFieldsPrompt: out.missingFields,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'inspect_students_summary') {
+    const out = await toolInspectStudentsSummary(ctx, {
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'check_system_health') {
+    const out = await toolCheckSystemHealth(ctx, {
+      includeModelProbe: Boolean(args.includeModelProbe),
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'bulk_schedule_notes') {
+    const snap = await loadCurriculumSnapshot(ctx);
     const targetClass = typeof args.classLevel === 'number' ? args.classLevel : undefined;
     const subjHint = typeof args.subjectName === 'string' ? args.subjectName.toLowerCase() : '';
     const countCap = typeof args.count === 'number' ? Math.max(1, Math.min(20, args.count)) : 5;
@@ -523,26 +792,38 @@ export async function processAdminAiChatCommand(params: {
     ].slice(0, countCap);
 
     if (matchingDrafts.length === 0) {
-      reply =
-        'No matching unpublished draft notes or PDFs were found to schedule. Please upload drafts first or select items in the Content & Scheduling tab.';
-    } else {
-      const out = await toolBulkScheduleNotes(params.ctx, {
-        items: matchingDrafts,
-        startDateIst: typeof args.startDateIst === 'string' ? args.startDateIst : getIstDateKey(now),
-        timeIst: typeof args.timeIst === 'string' ? args.timeIst : '08:00',
-        intervalDays: 1,
-      });
-      reply = out.message;
-      approvalCard = out.approvalCard;
-      taskCreated = out.task;
-      structuredData = out.data;
+      return {
+        ok: false,
+        reply:
+          'No matching unpublished draft notes or PDFs were found to schedule. Upload drafts first or select items in the IST Task Scheduler tab.',
+      };
     }
-  } else if (planned.toolName === 'create_notification_draft') {
+
+    const out = await toolBulkScheduleNotes(ctx, {
+      items: matchingDrafts,
+      startDateIst: typeof args.startDateIst === 'string' ? args.startDateIst : getIstDateKey(now),
+      timeIst: typeof args.timeIst === 'string' ? args.timeIst : '08:00',
+      intervalDays: 1,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      approvalCard: out.approvalCard,
+      taskCreated: out.task,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'create_notification_draft') {
     const classLevels = Array.isArray(args.classLevels)
       ? args.classLevels.map(Number).filter((c): c is 10 | 12 => c === 10 || c === 12)
       : [];
-    const out = await toolCreateNotificationDraft(params.ctx, {
-      title: typeof args.title === 'string' && args.title.length >= 3 ? args.title : 'Important Student Notice',
+    const out = await toolCreateNotificationDraft(ctx, {
+      title:
+        typeof args.title === 'string' && args.title.length >= 3
+          ? args.title
+          : 'Important Student Notice',
       titleHi: typeof args.titleHi === 'string' ? args.titleHi : undefined,
       message:
         typeof args.message === 'string' && args.message.length >= 5
@@ -551,7 +832,11 @@ export async function processAdminAiChatCommand(params: {
       messageHi: typeof args.messageHi === 'string' ? args.messageHi : undefined,
       category:
         typeof args.category === 'string'
-          ? (args.category as 'admin_announcement' | 'exam_announcement' | 'new_study_material' | 'test_announcement')
+          ? (args.category as
+              | 'admin_announcement'
+              | 'exam_announcement'
+              | 'new_study_material'
+              | 'test_announcement')
           : 'admin_announcement',
       priority:
         args.priority === 'urgent' || args.priority === 'important' || args.priority === 'standard'
@@ -559,80 +844,369 @@ export async function processAdminAiChatCommand(params: {
           : 'important',
       targetScope:
         classLevels.length > 0 ? { allStudents: false, classLevels } : { allStudents: true },
-      scheduledForIst: typeof args.scheduledForIst === 'string' ? args.scheduledForIst : undefined,
+      scheduledForIst:
+        typeof args.scheduledForIst === 'string' ? args.scheduledForIst : undefined,
     });
-    reply = out.message;
-    approvalCard = out.approvalCard;
-    taskCreated = out.task;
-    structuredData = out.data;
-  } else if (planned.toolName === 'run_workflow') {
-    const wfId = (typeof args.workflowId === 'string'
-      ? args.workflowId
-      : 'daily_admin_report') as AiAdminWorkflowId;
-    const out = await toolRunWorkflow(params.ctx, wfId);
-    reply = out.message;
-    taskCreated = out.task;
-    structuredData = out.data;
-  } else if (planned.toolName === 'get_pending_approvals' || planned.toolName === 'get_task_status') {
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      approvalCard: out.approvalCard,
+      taskCreated: out.task,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'run_workflow') {
+    const wfId = (
+      typeof args.workflowId === 'string' ? args.workflowId : 'daily_admin_report'
+    ) as AiAdminWorkflowId;
+    const out = await toolRunWorkflow(ctx, wfId);
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      taskCreated: out.task,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'get_pending_approvals' || toolName === 'get_task_status') {
     const pending = listAiAdminTasks('pending_approval');
     const failed = listAiAdminTasks('failed');
     const scheduled = listAiAdminTasks('scheduled');
-    reply = `Queue Status: ${pending.length} awaiting your approval, ${scheduled.length} scheduled in IST, ${failed.length} failed.`;
-    structuredData = {
-      pendingApprovals: pending.slice(0, 8),
-      scheduledTasks: scheduled.slice(0, 8),
-      failedTasks: failed.slice(0, 6),
+    return {
+      ok: true,
+      reply: `Queue Status: ${pending.length} awaiting your approval, ${scheduled.length} scheduled in IST, ${failed.length} failed.`,
+      structuredData: {
+        pendingApprovals: pending.slice(0, 8),
+        scheduledTasks: scheduled.slice(0, 8),
+        failedTasks: failed.slice(0, 6),
+      },
     };
-  } else if (planned.toolName === 'search_web_content') {
+  }
+
+  if (toolName === 'search_web_content') {
     const out = await toolSearchWebContent(
-      params.ctx,
+      ctx,
       typeof args.query === 'string' ? args.query : cleanInstruction
     );
-    reply = out.message;
-    structuredData = out.data;
-  } else if (planned.toolName === 'query_integrations') {
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'query_integrations') {
     const df =
-      args.dateFilter === 'today' || args.dateFilter === '7d' || args.dateFilter === '30d' || args.dateFilter === 'all'
+      args.dateFilter === 'today' ||
+      args.dateFilter === '7d' ||
+      args.dateFilter === '30d' ||
+      args.dateFilter === 'all'
         ? args.dateFilter
         : '7d';
-    const rawArgQuery = typeof args.integrationQuery === 'string' ? args.integrationQuery.trim() : '';
+    const rawArgQuery =
+      typeof args.integrationQuery === 'string' ? args.integrationQuery.trim() : '';
     const fallbackPlan = deterministicPlanAdminInstruction(cleanInstruction, now);
     const resolvedQuery =
       rawArgQuery && rawArgQuery.toLowerCase() !== 'all'
         ? rawArgQuery
-        : fallbackPlan.toolName === 'query_integrations' && typeof fallbackPlan.arguments.integrationQuery === 'string'
+        : fallbackPlan.toolName === 'query_integrations' &&
+          typeof fallbackPlan.arguments.integrationQuery === 'string'
         ? fallbackPlan.arguments.integrationQuery
         : undefined;
-    const out = await toolQueryIntegrations(params.ctx, {
+    const out = await toolQueryIntegrations(ctx, {
       integrationQuery: resolvedQuery,
       dateFilter: df,
     });
-    reply = out.message;
-    structuredData = out.data;
-  } else if (planned.toolName === 'manage_integration_policy') {
-    const intId = (typeof args.integrationId === 'string' ? args.integrationId : 'google_drive') as IntegrationId;
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_integration_policy') {
+    const intId = (
+      typeof args.integrationId === 'string' ? args.integrationId : 'google_drive'
+    ) as IntegrationId;
     const validMod =
       typeof args.moduleId === 'string' && VIDYA_MODULES_LIST.some((m) => m.id === args.moduleId)
         ? (args.moduleId as VidyaModuleId)
         : undefined;
-    const out = await toolManageIntegrationPolicy(params.ctx, {
+    const out = await toolManageIntegrationPolicy(ctx, {
       integrationId: intId,
       enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
       moduleId: validMod,
       moduleEnabled: typeof args.moduleEnabled === 'boolean' ? args.moduleEnabled : undefined,
       reason: typeof args.reason === 'string' ? args.reason : cleanInstruction,
     });
-    reply = out.message;
-    approvalCard = out.approvalCard;
-    taskCreated = out.task;
-    structuredData = out.data;
-  } else if (planned.toolName === 'query_adsterra_revenue') {
-    const out = await toolQueryAdsterraRevenue(params.ctx, {
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      approvalCard: out.approvalCard,
+      taskCreated: out.task,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'query_adsterra_revenue') {
+    const out = await toolQueryAdsterraRevenue(ctx, {
       question: typeof args.question === 'string' ? args.question : cleanInstruction,
       queryType: typeof args.queryType === 'string' ? (args.queryType as any) : undefined,
     });
-    reply = out.message;
-    structuredData = out.data;
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  return { ok: true, reply: 'Command processed.' };
+}
+
+export async function processAdminAiChatCommand(params: {
+  instruction: string;
+  conversationId?: string;
+  disableLiveLlm?: boolean;
+  ctx: AiAdminExecutionContext;
+}): Promise<AiAdminChatResponse> {
+  const now = params.ctx.now ?? new Date();
+  const cleanInstruction = params.instruction.trim().slice(0, 1500);
+  const config = getAiAdminConfig();
+  const memory = getAiAdminMemory(params.ctx.adminUid);
+  const existingSession = getAiConversationSession(params.ctx.adminUid, params.conversationId);
+  const resolvedConversationId = existingSession?.id;
+
+  const executionSteps: AiExecutionStep[] = [];
+  const step1Start = Date.now();
+
+  const adminMsg: AiAdminChatMessage = {
+    id: createSafeId('aichat', 'u'),
+    role: 'admin',
+    text: cleanInstruction,
+    createdAt: now.toISOString(),
+    istTimestamp: formatIstTimestamp(now),
+  };
+
+  let planned: PlannedToolCall | null = null;
+  let providerUsed: 'groq' | 'gemini' | 'deterministic' = 'deterministic';
+  let modelUsed: string | undefined;
+  let latencyMs: number | undefined;
+  let tokenUsage: GroqTokenUsage | undefined;
+  let providerError: string | undefined;
+
+  const preferredGroqModel = getActiveAdminJarvisModel(config.providerSettings?.preferredModel);
+  const fallbackGroqModel = config.providerSettings?.fallbackModel;
+
+  const recentConversationMessages =
+    config.providerSettings?.enableMemoryContext !== false && existingSession
+      ? existingSession.messages.slice(-8).map((m) => ({
+          role: m.role === 'admin' ? ('user' as const) : ('assistant' as const),
+          content: m.text.slice(0, 600),
+        }))
+      : [];
+
+  if (!params.disableLiveLlm && isGroqConfigured()) {
+    try {
+      const llm = await callGroqChatCompletion({
+        messages: [
+          { role: 'system', content: buildAdminAgentSystemPrompt(config, memory) },
+          ...recentConversationMessages,
+          { role: 'user', content: cleanInstruction },
+        ],
+        model: preferredGroqModel,
+        fallbackModel: fallbackGroqModel,
+        expectJsonObject: true,
+        temperature: config.providerSettings?.temperature ?? 0.2,
+        maxTokens: config.providerSettings?.maxTokens ?? 1100,
+        fetchImpl: params.ctx.fetchImpl,
+      });
+      modelUsed = llm.model;
+      latencyMs = llm.latencyMs;
+      tokenUsage = llm.tokenUsage;
+      const parsed = extractJsonObjectFromText(llm.rawText) as Record<string, unknown> | null;
+      if (parsed && typeof parsed.toolName === 'string') {
+        const secRaw =
+          parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
+            ? (parsed.secondaryTool as Record<string, unknown>)
+            : null;
+        planned = {
+          toolName: parsed.toolName as AiAdminToolName | 'none',
+          arguments:
+            parsed.arguments && typeof parsed.arguments === 'object'
+              ? (parsed.arguments as Record<string, unknown>)
+              : {},
+          secondaryTool:
+            secRaw && typeof secRaw.toolName === 'string' && secRaw.toolName !== 'none'
+              ? {
+                  toolName: secRaw.toolName as AiAdminToolName,
+                  arguments:
+                    secRaw.arguments && typeof secRaw.arguments === 'object'
+                      ? (secRaw.arguments as Record<string, unknown>)
+                      : {},
+                }
+              : undefined,
+          planSteps: Array.isArray(parsed.planSteps)
+            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 5)
+            : undefined,
+          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
+          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
+            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
+            : undefined,
+        };
+        providerUsed = 'groq';
+      }
+    } catch (err: unknown) {
+      providerError = err instanceof Error ? err.message : 'Groq AI request failed.';
+    }
+  } else if (!params.disableLiveLlm && isGeminiConfigured()) {
+    try {
+      const ai = new GoogleGenAI({
+        apiKey: process.env.GEMINI_API_KEY!.trim(),
+        httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
+      });
+      const resp = await ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: cleanInstruction,
+        config: {
+          systemInstruction: buildAdminAgentSystemPrompt(config, memory),
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
+      });
+      const parsed = extractJsonObjectFromText((resp.text ?? '').trim()) as Record<string, unknown> | null;
+      if (parsed && typeof parsed.toolName === 'string') {
+        planned = {
+          toolName: parsed.toolName as AiAdminToolName | 'none',
+          arguments:
+            parsed.arguments && typeof parsed.arguments === 'object'
+              ? (parsed.arguments as Record<string, unknown>)
+              : {},
+          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
+          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
+            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
+            : undefined,
+        };
+        providerUsed = 'gemini';
+        modelUsed = 'gemini-4-hydrogen';
+      }
+    } catch (err: unknown) {
+      providerError = err instanceof Error ? err.message : 'Gemini fallback error.';
+    }
+  }
+
+  if (!planned) {
+    planned = deterministicPlanAdminInstruction(cleanInstruction, now);
+    providerUsed = 'deterministic';
+  }
+
+  executionSteps.push({
+    id: createSafeId('jstep', 'plan'),
+    stepNumber: 1,
+    title: 'Intent Analysis & Planning',
+    toolName: planned.toolName,
+    status: 'completed',
+    detail: `Planned via ${providerUsed}${modelUsed ? ` (${modelUsed})` : ''}${planned.secondaryTool ? ` -> multi-step (${planned.toolName} + ${planned.secondaryTool.toolName})` : ` -> ${planned.toolName}`}`,
+    durationMs: Math.max(1, Date.now() - step1Start),
+  });
+
+  let reply = planned.replyText || 'Action processed.';
+  const toolExecuted = planned.toolName === 'none' ? undefined : planned.toolName;
+  let executionMode =
+    planned.toolName !== 'none'
+      ? resolveEffectiveToolExecutionMode(planned.toolName as AiAdminToolName, config)
+      : undefined;
+  let approvalCard: AiAdminToolExecutionOutcome['approvalCard'];
+  let taskCreated: AiAdminToolExecutionOutcome['task'];
+  let structuredData: Record<string, unknown> | undefined;
+  let missingFieldsPrompt = planned.missingFieldsPrompt;
+  let navigationIntent: AiNavigationIntent | undefined;
+  let jarvisState: AiJarvisState = 'COMPLETED';
+
+  if (planned.toolName !== 'none') {
+    const execStart = Date.now();
+    const primaryRes = await executeSinglePlannedTool({
+      toolName: planned.toolName,
+      args: planned.arguments || {},
+      cleanInstruction,
+      now,
+      ctx: params.ctx,
+    });
+    reply = primaryRes.reply;
+    executionMode = primaryRes.executionMode ?? executionMode;
+    approvalCard = primaryRes.approvalCard;
+    taskCreated = primaryRes.taskCreated;
+    structuredData = primaryRes.structuredData;
+    missingFieldsPrompt = primaryRes.missingFieldsPrompt ?? missingFieldsPrompt;
+    navigationIntent = primaryRes.navigationIntent;
+
+    const primaryStepStatus: AiExecutionStep['status'] = approvalCard
+      ? 'waiting_approval'
+      : primaryRes.ok
+      ? 'completed'
+      : 'failed';
+
+    executionSteps.push({
+      id: createSafeId('jstep', 'exec1'),
+      stepNumber: 2,
+      title: `Execute ${planned.toolName}`,
+      toolName: planned.toolName,
+      status: primaryStepStatus,
+      detail: primaryRes.reply.slice(0, 180),
+      durationMs: Math.max(1, Date.now() - execStart),
+    });
+
+    if (!primaryRes.ok && primaryStepStatus === 'failed') {
+      jarvisState = 'ERROR';
+    } else if (approvalCard) {
+      jarvisState = 'WAITING_FOR_APPROVAL';
+    }
+
+    // Optional multi-step secondary follow-up tool
+    if (
+      config.providerSettings?.enableMultiStepPlanning !== false &&
+      planned.secondaryTool &&
+      primaryRes.ok &&
+      !approvalCard
+    ) {
+      const secStart = Date.now();
+      const secRes = await executeSinglePlannedTool({
+        toolName: planned.secondaryTool.toolName,
+        args: planned.secondaryTool.arguments || {},
+        cleanInstruction,
+        now,
+        ctx: params.ctx,
+      });
+      executionSteps.push({
+        id: createSafeId('jstep', 'exec2'),
+        stepNumber: 3,
+        title: `Follow-up ${planned.secondaryTool.toolName}`,
+        toolName: planned.secondaryTool.toolName,
+        status: secRes.approvalCard ? 'waiting_approval' : secRes.ok ? 'completed' : 'failed',
+        detail: secRes.reply.slice(0, 180),
+        durationMs: Math.max(1, Date.now() - secStart),
+      });
+      if (secRes.navigationIntent && !navigationIntent) {
+        navigationIntent = secRes.navigationIntent;
+      }
+      if (secRes.approvalCard && !approvalCard) {
+        approvalCard = secRes.approvalCard;
+        jarvisState = 'WAITING_FOR_APPROVAL';
+      }
+      if (secRes.reply) {
+        reply = `${reply}\n\nNext Step (${planned.secondaryTool.toolName}): ${secRes.reply}`;
+      }
+    }
+  }
+
+  if (providerError && providerUsed === 'deterministic') {
+    reply = `${reply}\n\n[Provider Notice: Live LLM returned "${providerError}", so Vidya AI safely routed via deterministic local planner without fabricating any data.]`;
   }
 
   const assistantMsg: AiAdminChatMessage = {
@@ -643,16 +1217,36 @@ export async function processAdminAiChatCommand(params: {
     istTimestamp: formatIstTimestamp(),
     toolExecuted,
     executionMode,
+    jarvisState,
+    executionSteps,
+    navigationIntent,
     approvalCard,
     structuredData,
     missingFieldsPrompt,
+    modelUsed,
+    latencyMs,
+    tokenUsage,
+    providerError,
   };
 
-  const messages = appendAiAdminChatMessages(params.ctx.adminUid, [adminMsg, assistantMsg]);
+  const savedSession = appendMessagesToConversation(
+    params.ctx.adminUid,
+    resolvedConversationId,
+    [adminMsg, assistantMsg]
+  );
+
+  if (toolExecuted && jarvisState !== 'ERROR') {
+    recordFrequentCommandMemory(params.ctx.adminUid, toolExecuted, cleanInstruction);
+  }
 
   return {
     reply,
-    messages,
+    conversationId: savedSession.id,
+    conversations: listAiConversationSummaries(params.ctx.adminUid),
+    messages: savedSession.messages,
+    jarvisState,
+    executionSteps,
+    navigationIntent,
     toolExecuted,
     executionMode,
     approvalCard,
@@ -660,9 +1254,16 @@ export async function processAdminAiChatCommand(params: {
     structuredData,
     missingFieldsPrompt,
     providerUsed,
+    modelUsed,
+    latencyMs,
+    tokenUsage,
+    providerError,
   };
 }
 
-export function getAdminChatMessages(adminUid: string): AiAdminChatMessage[] {
-  return getAiAdminChatHistory(adminUid);
+export function getAdminChatMessages(
+  adminUid: string,
+  conversationId?: string
+): AiAdminChatMessage[] {
+  return getAiAdminChatHistory(adminUid, conversationId);
 }

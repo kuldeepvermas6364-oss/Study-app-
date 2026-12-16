@@ -886,6 +886,15 @@ export default function App() {
             highContrast={prefs.highContrastBorders}
             onAnnounce={(msg) => announce(msg, 'navigation')}
             onReturnStudent={() => handleNavigate('normal')}
+            onOpenStudentWorkspace={({ view, section, filterClassLevel }) => {
+              if (filterClassLevel === 10 || filterClassLevel === 12) {
+                setSelectedClass(filterClassLevel);
+              }
+              if (section) {
+                setActiveStudentSection(section as StudentSectionId);
+              }
+              handleNavigate(view);
+            }}
           />
         )}
       </main>

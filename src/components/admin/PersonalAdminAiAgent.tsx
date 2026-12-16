@@ -1,61 +1,97 @@
 /**
- * Vidya AI — Fully Integrated AI Admin Manager Workspace
- * Mounted inside the existing Admin Panel (`personal_ai` module).
- * Features:
- * - Command Center (Hindi & English natural language admin chat + approval cards + web research)
- * - Dashboard Intelligence KPIs (Scheduled Today IST, Pending Approvals, Failed Tasks, Drafts)
- * - Content & IST Scheduling Manager (Bulk scheduler, Draft Analyzer, Notification Composer, Workflows)
- * - Task Queue & Monitoring (Filters, Approve/Reject/Retry, Manual Scheduler Tick)
- * - Revisions & Tamper-Resistant Audit Logs
- * - Personal Owner Control Panel (Pause/Resume, Revoke, Permissions, Working Hours IST)
+ * VIDYA AI — Voice-Controlled App Operating System & Admin Control Center
+ * Mounted inside AdminPanel (`personal_ai` module).
  */
 
 import {
+  Activity,
   Bot,
+  Brain,
   CalendarClock,
   CheckCircle2,
   ClipboardList,
+  Compass,
   Globe,
   History,
+  MessageSquarePlus,
+  Mic,
+  MicOff,
   RefreshCw,
   Send,
   Shield,
   Sliders,
+  Square,
   Trash2,
+  Volume2,
+  VolumeX,
+  Wrench,
   XCircle,
 } from 'lucide-react';
-import { useCallback, useEffect, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type { AdminRole, PracticeTest } from '../../shared/types/academic.ts';
 import type {
   AiAdminAuditLogEntry,
   AiAdminChatMessage,
   AiAdminConfig,
   AiAdminDashboardIntelligence,
+  AiAdminMemoryState,
   AiAdminModuleInfo,
   AiAdminTask,
   AiAdminWorkflowDefinition,
+  AiConversationSession,
+  AiJarvisState,
+  AiMemoryCategory,
+  AiNavigationIntent,
+  AiProviderTelemetrySnapshot,
+  AiVoiceSettings,
   ContentRevisionRecord,
+  ToolRegistryCatalogEntry,
+  VidyaSetuAppScreenInfo,
 } from '../../shared/types/aiAdmin.ts';
 import {
   approveAiAdminTask,
   clearAiAdminChat,
+  clearAiMemoryApi,
   controlAiAdminStateApi,
+  createAiConversationApi,
+  deleteAiConversationApi,
+  deleteAiMemoryItemApi,
   fetchAiAdminOverview,
+  fetchAiConversationsApi,
+  fetchAiDiagnosticsApi,
   rejectAiAdminTask,
   restoreContentRevisionApi,
   retryAiAdminTask,
   runAiAdminWebSearchApi,
   sendAiAdminChatCommand,
+  testAiProviderApi,
   tickAiAdminSchedulerApi,
   updateAiAdminConfigApi,
+  upsertAiMemoryApi,
   type AiAdminOverviewResponse,
 } from '../../services/apiClient.ts';
+import type { VoiceOptionSummary } from '../../services/audioPlaybackController.ts';
+import {
+  getAvailableJarvisVoices,
+  speakJarvisResponse,
+  startJarvisVoiceCapture,
+  stopAllJarvisListening,
+  stopJarvisSpeaking,
+  subscribeJarvisVoices,
+} from '../../services/aiVoiceEngine.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import type { ContentDataBundle } from './AdminContentManagers.tsx';
 import { AiAdminAuditAndRevisions } from './AiAdminAuditAndRevisions.tsx';
 import { AiAdminOwnerControls } from './AiAdminOwnerControls.tsx';
 import { AiAdminTaskScheduler } from './AiAdminTaskScheduler.tsx';
+import {
+  JarvisDiagnosticsTab,
+  JarvisKnowledgeToolsTab,
+  JarvisMemorySessionsTab,
+  JarvisVoiceProviderTab,
+} from './AiJarvisConsoleTabs.tsx';
+import { JarvisCoreVisual } from './JarvisCoreVisual.tsx';
 
 interface PersonalAdminAiAgentProps {
   highContrast: boolean;
@@ -65,19 +101,39 @@ interface PersonalAdminAiAgentProps {
   tests?: PracticeTest[];
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
+  onNavigateIntent?: (intent: AiNavigationIntent) => void;
 }
 
-type WorkspaceTab = 'command' | 'scheduler' | 'tasks' | 'audit' | 'controls';
+type WorkspaceTab =
+  | 'command'
+  | 'scheduler'
+  | 'tasks'
+  | 'voice_ai'
+  | 'memory'
+  | 'knowledge'
+  | 'diagnostics'
+  | 'audit'
+  | 'controls';
 
 const QUICK_ADMIN_PROMPTS = [
-  'Aaj kitni earning hui?',
-  'Last 30 days ki earning kitni hai?',
-  'Sabse zyada revenue kis placement se mila?',
-  'Reward Center SmartLink kitna perform kar raha hai?',
-  'Kaun-kaun se integrations connected hain?',
+  'Check system health & Groq status',
+  'Student summary dikhao (Class 10 vs 12)',
+  'Open Notes Manager',
+  'Open Integration Center',
   'Show daily admin report',
   'Run content quality check',
+  'Kaun-kaun se integrations connected hain?',
+  'Aaj kitni earning hui?',
 ];
+
+const DEFAULT_VOICE: AiVoiceSettings = {
+  language: 'hinglish',
+  ttsEnabled: true,
+  autoSpeakResponses: false,
+  speechRate: 1.0,
+  preferredVoiceName: '',
+  sttMode: 'auto',
+};
 
 export function PersonalAdminAiAgent({
   highContrast,
@@ -86,8 +142,11 @@ export function PersonalAdminAiAgent({
   tests = [],
   onRefresh,
   onFeedback,
+  onNavigateIntent,
 }: PersonalAdminAiAgentProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('command');
+  const [jarvisState, setJarvisState] = useState<AiJarvisState>('IDLE');
+  const [voiceBanner, setVoiceBanner] = useState<string>('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
 
@@ -96,11 +155,26 @@ export function PersonalAdminAiAgent({
   const [tasks, setTasks] = useState<AiAdminTask[]>([]);
   const [auditLogs, setAuditLogs] = useState<AiAdminAuditLogEntry[]>([]);
   const [revisions, setRevisions] = useState<ContentRevisionRecord[]>([]);
+  const [activeConversationId, setActiveConversationId] = useState<string | null>(null);
+  const [conversations, setConversations] = useState<
+    Array<Omit<AiConversationSession, 'messages'>>
+  >([]);
   const [chatMessages, setChatMessages] = useState<AiAdminChatMessage[]>([]);
+  const [memory, setMemory] = useState<AiAdminMemoryState | null>(null);
+  const [telemetry, setTelemetry] = useState<AiProviderTelemetrySnapshot | null>(null);
+  const [supportedModels, setSupportedModels] = useState<
+    Array<{ id: string; label: string; vision: boolean }>
+  >([]);
+  const [toolCatalog, setToolCatalog] = useState<ToolRegistryCatalogEntry[]>([]);
+  const [appScreens, setAppScreens] = useState<VidyaSetuAppScreenInfo[]>([]);
   const [workflows, setWorkflows] = useState<AiAdminWorkflowDefinition[]>([]);
   const [modules, setModules] = useState<AiAdminModuleInfo[]>([]);
   const [announcements, setAnnouncements] = useState<AiAdminOverviewResponse['announcements']>([]);
   const [canConfigure, setCanConfigure] = useState(false);
+  const [diagnosticsData, setDiagnosticsData] = useState<Record<string, unknown> | null>(null);
+  const [availableVoices, setAvailableVoices] = useState<VoiceOptionSummary[]>(() =>
+    getAvailableJarvisVoices()
+  );
 
   const [instruction, setInstruction] = useState('');
   const [webQuery, setWebQuery] = useState('');
@@ -114,61 +188,178 @@ export function PersonalAdminAiAgent({
     }>
   >([]);
 
-  const loadOverview = useCallback(async () => {
-    if (!token) {
-      setLoading(false);
-      return;
-    }
-    try {
-      const ov = await fetchAiAdminOverview(token);
-      setConfig(ov.config);
-      setDashboard(ov.dashboard);
-      setTasks(ov.tasks);
-      setAuditLogs(ov.auditLogs);
-      setRevisions(ov.revisions);
-      setChatMessages(ov.chatMessages);
-      setWorkflows(ov.workflows);
-      setModules(ov.knowledgeBaseModules);
-      setAnnouncements(ov.announcements);
-      setCanConfigure(ov.canConfigureOwnerControls);
-    } catch (err) {
-      onFeedback(err instanceof Error ? err.message : 'Unable to load Vidya AI Admin Manager.', true);
-    } finally {
-      setLoading(false);
-    }
-  }, [token, onFeedback]);
+  const activeConvRef = useRef<string | null>(null);
+  activeConvRef.current = activeConversationId;
+
+  useEffect(() => {
+    const unsub = subscribeJarvisVoices(setAvailableVoices);
+    return () => {
+      unsub();
+      stopAllJarvisListening();
+      stopJarvisSpeaking();
+    };
+  }, []);
+
+  const loadOverview = useCallback(
+    async (convIdOverride?: string | null) => {
+      if (!token) {
+        setLoading(false);
+        return;
+      }
+      try {
+        const targetConvId =
+          convIdOverride === undefined ? activeConvRef.current ?? undefined : convIdOverride ?? undefined;
+        const ov = await fetchAiAdminOverview(token, targetConvId);
+        setConfig(ov.config);
+        setDashboard(ov.dashboard);
+        setTasks(ov.tasks);
+        setAuditLogs(ov.auditLogs);
+        setRevisions(ov.revisions);
+        setActiveConversationId(ov.activeConversationId);
+        setConversations(ov.conversations ?? []);
+        setChatMessages(ov.chatMessages);
+        setMemory(ov.memory ?? null);
+        setTelemetry(ov.telemetry ?? null);
+        setSupportedModels(ov.supportedModels ?? []);
+        setToolCatalog(ov.toolCatalog ?? []);
+        setAppScreens(ov.appScreens ?? []);
+        setWorkflows(ov.workflows);
+        setModules(ov.knowledgeBaseModules);
+        setAnnouncements(ov.announcements);
+        setCanConfigure(ov.canConfigureOwnerControls);
+      } catch (err) {
+        onFeedback(
+          err instanceof Error ? err.message : 'Unable to load Vidya AI Admin Manager.',
+          true
+        );
+      } finally {
+        setLoading(false);
+      }
+    },
+    [token, onFeedback]
+  );
 
   useEffect(() => {
     void loadOverview();
   }, [loadOverview]);
 
+  const effectiveVoiceSettings: AiVoiceSettings = config?.voiceSettings ?? DEFAULT_VOICE;
+
   const handleRefreshAll = async () => {
     await Promise.all([loadOverview(), onRefresh()]);
   };
+
+  const speakTextWithState = useCallback(
+    (text: string, fallbackState: AiJarvisState = 'COMPLETED') => {
+      speakJarvisResponse({
+        text,
+        voiceSettings: effectiveVoiceSettings,
+        onStart: () => setJarvisState('SPEAKING'),
+        onEnd: () => setJarvisState(fallbackState),
+        onError: () => setJarvisState(fallbackState),
+      });
+    },
+    [effectiveVoiceSettings]
+  );
 
   const handleSendChat = async (e?: FormEvent, preset?: string) => {
     if (e) e.preventDefault();
     const q = (preset ?? instruction).trim();
     if (!q || busy) return;
     if (!preset) setInstruction('');
+
+    stopJarvisSpeaking();
     setBusy(true);
+    setJarvisState('THINKING');
     try {
-      const res = await sendAiAdminChatCommand(token, q);
+      const planningTimer = setTimeout(() => setJarvisState('PLANNING'), 180);
+      const res = await sendAiAdminChatCommand(
+        token,
+        q,
+        activeConversationId ?? undefined
+      );
+      clearTimeout(planningTimer);
+      setActiveConversationId(res.conversationId);
+      setConversations(res.conversations);
       setChatMessages(res.messages);
-      await loadOverview();
+
+      const finalState = res.jarvisState || 'COMPLETED';
+      setJarvisState(finalState);
+
+      if (res.navigationIntent && onNavigateIntent) {
+        onFeedback(
+          `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" or auto-navigating...`
+        );
+      }
+
+      if (effectiveVoiceSettings.ttsEnabled && effectiveVoiceSettings.autoSpeakResponses) {
+        speakTextWithState(res.reply, finalState);
+      }
+      await loadOverview(res.conversationId);
     } catch (err) {
+      setJarvisState('ERROR');
       onFeedback(err instanceof Error ? err.message : 'AI Admin command failed.', true);
     } finally {
       setBusy(false);
     }
   };
 
+  const handleToggleListening = async () => {
+    if (jarvisState === 'LISTENING') {
+      stopAllJarvisListening();
+      setJarvisState('IDLE');
+      setVoiceBanner('');
+      return;
+    }
+
+    stopJarvisSpeaking();
+    setVoiceBanner('');
+    setJarvisState('LISTENING');
+
+    await startJarvisVoiceCapture({
+      token,
+      voiceSettings: effectiveVoiceSettings,
+      onStatusChange: (statusText) => setVoiceBanner(statusText),
+      onTranscript: (transcript, source) => {
+        setVoiceBanner(`Heard (${source === 'groq_whisper' ? 'Whisper' : 'Speech'}): "${transcript}"`);
+        setInstruction(transcript);
+        void handleSendChat(undefined, transcript);
+      },
+      onError: (msg) => {
+        setVoiceBanner(msg);
+        setJarvisState('ERROR');
+      },
+      onEnd: () => {
+        setJarvisState((prev) => (prev === 'LISTENING' ? 'IDLE' : prev));
+      },
+    });
+  };
+
+  const handleToggleAutoSpeak = async () => {
+    const nextVoice: AiVoiceSettings = {
+      ...effectiveVoiceSettings,
+      ttsEnabled: !effectiveVoiceSettings.ttsEnabled,
+      autoSpeakResponses: !effectiveVoiceSettings.ttsEnabled,
+    };
+    if (!nextVoice.ttsEnabled) {
+      stopJarvisSpeaking();
+      if (jarvisState === 'SPEAKING') setJarvisState('IDLE');
+    }
+    if (config && canConfigure) {
+      await handleUpdateConfig({ voiceSettings: nextVoice });
+    } else if (config) {
+      setConfig({ ...config, voiceSettings: nextVoice });
+    }
+  };
+
   const handleClearChat = async () => {
     setBusy(true);
     try {
-      await clearAiAdminChat(token);
+      await clearAiAdminChat(token, activeConversationId ?? undefined);
       setChatMessages([]);
-      onFeedback('Chat history cleared.');
+      setJarvisState('IDLE');
+      onFeedback('Active session chat cleared.');
+      await loadOverview(activeConversationId);
     } catch (err) {
       onFeedback(err instanceof Error ? err.message : 'Unable to clear chat.', true);
     } finally {
@@ -176,13 +367,71 @@ export function PersonalAdminAiAgent({
     }
   };
 
-  const handleApproveTask = async (taskId: string, companionIds?: string[]) => {
+  const handleCreateConversation = async (title?: string) => {
     setBusy(true);
     try {
+      const res = await createAiConversationApi(token, title);
+      setActiveConversationId(res.session.id);
+      setConversations(res.conversations);
+      setChatMessages(res.session.messages);
+      setJarvisState('IDLE');
+      onFeedback(`Started session "${res.session.title}".`);
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to create session.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSelectConversation = async (convId: string) => {
+    setBusy(true);
+    try {
+      const res = await fetchAiConversationsApi(token, undefined, convId);
+      setActiveConversationId(res.activeConversationId);
+      setConversations(res.conversations);
+      setChatMessages(res.messages);
+      setActiveTab('command');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to switch session.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteConversation = async (convId: string) => {
+    setBusy(true);
+    try {
+      const res = await deleteAiConversationApi(token, convId);
+      setActiveConversationId(res.activeConversationId);
+      setConversations(res.conversations);
+      setChatMessages(res.messages);
+      onFeedback('Conversation session deleted.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to delete session.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSearchConversations = async (query: string) => {
+    try {
+      const res = await fetchAiConversationsApi(token, query, activeConversationId ?? undefined);
+      setConversations(res.conversations);
+    } catch {
+      // Ignore search transient
+    }
+  };
+
+  const handleApproveTask = async (taskId: string, companionIds?: string[]) => {
+    setBusy(true);
+    setJarvisState('EXECUTING');
+    try {
       const res = await approveAiAdminTask(token, taskId, companionIds);
+      setJarvisState('COMPLETED');
       onFeedback(res.message);
       await handleRefreshAll();
     } catch (err) {
+      setJarvisState('ERROR');
       onFeedback(err instanceof Error ? err.message : 'Unable to approve task.', true);
     } finally {
       setBusy(false);
@@ -192,7 +441,7 @@ export function PersonalAdminAiAgent({
   const handleRejectTask = async (taskId: string) => {
     setBusy(true);
     try {
-      await rejectAiAdminTask(token, taskId, 'Rejected from Admin AI Manager');
+      await rejectAiAdminTask(token, taskId, 'Rejected from Vidya AI Command Center');
       onFeedback('Task rejected.');
       await loadOverview();
     } catch (err) {
@@ -250,7 +499,7 @@ export function PersonalAdminAiAgent({
     try {
       const res = await updateAiAdminConfigApi(token, patch);
       setConfig(res.config);
-      onFeedback('Vidya AI Admin configuration updated.');
+      onFeedback('Vidya AI OS settings saved.');
       await loadOverview();
     } catch (err) {
       onFeedback(err instanceof Error ? err.message : 'Unable to save owner settings.', true);
@@ -273,6 +522,83 @@ export function PersonalAdminAiAgent({
     }
   };
 
+  const handleTestProvider = async (model?: string) => {
+    setBusy(true);
+    try {
+      const res = await testAiProviderApi(token, model);
+      setTelemetry(res.telemetry);
+      onFeedback(res.message, !res.ok);
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Groq probe failed.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleRunDiagnostics = async () => {
+    setBusy(true);
+    setJarvisState('EXECUTING');
+    try {
+      const res = await fetchAiDiagnosticsApi(token, true);
+      if (res.data) {
+        setDiagnosticsData(res.data);
+        if (res.data.groqTelemetry) {
+          setTelemetry(res.data.groqTelemetry as AiProviderTelemetrySnapshot);
+        }
+      }
+      setJarvisState('COMPLETED');
+      onFeedback(res.message, !res.ok);
+    } catch (err) {
+      setJarvisState('ERROR');
+      onFeedback(err instanceof Error ? err.message : 'Diagnostics failed.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleUpsertMemory = async (payload: {
+    category: AiMemoryCategory;
+    key: string;
+    value: string;
+  }) => {
+    setBusy(true);
+    try {
+      const res = await upsertAiMemoryApi(token, payload);
+      setMemory(res.memory);
+      onFeedback('Operational memory saved.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to save memory.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleDeleteMemoryItem = async (id: string) => {
+    setBusy(true);
+    try {
+      const res = await deleteAiMemoryItemApi(token, id);
+      setMemory(res.memory);
+      onFeedback('Memory item removed.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to remove memory.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleClearMemory = async () => {
+    setBusy(true);
+    try {
+      const res = await clearAiMemoryApi(token);
+      setMemory(res.memory);
+      onFeedback('Operational memory cleared.');
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to clear memory.', true);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const handleWebSearch = async (e: FormEvent) => {
     e.preventDefault();
     if (!webQuery.trim() || busy) return;
@@ -288,40 +614,89 @@ export function PersonalAdminAiAgent({
     }
   };
 
+  const pendingCount = tasks.filter((t) => t.status === 'pending_approval').length;
+
   const tabs: Array<{ id: WorkspaceTab; label: string; icon: typeof Bot }> = [
-    { id: 'command', label: 'Command Center', icon: Bot },
-    { id: 'scheduler', label: 'Content & IST Schedule', icon: CalendarClock },
-    { id: 'tasks', label: `Tasks (${tasks.filter((t) => t.status === 'pending_approval').length} Pending)`, icon: ClipboardList },
+    { id: 'command', label: 'JARVIS Command Center', icon: Bot },
+    { id: 'scheduler', label: 'IST Schedule', icon: CalendarClock },
+    { id: 'tasks', label: `Tasks (${pendingCount} Pending)`, icon: ClipboardList },
+    { id: 'voice_ai', label: 'Voice & Groq Model', icon: Brain },
+    { id: 'memory', label: `Sessions & Memory (${conversations.length})`, icon: MessageSquarePlus },
+    { id: 'knowledge', label: `Tools & App Map (${toolCatalog.length})`, icon: Wrench },
+    { id: 'diagnostics', label: 'System Health', icon: Activity },
     { id: 'audit', label: 'Revisions & Audit', icon: History },
     { id: 'controls', label: 'Owner Controls', icon: Sliders },
   ];
 
   return (
     <div className="space-y-4">
-      {/* Header & Live Status Banner */}
+      {/* Top JARVIS OS Core + Voice Control Header */}
       <SurfacePanel highContrast={highContrast} className="p-4 space-y-3">
-        <div className="flex flex-wrap items-center justify-between gap-3">
-          <div className="flex items-center gap-3">
-            <div className="w-10 h-10 rounded-lg bg-blue-700 text-white flex items-center justify-center shrink-0">
-              <Bot className="w-5 h-5" aria-hidden="true" />
-            </div>
-            <div>
-              <h2 className="text-base font-bold">Vidya AI — Integrated Admin Manager</h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Authorized administrative operations, IST scheduling, approval gates, content revisions, and audit logs.
-              </p>
-            </div>
-          </div>
+        <div className="flex flex-wrap items-center justify-between gap-4">
+          <JarvisCoreVisual
+            state={jarvisState}
+            activeModel={config?.providerSettings?.preferredModel || telemetry?.activeModel}
+          />
 
-          <div className="flex flex-wrap items-center gap-2 text-[11px] font-mono">
-            <span className="px-2 py-1 rounded border border-slate-300 dark:border-slate-700">
-              TZ: Asia/Kolkata (IST)
-            </span>
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Explicit Mic Toggle */}
+            <Button
+              type="button"
+              variant={jarvisState === 'LISTENING' ? 'primary' : 'secondary'}
+              disabled={busy && jarvisState !== 'LISTENING'}
+              onClick={() => void handleToggleListening()}
+            >
+              {jarvisState === 'LISTENING' ? (
+                <>
+                  <MicOff className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Stop Listening</span>
+                </>
+              ) : (
+                <>
+                  <Mic className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Voice Command</span>
+                </>
+              )}
+            </Button>
+
+            {jarvisState === 'SPEAKING' && (
+              <Button
+                type="button"
+                variant="secondary"
+                onClick={() => {
+                  stopJarvisSpeaking();
+                  setJarvisState('IDLE');
+                }}
+              >
+                <Square className="w-3.5 h-3.5" aria-hidden="true" />
+                <span>Stop Speaking</span>
+              </Button>
+            )}
+
+            <Button
+              type="button"
+              variant="secondary"
+              aria-label={effectiveVoiceSettings.ttsEnabled ? 'Mute voice output' : 'Enable voice output'}
+              onClick={() => void handleToggleAutoSpeak()}
+            >
+              {effectiveVoiceSettings.ttsEnabled ? (
+                <>
+                  <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Voice On</span>
+                </>
+              ) : (
+                <>
+                  <VolumeX className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Muted</span>
+                </>
+              )}
+            </Button>
+
             {config && (
               <span
-                className={`px-2 py-1 rounded border font-bold ${
+                className={`px-2 py-1 rounded border text-[11px] font-mono font-bold ${
                   config.revokedAt
-                    ? 'border-red-300 text-red-700 dark:border-red-800 dark:text-red-300'
+                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:text-rose-300'
                     : config.paused
                     ? 'border-amber-300 text-amber-800 dark:border-amber-800 dark:text-amber-300'
                     : config.enabled
@@ -330,14 +705,15 @@ export function PersonalAdminAiAgent({
                 }`}
               >
                 {config.revokedAt
-                  ? 'ACCESS REVOKED'
+                  ? 'REVOKED'
                   : config.paused
                   ? 'PAUSED'
                   : config.enabled
-                  ? 'AUTHORIZED'
+                  ? 'AUTHORIZED · IST'
                   : 'DISABLED'}
               </span>
             )}
+
             <Button variant="secondary" disabled={busy} onClick={() => void handleRefreshAll()}>
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>Sync</span>
@@ -345,17 +721,37 @@ export function PersonalAdminAiAgent({
           </div>
         </div>
 
+        {voiceBanner && (
+          <div className="px-3 py-2 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-slate-800 dark:text-slate-200 flex items-center justify-between gap-2">
+            <span>{voiceBanner}</span>
+            <button
+              type="button"
+              onClick={() => setVoiceBanner('')}
+              className="text-[11px] font-semibold underline cursor-pointer shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
+
         {/* Workspace Sub-Navigation */}
-        <div className="flex flex-wrap gap-1.5 pt-1 border-t border-slate-200 dark:border-slate-800">
+        <div
+          role="tablist"
+          aria-label="Vidya AI Operating System Sections"
+          className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-200 dark:border-slate-800"
+        >
           {tabs.map((tab) => {
             const Icon = tab.icon;
+            const selected = activeTab === tab.id;
             return (
               <button
                 key={tab.id}
                 type="button"
+                role="tab"
+                aria-selected={selected}
                 onClick={() => setActiveTab(tab.id)}
-                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors ${
-                  activeTab === tab.id
+                className={`px-3 py-1.5 rounded-lg text-xs font-semibold flex items-center gap-1.5 border transition-colors cursor-pointer ${
+                  selected
                     ? 'border-blue-600 bg-blue-600 text-white'
                     : 'border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800'
                 }`}
@@ -402,24 +798,59 @@ export function PersonalAdminAiAgent({
           </SurfacePanel>
           <SurfacePanel highContrast={highContrast} className="p-3">
             <div className="text-[11px] font-semibold text-slate-600 dark:text-slate-400">
-              Failed Tasks
+              Failed Tasks / Model
             </div>
-            <div className="text-xl font-bold font-mono tabular-nums mt-0.5 text-red-600 dark:text-red-400">
+            <div className="text-xl font-bold font-mono tabular-nums mt-0.5 text-rose-600 dark:text-rose-400">
               {dashboard.taskMetrics.failedCount}
             </div>
-            <div className="text-[11px] font-mono text-slate-500">
-              Completed: {dashboard.taskMetrics.completedCount}
+            <div className="text-[11px] font-mono text-slate-500 truncate">
+              {telemetry ? `${telemetry.avgLatencyMs}ms avg · ${telemetry.totalRequests} reqs` : 'IST Ready'}
             </div>
           </SurfacePanel>
         </div>
       )}
 
-      {/* TAB 1: Command Center (Chat + Approval Cards + Web Content Extractor) */}
+      {/* TAB 1: JARVIS Command Center */}
       {activeTab === 'command' && (
         <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
-          <SurfacePanel highContrast={highContrast} className="lg:col-span-2 p-4 flex flex-col justify-between gap-3 min-h-[420px]">
-            <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
-              <div className="text-sm font-bold">AI Admin Command Center (English &amp; Hindi)</div>
+          <SurfacePanel
+            highContrast={highContrast}
+            className="lg:col-span-2 p-4 flex flex-col justify-between gap-3 min-h-[460px]"
+          >
+            {/* Session Bar */}
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-2 border-b border-slate-200 dark:border-slate-800">
+              <div className="flex flex-wrap items-center gap-2">
+                <label htmlFor="jarvis-session-select" className="text-xs font-bold">
+                  Session:
+                </label>
+                <select
+                  id="jarvis-session-select"
+                  value={activeConversationId ?? ''}
+                  onChange={(e) => {
+                    if (e.target.value) void handleSelectConversation(e.target.value);
+                  }}
+                  className="px-2.5 py-1 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs max-w-[220px]"
+                >
+                  {conversations.length === 0 ? (
+                    <option value="">Default Session</option>
+                  ) : (
+                    conversations.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.title} ({c.messageCount})
+                      </option>
+                    ))
+                  )}
+                </select>
+                <Button
+                  type="button"
+                  variant="secondary"
+                  disabled={busy}
+                  onClick={() => void handleCreateConversation()}
+                >
+                  <MessageSquarePlus className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>New</span>
+                </Button>
+              </div>
               {chatMessages.length > 0 && (
                 <Button variant="secondary" disabled={busy} onClick={() => void handleClearChat()}>
                   <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
@@ -428,11 +859,12 @@ export function PersonalAdminAiAgent({
               )}
             </div>
 
-            <div className="flex-1 overflow-y-auto space-y-3 max-h-[380px] pr-1">
+            {/* Chat Stream */}
+            <div className="flex-1 overflow-y-auto space-y-3 max-h-[400px] pr-1">
               {chatMessages.length === 0 ? (
-                <div className="p-4 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs space-y-2">
+                <div className="p-4 rounded-lg border border-dashed border-slate-300 dark:border-slate-700 text-xs space-y-2.5">
                   <p className="font-semibold">
-                    Give natural-language instructions in English or Hindi/Hinglish:
+                    Speak or type instructions in English, Hindi, or Hinglish to control VidyaSetu:
                   </p>
                   <div className="flex flex-wrap gap-1.5">
                     {QUICK_ADMIN_PROMPTS.map((q) => (
@@ -440,7 +872,7 @@ export function PersonalAdminAiAgent({
                         key={q}
                         type="button"
                         onClick={() => void handleSendChat(undefined, q)}
-                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-left text-xs"
+                        className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-left text-xs cursor-pointer"
                       >
                         {q}
                       </button>
@@ -454,19 +886,71 @@ export function PersonalAdminAiAgent({
                     className={`flex ${msg.role === 'admin' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
-                      className={`max-w-[90%] rounded-lg p-3 text-xs space-y-2 border ${
+                      className={`max-w-[92%] rounded-lg p-3 text-xs space-y-2 border ${
                         msg.role === 'admin'
                           ? 'bg-blue-700 text-white border-blue-700'
                           : 'bg-slate-50 dark:bg-slate-900 border-slate-200 dark:border-slate-800'
                       }`}
                     >
-                      <div className="flex flex-wrap items-center gap-2 text-[10px] font-mono opacity-80">
-                        <span>{msg.role === 'admin' ? 'Admin' : 'Vidya AI Admin'}</span>
-                        <span>· {msg.istTimestamp}</span>
-                        {msg.toolExecuted && <span>· Tool: {msg.toolExecuted}</span>}
-                        {msg.executionMode && <span>· {msg.executionMode}</span>}
+                      <div className="flex flex-wrap items-center justify-between gap-2 text-[10px] font-mono opacity-80">
+                        <div className="flex flex-wrap items-center gap-2">
+                          <span>{msg.role === 'admin' ? 'Admin' : 'VIDYA AI OS'}</span>
+                          <span>· {msg.istTimestamp}</span>
+                          {msg.toolExecuted && <span>· Tool: {msg.toolExecuted}</span>}
+                          {msg.modelUsed && <span>· {msg.modelUsed}</span>}
+                          {typeof msg.latencyMs === 'number' && <span>· {msg.latencyMs}ms</span>}
+                        </div>
+                        {msg.role === 'assistant' && (
+                          <button
+                            type="button"
+                            onClick={() => speakTextWithState(msg.text, 'COMPLETED')}
+                            className="inline-flex items-center gap-1 underline cursor-pointer"
+                            aria-label="Speak this response"
+                          >
+                            <Volume2 className="w-3 h-3" aria-hidden="true" />
+                            <span>Speak</span>
+                          </button>
+                        )}
                       </div>
+
                       <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+
+                      {/* Multi-step Execution Trace */}
+                      {msg.executionSteps && msg.executionSteps.length > 0 && (
+                        <div className="p-2 rounded border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950/60 space-y-1">
+                          <div className="text-[10px] font-mono font-bold uppercase text-slate-500">
+                            Execution Trace ({msg.executionSteps.length} steps)
+                          </div>
+                          {msg.executionSteps.map((st) => (
+                            <div
+                              key={st.id}
+                              className="flex items-start justify-between gap-2 text-[11px]"
+                            >
+                              <span>
+                                <strong className="font-mono">{st.stepNumber}.</strong> {st.title}
+                              </span>
+                              <span className="font-mono text-[10px] text-slate-500 shrink-0">
+                                {st.status}
+                                {st.durationMs ? ` · ${st.durationMs}ms` : ''}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
+
+                      {/* Direct Real UI Navigation Action */}
+                      {msg.navigationIntent && onNavigateIntent && (
+                        <div>
+                          <Button
+                            type="button"
+                            variant="primary"
+                            onClick={() => onNavigateIntent(msg.navigationIntent!)}
+                          >
+                            <Compass className="w-3.5 h-3.5" aria-hidden="true" />
+                            <span>Open {msg.navigationIntent.label}</span>
+                          </Button>
+                        </div>
+                      )}
 
                       {msg.missingFieldsPrompt && msg.missingFieldsPrompt.length > 0 && (
                         <div className="p-2 rounded border border-amber-300 dark:border-amber-800 bg-amber-50 dark:bg-amber-950/40 text-amber-900 dark:text-amber-200">
@@ -516,13 +1000,17 @@ export function PersonalAdminAiAgent({
               )}
             </div>
 
-            <form onSubmit={(e) => void handleSendChat(e)} className="flex gap-2 pt-2 border-t border-slate-200 dark:border-slate-800">
+            <form
+              onSubmit={(e) => void handleSendChat(e)}
+              className="flex flex-wrap sm:flex-nowrap gap-2 pt-2 border-t border-slate-200 dark:border-slate-800"
+            >
               <input
                 type="text"
+                aria-label="Vidya AI command input"
                 value={instruction}
                 onChange={(e) => setInstruction(e.target.value)}
-                placeholder="Ask Vidya AI Admin (e.g., Schedule 5 Physics notes at 8 AM IST, Draft notification, Daily report)..."
-                className="flex-1 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
+                placeholder="Speak or type command (e.g., Open Notes Manager, Create Class 12 Physics draft test, Check system health)..."
+                className="flex-1 min-w-[200px] px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs"
               />
               <Button type="submit" variant="primary" disabled={busy || !instruction.trim()}>
                 <Send className="w-3.5 h-3.5" aria-hidden="true" />
@@ -531,7 +1019,7 @@ export function PersonalAdminAiAgent({
             </form>
           </SurfacePanel>
 
-          {/* Right Rail: Pending Approvals + Full-Content Web Search Tool */}
+          {/* Right Rail: Pending Approvals + Live Web Search */}
           <div className="space-y-4">
             <SurfacePanel highContrast={highContrast} className="p-4 space-y-2.5">
               <h3 className="text-sm font-bold">Pending Admin Approvals</h3>
@@ -575,6 +1063,7 @@ export function PersonalAdminAiAgent({
               <form onSubmit={(e) => void handleWebSearch(e)} className="flex gap-1.5">
                 <input
                   type="text"
+                  aria-label="Web search topic"
                   value={webQuery}
                   onChange={(e) => setWebQuery(e.target.value)}
                   placeholder="Topic to search & extract content..."
@@ -587,7 +1076,10 @@ export function PersonalAdminAiAgent({
               {webResults.length > 0 && (
                 <div className="space-y-2 max-h-56 overflow-y-auto text-xs">
                   {webResults.map((r, i) => (
-                    <div key={`${r.url}-${i}`} className="p-2 rounded border border-slate-200 dark:border-slate-800 space-y-1">
+                    <div
+                      key={`${r.url}-${i}`}
+                      className="p-2 rounded border border-slate-200 dark:border-slate-800 space-y-1"
+                    >
                       <a
                         href={r.url}
                         target="_blank"
@@ -644,7 +1136,69 @@ export function PersonalAdminAiAgent({
         />
       )}
 
-      {/* TAB 4: Revisions & Audit Trail */}
+      {/* TAB 4: Voice & Groq Model Governance */}
+      {activeTab === 'voice_ai' && config && (
+        <JarvisVoiceProviderTab
+          highContrast={highContrast}
+          config={config}
+          telemetry={telemetry}
+          supportedModels={supportedModels}
+          availableVoices={availableVoices}
+          canConfigure={canConfigure}
+          busy={busy}
+          onSaveSettings={handleUpdateConfig}
+          onTestProvider={handleTestProvider}
+          onSpeakSample={() =>
+            speakTextWithState(
+              effectiveVoiceSettings.language === 'hi-IN'
+                ? 'नमस्ते, मैं विद्या एआई हूँ। सभी एडमिन कंट्रोल तैयार हैं।'
+                : 'Vidya AI App Operating System online and ready to execute authorized commands.',
+              'IDLE'
+            )
+          }
+        />
+      )}
+
+      {/* TAB 5: Sessions & Controlled Memory */}
+      {activeTab === 'memory' && (
+        <JarvisMemorySessionsTab
+          highContrast={highContrast}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          memory={memory}
+          busy={busy}
+          onSelectConversation={handleSelectConversation}
+          onCreateConversation={handleCreateConversation}
+          onDeleteConversation={handleDeleteConversation}
+          onSearchConversations={handleSearchConversations}
+          onUpsertMemory={handleUpsertMemory}
+          onDeleteMemoryItem={handleDeleteMemoryItem}
+          onClearMemory={handleClearMemory}
+        />
+      )}
+
+      {/* TAB 6: Tool Registry & App Knowledge */}
+      {activeTab === 'knowledge' && (
+        <JarvisKnowledgeToolsTab
+          highContrast={highContrast}
+          toolCatalog={toolCatalog}
+          appScreens={appScreens}
+          onNavigateIntent={onNavigateIntent}
+        />
+      )}
+
+      {/* TAB 7: System Health & Diagnostics */}
+      {activeTab === 'diagnostics' && (
+        <JarvisDiagnosticsTab
+          highContrast={highContrast}
+          telemetry={telemetry}
+          diagnosticsData={diagnosticsData}
+          busy={busy}
+          onRunDiagnostics={handleRunDiagnostics}
+        />
+      )}
+
+      {/* TAB 8: Revisions & Audit Trail */}
       {activeTab === 'audit' && (
         <AiAdminAuditAndRevisions
           highContrast={highContrast}
@@ -662,7 +1216,7 @@ export function PersonalAdminAiAgent({
         />
       )}
 
-      {/* TAB 5: Owner Control Panel */}
+      {/* TAB 9: Owner Control Panel */}
       {activeTab === 'controls' && config && (
         <AiAdminOwnerControls
           highContrast={highContrast}

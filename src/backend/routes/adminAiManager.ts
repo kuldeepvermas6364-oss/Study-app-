@@ -1,44 +1,76 @@
 /**
- * Authorized Express Router for Vidya AI Admin Manager
+ * Authorized Express Router for Vidya AI — App Operating System & Admin Control Center
  * Mounted at `/api/admin/ai-manager`.
  */
 
 import { Router } from 'express';
 import { canManageAdmins, canManageAppSettings } from '../../shared/domain/rbac.ts';
-import type { AiAdminTaskStatus, AiAdminWorkflowId, ContentRevisionResourceType } from '../../shared/types/aiAdmin.ts';
+import type {
+  AiAdminTaskStatus,
+  AiAdminWorkflowId,
+  AiMemoryCategory,
+  ContentRevisionResourceType,
+} from '../../shared/types/aiAdmin.ts';
 import { requireAdminAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
-import { processAdminAiChatCommand, getAdminChatMessages } from '../services/aiAdminAgentService.ts';
+import {
+  getAdminChatMessages,
+  processAdminAiChatCommand,
+} from '../services/aiAdminAgentService.ts';
 import {
   ADMIN_PANEL_MODULES,
   AI_ADMIN_WORKFLOWS,
+  VIDYASETU_APP_SCREENS,
   formatIstTimestamp,
+  getToolRegistryCatalog,
 } from '../services/aiAdminKnowledgeBase.ts';
 import { tickAiAdminScheduler } from '../services/aiAdminScheduler.ts';
 import {
   appendAiAdminAuditLog,
   clearAiAdminChatHistory,
+  clearAiAdminMemory,
+  createAiConversationSession,
+  deleteAiAdminMemoryItem,
+  deleteAiConversationSession,
   getAiAdminConfig,
+  getAiAdminMemory,
   getAiAdminTask,
+  getAiConversationSession,
   listAiAdminAuditLogs,
   listAiAdminTasks,
+  listAiConversationSummaries,
   listContentRevisions,
   syncAiAdminStateFromFirestore,
   updateAiAdminConfig,
   updateAiAdminTask,
+  upsertAiAdminMemoryItem,
 } from '../services/aiAdminStore.ts';
 import {
   executeApprovedTaskAction,
   toolBulkScheduleNotes,
+  toolCheckSystemHealth,
   toolCreateMaterialDraft,
   toolCreateNotificationDraft,
   toolEditContentWithRevision,
   toolGetAdminDashboard,
+  toolInspectStudentsSummary,
+  toolManageTests,
+  toolNavigateApp,
+  toolOrganizeMaterial,
   toolRestoreContentRevision,
   toolRetryTask,
   toolRunWorkflow,
   toolSearchStudyMaterials,
   toolSearchWebContent,
 } from '../services/aiAdminTools.ts';
+import {
+  DEFAULT_ADMIN_JARVIS_MODEL,
+  DEFAULT_GROQ_WHISPER_MODEL,
+  SUPPORTED_GROQ_MODELS,
+  SUPPORTED_GROQ_WHISPER_MODELS,
+  getGroqTelemetrySnapshot,
+  testGroqConnection,
+  transcribeAudioWithGroqWhisper,
+} from '../services/groqAiService.ts';
 import { listAllAnnouncementsForAdmin } from '../services/notificationsStore.ts';
 
 export const adminAiManagerRouter = Router();
@@ -88,6 +120,10 @@ adminAiManagerRouter.get('/overview', async (req: AuthenticatedRequest, res) => 
   });
 
   const config = getAiAdminConfig();
+  const requestedConvId =
+    typeof req.query.conversationId === 'string' ? req.query.conversationId.trim() : undefined;
+  const activeSession = getAiConversationSession(admin.uid, requestedConvId);
+
   const dashboardOut = await toolGetAdminDashboard({
     adminUid: admin.uid,
     adminEmail: admin.email,
@@ -113,7 +149,18 @@ adminAiManagerRouter.get('/overview', async (req: AuthenticatedRequest, res) => 
     tasks: listAiAdminTasks('all'),
     auditLogs: listAiAdminAuditLogs(100),
     revisions: listContentRevisions(60),
-    chatMessages: getAdminChatMessages(admin.uid),
+    activeConversationId: activeSession?.id || null,
+    conversations: listAiConversationSummaries(admin.uid),
+    chatMessages: activeSession ? activeSession.messages : getAdminChatMessages(admin.uid),
+    memory: getAiAdminMemory(admin.uid),
+    telemetry: getGroqTelemetrySnapshot(
+      config.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL,
+      config.providerSettings?.fallbackModel
+    ),
+    supportedModels: SUPPORTED_GROQ_MODELS,
+    supportedWhisperModels: SUPPORTED_GROQ_WHISPER_MODELS,
+    toolCatalog: getToolRegistryCatalog(config),
+    appScreens: VIDYASETU_APP_SCREENS,
     workflows: AI_ADMIN_WORKFLOWS,
     knowledgeBaseModules: ADMIN_PANEL_MODULES,
     announcements,
@@ -122,12 +169,118 @@ adminAiManagerRouter.get('/overview', async (req: AuthenticatedRequest, res) => 
 });
 
 adminAiManagerRouter.get('/knowledge-base', (_req, res) => {
+  const config = getAiAdminConfig();
   res.json({
     modules: ADMIN_PANEL_MODULES,
+    screens: VIDYASETU_APP_SCREENS,
     workflows: AI_ADMIN_WORKFLOWS,
+    tools: getToolRegistryCatalog(config),
     timezone: 'Asia/Kolkata',
     nowIst: formatIstTimestamp(),
   });
+});
+
+adminAiManagerRouter.get('/tools', (_req, res) => {
+  const config = getAiAdminConfig();
+  res.json({
+    tools: getToolRegistryCatalog(config),
+  });
+});
+
+adminAiManagerRouter.get('/app-knowledge', (_req, res) => {
+  res.json({
+    screens: VIDYASETU_APP_SCREENS,
+    modules: ADMIN_PANEL_MODULES,
+    workflows: AI_ADMIN_WORKFLOWS,
+  });
+});
+
+adminAiManagerRouter.get('/provider/status', (_req, res) => {
+  const config = getAiAdminConfig();
+  res.json({
+    telemetry: getGroqTelemetrySnapshot(
+      config.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL,
+      config.providerSettings?.fallbackModel
+    ),
+    supportedModels: SUPPORTED_GROQ_MODELS,
+    supportedWhisperModels: SUPPORTED_GROQ_WHISPER_MODELS,
+  });
+});
+
+adminAiManagerRouter.post('/provider/test', async (req: AuthenticatedRequest, res) => {
+  const config = getAiAdminConfig();
+  const modelToTest =
+    typeof req.body?.model === 'string' && req.body.model.trim()
+      ? req.body.model.trim()
+      : config.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL;
+  const testResult = await testGroqConnection(modelToTest);
+  res.json({
+    ...testResult,
+    telemetry: getGroqTelemetrySnapshot(
+      config.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL,
+      config.providerSettings?.fallbackModel
+    ),
+    supportedModels: SUPPORTED_GROQ_MODELS,
+  });
+});
+
+adminAiManagerRouter.post('/voice/transcribe', async (req: AuthenticatedRequest, res) => {
+  const audioBase64 = typeof req.body?.audioBase64 === 'string' ? req.body.audioBase64.trim() : '';
+  const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType.trim() : 'audio/webm';
+  const languageHint =
+    req.body?.language === 'hi' || req.body?.language === 'en' || req.body?.language === 'hinglish'
+      ? req.body.language
+      : 'hinglish';
+  const model =
+    typeof req.body?.model === 'string' && req.body.model.trim()
+      ? req.body.model.trim()
+      : DEFAULT_GROQ_WHISPER_MODEL;
+
+  if (!audioBase64) {
+    res.status(400).json({ error: 'Audio data is empty.' });
+    return;
+  }
+
+  try {
+    const cleanBase64 = audioBase64.replace(/^data:[^;]+;base64,/i, '');
+    const audioBuffer = Buffer.from(cleanBase64, 'base64');
+    const result = await transcribeAudioWithGroqWhisper({
+      audioBuffer,
+      mimeType,
+      languageHint,
+      model,
+    });
+    res.json({
+      ok: true,
+      text: result.text,
+      model: result.model,
+      latencyMs: result.latencyMs,
+    });
+  } catch (err: unknown) {
+    const status =
+      typeof (err as { statusCode?: unknown })?.statusCode === 'number'
+        ? (err as { statusCode: number }).statusCode
+        : 500;
+    res.status(status).json({
+      ok: false,
+      error: err instanceof Error ? err.message : 'Whisper transcription failed.',
+    });
+  }
+});
+
+adminAiManagerRouter.get('/diagnostics', async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const includeProbe = req.query.probe !== 'false';
+  const out = await toolCheckSystemHealth(
+    {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      bearerToken: admin.bearerToken,
+      actorType: 'human_admin',
+    },
+    { includeModelProbe: includeProbe }
+  );
+  res.status(out.ok ? 200 : 403).json(out);
 });
 
 adminAiManagerRouter.get('/config', (_req, res) => {
@@ -155,7 +308,7 @@ adminAiManagerRouter.put('/config', async (req: AuthenticatedRequest, res) => {
       executionMode: 'automatic',
       resourceType: 'ai_admin_config',
       resourceId: 'global',
-      summary: `Updated AI Admin Owner Controls (enabled=${updated.enabled}, paused=${updated.paused}, workingHours=${updated.workingHoursEnabled}).`,
+      summary: `Updated AI Admin Owner Controls (enabled=${updated.enabled}, paused=${updated.paused}, model=${updated.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL}).`,
       reason: 'Owner configuration change.',
       approvalStatus: 'approved',
       outcome: 'success',
@@ -282,15 +435,97 @@ adminAiManagerRouter.post('/control/restore', async (req: AuthenticatedRequest, 
   res.json({ config });
 });
 
+// Multi-conversation session endpoints
+adminAiManagerRouter.get('/conversations', (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const q = typeof req.query.q === 'string' ? req.query.q : undefined;
+  const activeId =
+    typeof req.query.conversationId === 'string' ? req.query.conversationId : undefined;
+  const active = getAiConversationSession(admin.uid, activeId);
+  res.json({
+    conversations: listAiConversationSummaries(admin.uid, q),
+    activeConversationId: active?.id || null,
+    messages: active?.messages || [],
+  });
+});
+
+adminAiManagerRouter.post('/conversations', (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const title = typeof req.body?.title === 'string' ? req.body.title : 'New JARVIS Session';
+  const session = createAiConversationSession(admin.uid, title);
+  res.json({
+    session,
+    conversations: listAiConversationSummaries(admin.uid),
+  });
+});
+
+adminAiManagerRouter.delete('/conversations/:id', (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const deleted = deleteAiConversationSession(admin.uid, req.params.id);
+  const nextActive = getAiConversationSession(admin.uid);
+  res.json({
+    deleted,
+    activeConversationId: nextActive?.id || null,
+    conversations: listAiConversationSummaries(admin.uid),
+    messages: nextActive?.messages || [],
+  });
+});
+
+// Controlled Admin Memory endpoints
+adminAiManagerRouter.get('/memory', (req: AuthenticatedRequest, res) => {
+  res.json({ memory: getAiAdminMemory(req.adminContext!.uid) });
+});
+
+adminAiManagerRouter.put('/memory', (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const key = typeof req.body?.key === 'string' ? req.body.key.trim() : '';
+  const value = typeof req.body?.value === 'string' ? req.body.value.trim() : '';
+  const category: AiMemoryCategory =
+    req.body?.category === 'preference' ||
+    req.body?.category === 'task_reference' ||
+    req.body?.category === 'frequent_command' ||
+    req.body?.category === 'operational_note'
+      ? req.body.category
+      : 'preference';
+
+  if (!key || !value) {
+    res.status(400).json({ error: 'Memory key and value are required.' });
+    return;
+  }
+
+  const item = upsertAiAdminMemoryItem(admin.uid, {
+    id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+    category,
+    key,
+    value,
+    source: 'admin',
+  });
+  res.json({ item, memory: getAiAdminMemory(admin.uid) });
+});
+
+adminAiManagerRouter.delete('/memory/:id', (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const deleted = deleteAiAdminMemoryItem(admin.uid, req.params.id);
+  res.json({ deleted, memory: getAiAdminMemory(admin.uid) });
+});
+
+adminAiManagerRouter.delete('/memory', (req: AuthenticatedRequest, res) => {
+  clearAiAdminMemory(req.adminContext!.uid);
+  res.json({ cleared: true, memory: getAiAdminMemory(req.adminContext!.uid) });
+});
+
 adminAiManagerRouter.post('/chat', async (req: AuthenticatedRequest, res) => {
   const admin = req.adminContext!;
   const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
+  const conversationId =
+    typeof req.body?.conversationId === 'string' ? req.body.conversationId.trim() : undefined;
   if (!instruction) {
     res.status(400).json({ error: 'Please enter an administrative instruction.' });
     return;
   }
   const response = await processAdminAiChatCommand({
     instruction,
+    conversationId,
     ctx: {
       adminUid: admin.uid,
       adminEmail: admin.email,
@@ -302,7 +537,9 @@ adminAiManagerRouter.post('/chat', async (req: AuthenticatedRequest, res) => {
 });
 
 adminAiManagerRouter.delete('/chat', (req: AuthenticatedRequest, res) => {
-  clearAiAdminChatHistory(req.adminContext!.uid);
+  const conversationId =
+    typeof req.query.conversationId === 'string' ? req.query.conversationId : undefined;
+  clearAiAdminChatHistory(req.adminContext!.uid, conversationId);
   res.json({ cleared: true });
 });
 
@@ -338,22 +575,19 @@ adminAiManagerRouter.post('/tasks/:id/approve', async (req: AuthenticatedRequest
     admin.bearerToken
   );
 
-  // If also approving bulk companion tasks passed in req.body.companionTaskIds
   const companionIds = Array.isArray(req.body?.companionTaskIds)
     ? req.body.companionTaskIds.filter((id: unknown): id is string => typeof id === 'string' && id !== taskId)
     : [];
   for (const cid of companionIds) {
     const cTask = getAiAdminTask(cid);
     if (!cTask || cTask.approvalStatus !== 'pending') continue;
-    const cFuture =
-      Boolean(cTask.scheduledFor) && new Date(cTask.scheduledFor).getTime() > now.getTime();
     await updateAiAdminTask(
       cid,
       {
         approvalStatus: 'approved',
         approvedByUid: admin.uid,
         approvedAt: now.toISOString(),
-        status: cFuture ? 'scheduled' : 'scheduled',
+        status: 'scheduled',
       },
       admin.bearerToken
     );
@@ -523,6 +757,20 @@ adminAiManagerRouter.post('/materials/draft', async (req: AuthenticatedRequest, 
   res.status(out.ok ? 200 : 403).json(out);
 });
 
+adminAiManagerRouter.post('/materials/organize', async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const out = await toolOrganizeMaterial(
+    {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      bearerToken: admin.bearerToken,
+      actorType: 'vidya_ai_admin',
+    },
+    req.body || {}
+  );
+  res.status(out.ok ? 200 : 400).json(out);
+});
+
 adminAiManagerRouter.post('/materials/edit', async (req: AuthenticatedRequest, res) => {
   const admin = req.adminContext!;
   const out = await toolEditContentWithRevision(
@@ -541,6 +789,49 @@ adminAiManagerRouter.post('/materials/edit', async (req: AuthenticatedRequest, r
     }
   );
   res.status(out.ok ? 200 : 403).json(out);
+});
+
+adminAiManagerRouter.post('/tests/manage', async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const out = await toolManageTests(
+    {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      bearerToken: admin.bearerToken,
+      actorType: 'vidya_ai_admin',
+    },
+    req.body || { action: 'list' }
+  );
+  res.status(out.ok ? 200 : 400).json(out);
+});
+
+adminAiManagerRouter.get('/students/summary', async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const classLevel = req.query.classLevel ? Number(req.query.classLevel) : undefined;
+  const out = await toolInspectStudentsSummary(
+    {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      bearerToken: admin.bearerToken,
+      actorType: 'vidya_ai_admin',
+    },
+    { classLevel }
+  );
+  res.status(out.ok ? 200 : 403).json(out);
+});
+
+adminAiManagerRouter.post('/navigate', async (req: AuthenticatedRequest, res) => {
+  const admin = req.adminContext!;
+  const out = await toolNavigateApp(
+    {
+      adminUid: admin.uid,
+      adminEmail: admin.email,
+      bearerToken: admin.bearerToken,
+      actorType: 'vidya_ai_admin',
+    },
+    req.body || {}
+  );
+  res.status(out.ok ? 200 : 400).json(out);
 });
 
 adminAiManagerRouter.post('/scheduler/bulk-notes', async (req: AuthenticatedRequest, res) => {

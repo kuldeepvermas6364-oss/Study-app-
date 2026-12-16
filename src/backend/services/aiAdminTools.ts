@@ -18,8 +18,10 @@ import type {
   PracticeTest,
   PyqQuestion,
   QuestionPaper,
+  StudentAccountRecord,
   StudyNote,
   Subject,
+  TestQuestion,
 } from '../../shared/types/academic.ts';
 import type {
   AiAdminBulkScheduleItemInput,
@@ -32,11 +34,13 @@ import type {
   AiAdminTask,
   AiAdminToolName,
   AiAdminWorkflowId,
+  AiNavigationIntent,
   ContentRevisionRecord,
   ContentRevisionResourceType,
 } from '../../shared/types/aiAdmin.ts';
 import {
   AI_ADMIN_TOOL_POLICIES,
+  VIDYASETU_APP_SCREENS,
   computeRecurringIstSlots,
   formatIstTimestamp,
   getIstDateKey,
@@ -45,6 +49,12 @@ import {
   parseIstDateTimeToUtcIso,
   resolveEffectiveToolExecutionMode,
 } from './aiAdminKnowledgeBase.ts';
+import {
+  DEFAULT_ADMIN_JARVIS_MODEL,
+  getGroqTelemetrySnapshot,
+  isGroqConfigured,
+  testGroqConnection,
+} from './groqAiService.ts';
 import {
   appendAiAdminAuditLog,
   createAiAdminTask,
@@ -95,6 +105,7 @@ export interface CurriculumSnapshot {
   pyqs: PyqQuestion[];
   questionPapers: QuestionPaper[];
   tests: PracticeTest[];
+  testQuestions?: TestQuestion[];
 }
 
 export interface AiAdminExecutionContext {
@@ -105,6 +116,7 @@ export interface AiAdminExecutionContext {
   bypassHumanApprovalCheck?: boolean; // Set ONLY after explicit admin approval action
   now?: Date;
   curriculumOverride?: Partial<CurriculumSnapshot>;
+  studentSummariesOverride?: Array<Partial<StudentAccountRecord>>;
   fetchImpl?: typeof fetch;
 }
 
@@ -145,7 +157,7 @@ export async function loadCurriculumSnapshot(
   ctx: AiAdminExecutionContext
 ): Promise<CurriculumSnapshot> {
   const ov = ctx.curriculumOverride;
-  if (ov && (ov.notes || ov.pdfDocuments || ov.pyqs || ov.subjects || ov.chapters || ov.tests)) {
+  if (ov && (ov.notes || ov.pdfDocuments || ov.pyqs || ov.subjects || ov.chapters || ov.tests || ov.testQuestions)) {
     return {
       boards: ov.boards ?? [],
       streams: ov.streams ?? [],
@@ -156,6 +168,7 @@ export async function loadCurriculumSnapshot(
       pyqs: ov.pyqs ?? [],
       questionPapers: ov.questionPapers ?? [],
       tests: ov.tests ?? [],
+      testQuestions: ov.testQuestions ?? [],
     };
   }
 
@@ -170,6 +183,7 @@ export async function loadCurriculumSnapshot(
       pyqs: ov?.pyqs ?? [],
       questionPapers: ov?.questionPapers ?? [],
       tests: ov?.tests ?? [],
+      testQuestions: ov?.testQuestions ?? [],
     };
   }
 
@@ -2285,6 +2299,899 @@ export async function toolQueryAdsterraRevenue(
     executionMode: auth.mode,
     message,
     data: sanitizeForAuditLog(snapshot as unknown as Record<string, unknown>) as Record<string, unknown>,
+  };
+}
+
+export async function toolOrganizeMaterial(
+  ctx: AiAdminExecutionContext,
+  params: {
+    resourceType?: 'note' | 'pdf_document';
+    resourceId?: string;
+    titleQuery?: string;
+    boardId?: string;
+    classLevel?: number;
+    subjectName?: string;
+    chapterTitle?: string;
+  }
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'organize_material',
+    ctx,
+    resourceType: params.resourceType || 'note',
+    resourceId: params.resourceId || params.titleQuery || 'draft',
+    isMutating: true,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'organize_material',
+      executionMode: auth.mode,
+    };
+  }
+
+  const snap = await loadCurriculumSnapshot(ctx);
+  const queryNorm = normalizeTextForSimilarity(params.titleQuery || '');
+  const wantPdf = params.resourceType === 'pdf_document';
+
+  const targetNote =
+    !wantPdf
+      ? snap.notes.find(
+          (n) =>
+            (params.resourceId && n.id === params.resourceId) ||
+            (queryNorm && normalizeTextForSimilarity(n.title).includes(queryNorm))
+        )
+      : undefined;
+  const targetPdf =
+    wantPdf || !targetNote
+      ? snap.pdfDocuments.find(
+          (p) =>
+            (params.resourceId && p.id === params.resourceId) ||
+            (queryNorm && normalizeTextForSimilarity(p.title).includes(queryNorm))
+        )
+      : undefined;
+
+  const targetItem = targetNote || targetPdf;
+  const resolvedType: 'note' | 'pdf_document' = targetPdf && !targetNote ? 'pdf_document' : 'note';
+
+  if (!targetItem) {
+    return {
+      ok: false,
+      code: 'NOT_FOUND',
+      message: `No matching study material found${params.titleQuery ? ` for "${params.titleQuery}"` : ''}. Search existing drafts first or create a draft.`,
+      toolName: 'organize_material',
+      executionMode: auth.mode,
+    };
+  }
+
+  const targetClass: 10 | 12 | null =
+    params.classLevel === 10 || params.classLevel === 12
+      ? params.classLevel
+      : targetItem.classLevel === 10 || targetItem.classLevel === 12
+      ? targetItem.classLevel
+      : null;
+
+  const detectedSubject = params.subjectName
+    ? snap.subjects.find(
+        (s) =>
+          (!targetClass || s.classLevel === targetClass) &&
+          normalizeTextForSimilarity(s.name).includes(normalizeTextForSimilarity(params.subjectName!))
+      )
+    : snap.subjects.find((s) => s.id === targetItem.subjectId);
+
+  const detectedChapter = params.chapterTitle
+    ? snap.chapters.find(
+        (c) =>
+          (!detectedSubject || c.subjectId === detectedSubject.id) &&
+          normalizeTextForSimilarity(c.title).includes(normalizeTextForSimilarity(params.chapterTitle!))
+      )
+    : snap.chapters.find((c) => c.id === targetItem.chapterId);
+
+  const missingFields: string[] = [];
+  if (!targetClass) missingFields.push('Class (10 or 12)');
+  if (!detectedSubject) missingFields.push('Subject');
+  if (!detectedChapter && !params.chapterTitle?.trim()) missingFields.push('Chapter');
+
+  const afterSnapshot: Record<string, unknown> = {
+    ...targetItem,
+    boardId: params.boardId || detectedSubject?.boardId || targetItem.boardId,
+    classLevel: targetClass ?? targetItem.classLevel,
+    streamId: detectedSubject?.streamId || targetItem.streamId,
+    subjectId: detectedSubject?.id || targetItem.subjectId,
+    chapterId: detectedChapter?.id || targetItem.chapterId,
+  };
+
+  const revision = await saveContentRevision(
+    {
+      resourceType: resolvedType,
+      resourceId: targetItem.id,
+      title: targetItem.title,
+      changeSummary: `Organized metadata (Class ${targetClass ?? targetItem.classLevel}, Subject: ${detectedSubject?.name || params.subjectName || targetItem.subjectId}, Chapter: ${detectedChapter?.title || params.chapterTitle || targetItem.chapterId || 'unset'}).`,
+      editedByActor: 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      beforeSnapshotJson: JSON.stringify(targetItem),
+      afterSnapshotJson: JSON.stringify(afterSnapshot),
+    },
+    ctx.bearerToken
+  );
+
+  const requiresApproval =
+    targetItem.status === 'published' ||
+    (auth.mode === 'approval_required' && !ctx.bypassHumanApprovalCheck);
+
+  if (requiresApproval) {
+    const task = await createAiAdminTask(
+      {
+        taskType: 'organize_material',
+        title: `Organize Metadata: ${targetItem.title}`,
+        description: `Update class/subject/chapter mapping on ${targetItem.status} ${resolvedType}.`,
+        executionMode: 'approval_required',
+        status: 'pending_approval',
+        approvalStatus: 'pending',
+        targetModule: resolvedType === 'pdf_document' ? 'pdf_docs' : 'notes',
+        targetResourceType: resolvedType,
+        targetResourceId: targetItem.id,
+        payloadJson: JSON.stringify({ revisionId: revision.id, afterSnapshot }),
+        resultJson: '',
+        scheduledFor: '',
+        scheduledIstLabel: '',
+        idempotencyKey: `org_${resolvedType}_${targetItem.id}_${revision.id}`,
+        retryCount: 0,
+        maxRetries: 2,
+        lastError: '',
+        workflowId: '',
+        requestedByUid: ctx.adminUid,
+        approvedByUid: '',
+        approvedAt: '',
+        executedAt: '',
+      },
+      ctx.bearerToken
+    );
+
+    return {
+      ok: true,
+      toolName: 'organize_material',
+      executionMode: 'approval_required',
+      requiresApproval: true,
+      task,
+      missingFields: missingFields.length > 0 ? missingFields : undefined,
+      approvalCard: {
+        taskId: task.id,
+        title: `Approve Metadata Organization: ${targetItem.title}`,
+        summary: `Already published or approval-gated: Class ${targetClass ?? targetItem.classLevel} · ${detectedSubject?.name || targetItem.subjectId}`,
+        targetModule: resolvedType === 'pdf_document' ? 'pdf_docs' : 'notes',
+        executionMode: 'approval_required',
+        previewData: { revisionId: revision.id },
+      },
+      message: `Prepared organization change for "${targetItem.title}" with rollback snapshot (${revision.id}), queued for your approval.`,
+      data: { revision, afterSnapshot, missingFields },
+    };
+  }
+
+  const colName = resolvedType === 'pdf_document' ? 'pdf_documents' : 'notes';
+  if (ctx.bearerToken && getFirebaseConfig()) {
+    const existing = await firestoreGetDocument<Record<string, unknown>>(colName, targetItem.id, ctx.bearerToken);
+    if (existing) {
+      await firestoreCommitDocument({
+        collectionName: colName,
+        docId: targetItem.id,
+        data: { ...existing, ...afterSnapshot },
+        isCreate: false,
+        includeUpdatedAtServerTime: true,
+        bearerToken: ctx.bearerToken,
+      });
+    }
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'organize_material',
+      toolName: 'organize_material',
+      executionMode: auth.mode,
+      resourceType: resolvedType,
+      resourceId: targetItem.id,
+      summary: `Organized draft "${targetItem.title}" metadata (revision ${revision.id}).`,
+      reason: 'Study material organization requested.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'organize_material',
+    executionMode: auth.mode,
+    missingFields: missingFields.length > 0 ? missingFields : undefined,
+    message: `Organized draft "${targetItem.title}" (Class ${targetClass ?? targetItem.classLevel}${detectedSubject ? ` · ${detectedSubject.name}` : ''}${detectedChapter ? ` · ${detectedChapter.title}` : ''}).`,
+    data: { revision, afterSnapshot, missingFields },
+  };
+}
+
+export async function toolNavigateApp(
+  ctx: AiAdminExecutionContext,
+  params: {
+    destination?: string;
+    targetArea?: 'admin_module' | 'student_view' | 'student_section';
+    moduleId?: string;
+    studentView?: 'landing' | 'normal' | 'audio';
+    studentSection?: string;
+    filterClassLevel?: 10 | 12;
+    filterSubject?: string;
+    filterSearchQuery?: string;
+  }
+): Promise<AiAdminToolExecutionOutcome<{ navigationIntent: AiNavigationIntent; screen: Record<string, unknown> }>> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'navigate_app',
+    ctx,
+    resourceType: 'navigation',
+    resourceId: params.moduleId || params.studentSection || params.destination || 'overview',
+    isMutating: false,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'navigate_app',
+      executionMode: auth.mode,
+    };
+  }
+
+  const dest = normalizeTextForSimilarity(params.destination || '');
+  let matchedScreen = VIDYASETU_APP_SCREENS.find((s) => {
+    if (params.moduleId && s.navTarget.moduleId === params.moduleId) return true;
+    if (params.studentSection && s.navTarget.studentSection === params.studentSection) return true;
+    if (params.studentView && !params.studentSection && s.navTarget.studentView === params.studentView && s.navTarget.targetArea === 'student_view') {
+      return true;
+    }
+    return false;
+  });
+
+  if (!matchedScreen && dest) {
+    const aliasChecks: Array<{ screenId: string; re: RegExp }> = [
+      { screenId: 'integration_cloud_sql', re: /\bcloud\s*sql\b|\bpostgres\b/i },
+      { screenId: 'integration_google_keep', re: /\bgoogle\s*keep\b/i },
+      { screenId: 'student_audio', re: /\baudio\s*(mode|dashboard|workspace)\b/i },
+      { screenId: 'student_study_material', re: /\bstudy\s*material\b|\bstudent\s*notes\b/i },
+      { screenId: 'student_pyq', re: /\bstudent\s*pyq\b|\bpyq\s*explorer\b/i },
+      { screenId: 'student_tests', re: /\bstudent\s*tests?\b|\bonline\s*test\b/i },
+      { screenId: 'student_scanner', re: /\bscanner\b|\bscan\b|\bocr\b/i },
+      { screenId: 'student_ai_teacher', re: /\bai\s*teacher\b|\btutor\b/i },
+      { screenId: 'student_profile', re: /\bstudent\s*profile\b|\bprofile\b/i },
+      { screenId: 'student_normal', re: /\bstudent\s*(mode|dashboard|workspace)\b|\bnormal\s*mode\b/i },
+      { screenId: 'student_landing', re: /\blanding\b|\bwelcome\b/i },
+      { screenId: 'admin_integrations', re: /\bintegration/i },
+      { screenId: 'admin_notes', re: /\bnotes?\s*manager\b|\bnotes?\b/i },
+      { screenId: 'admin_pdf_docs', re: /\bpdf/i },
+      { screenId: 'admin_pyqs', re: /\bpyq\s*manager\b|\bpyq/i },
+      { screenId: 'admin_tests', re: /\bpractice\s*tests?\b|\btests?\s*manager\b|\bquiz|\btests?\b/i },
+      { screenId: 'admin_announcements', re: /\bnotification|\bannouncement|\balert/i },
+      { screenId: 'admin_publishing', re: /\bpublish|\bverification\b/i },
+      { screenId: 'admin_overview', re: /\boverview\b|\badmin\s*dashboard\b|\bhome\b/i },
+      { screenId: 'admin_settings', re: /\bsettings\b/i },
+      { screenId: 'admin_logs', re: /\baudit\b|\blogs?\b/i },
+      { screenId: 'admin_students', re: /\bstudent\s*(directory|registry|roster|accounts)\b|\bstudents?\b/i },
+    ];
+    const hit = aliasChecks.find((a) => a.re.test(params.destination || ''));
+    if (hit) {
+      matchedScreen = VIDYASETU_APP_SCREENS.find((s) => s.id === hit.screenId);
+    } else {
+      matchedScreen = VIDYASETU_APP_SCREENS.find(
+        (s) =>
+          normalizeTextForSimilarity(s.label).includes(dest) ||
+          normalizeTextForSimilarity(s.id).includes(dest)
+      );
+    }
+  }
+
+  if (!matchedScreen) {
+    return {
+      ok: false,
+      code: 'SCREEN_NOT_FOUND',
+      message: `No matching VidyaSetu screen found for "${params.destination || params.moduleId || params.studentSection || 'requested route'}". Open the App Knowledge tab to see all valid destinations.`,
+      toolName: 'navigate_app',
+      executionMode: auth.mode,
+    };
+  }
+
+  if (!matchedScreen.available) {
+    return {
+      ok: false,
+      code: 'FEATURE_UNAVAILABLE',
+      message: `${matchedScreen.label} is not available right now: ${matchedScreen.unavailableReason || 'Unavailable in this environment.'}`,
+      toolName: 'navigate_app',
+      executionMode: auth.mode,
+    };
+  }
+
+  const navigationIntent: AiNavigationIntent = {
+    targetArea: params.targetArea || matchedScreen.navTarget.targetArea,
+    moduleId: params.moduleId || matchedScreen.navTarget.moduleId,
+    studentView: params.studentView || matchedScreen.navTarget.studentView,
+    studentSection: params.studentSection || matchedScreen.navTarget.studentSection,
+    filterClassLevel:
+      params.filterClassLevel === 10 || params.filterClassLevel === 12
+        ? params.filterClassLevel
+        : undefined,
+    filterSubject: params.filterSubject?.trim() || undefined,
+    filterSearchQuery: params.filterSearchQuery?.trim() || undefined,
+    label: matchedScreen.label,
+  };
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'navigate_app',
+      toolName: 'navigate_app',
+      executionMode: auth.mode,
+      resourceType: 'navigation',
+      resourceId: matchedScreen.id,
+      summary: `Navigated VidyaSetu UI to "${matchedScreen.label}" (${matchedScreen.routePath}).`,
+      reason: 'Voice/chat navigation control requested.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'navigate_app',
+    executionMode: auth.mode,
+    message: `Opening ${matchedScreen.label}${navigationIntent.filterClassLevel ? ` (Class ${navigationIntent.filterClassLevel})` : ''}${navigationIntent.filterSubject ? ` · ${navigationIntent.filterSubject}` : ''}.`,
+    data: {
+      navigationIntent,
+      screen: matchedScreen as unknown as Record<string, unknown>,
+    },
+  };
+}
+
+export async function toolManageTests(
+  ctx: AiAdminExecutionContext,
+  params: {
+    action: 'list' | 'create_draft' | 'add_question';
+    testId?: string;
+    title?: string;
+    description?: string;
+    classLevel?: number;
+    subjectName?: string;
+    durationMinutes?: number;
+    totalMarks?: number;
+    questionText?: string;
+    options?: string[];
+    correctIndex?: number;
+    explanation?: string;
+    marks?: number;
+  }
+): Promise<AiAdminToolExecutionOutcome> {
+  const isMutating = params.action !== 'list';
+  const auth = await authorizeToolInvocation({
+    toolName: 'manage_tests',
+    ctx,
+    resourceType: 'tests',
+    resourceId: params.testId || params.title || 'list',
+    isMutating,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+    };
+  }
+
+  const snap = await loadCurriculumSnapshot(ctx);
+  let allQuestions: TestQuestion[] = snap.testQuestions ?? [];
+  if (allQuestions.length === 0 && ctx.bearerToken && getFirebaseConfig()) {
+    allQuestions = await firestoreListCollection<TestQuestion>('test_questions', ctx.bearerToken).catch(
+      () => [] as TestQuestion[]
+    );
+  }
+
+  if (params.action === 'list') {
+    const subjFilter = normalizeTextForSimilarity(params.subjectName || '');
+    const subjById = new Map(snap.subjects.map((s) => [s.id, s]));
+    const qCounts = new Map<string, number>();
+    for (const q of allQuestions) {
+      qCounts.set(q.testId, (qCounts.get(q.testId) || 0) + 1);
+    }
+
+    const filtered = snap.tests
+      .filter((t) => {
+        if (params.classLevel && (params.classLevel === 10 || params.classLevel === 12)) {
+          if (t.classLevel !== params.classLevel) return false;
+        }
+        const sName = subjById.get(t.subjectId)?.name || '';
+        if (subjFilter && !normalizeTextForSimilarity(sName).includes(subjFilter)) return false;
+        if (params.title) {
+          const tNorm = normalizeTextForSimilarity(params.title);
+          if (!normalizeTextForSimilarity(t.title).includes(tNorm)) return false;
+        }
+        return true;
+      })
+      .map((t) => ({
+        id: t.id,
+        title: t.title,
+        classLevel: t.classLevel,
+        subjectName: subjById.get(t.subjectId)?.name || t.subjectId,
+        status: t.status,
+        durationMinutes: t.durationMinutes,
+        totalMarks: t.totalMarks,
+        questionCount: qCounts.get(t.id) ?? t.questionCount ?? 0,
+      }));
+
+    return {
+      ok: true,
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+      message: `Found ${filtered.length} practice test(s) (${filtered.filter((t) => t.status === 'draft').length} draft, ${filtered.filter((t) => t.status === 'published').length} published).`,
+      data: { tests: filtered.slice(0, 30) },
+    };
+  }
+
+  if (params.action === 'create_draft') {
+    const targetClass: 10 | 12 | null =
+      params.classLevel === 10 || params.classLevel === 12 ? params.classLevel : null;
+    const detectedSubject = params.subjectName
+      ? snap.subjects.find(
+          (s) =>
+            (!targetClass || s.classLevel === targetClass) &&
+            normalizeTextForSimilarity(s.name).includes(normalizeTextForSimilarity(params.subjectName!))
+        )
+      : undefined;
+
+    const missingFields: string[] = [];
+    if (!params.title?.trim()) missingFields.push('Test Title');
+    if (!targetClass) missingFields.push('Class (10 or 12)');
+    if (!detectedSubject && !params.subjectName?.trim()) missingFields.push('Subject');
+
+    if (missingFields.length > 0) {
+      return {
+        ok: false,
+        code: 'MISSING_FIELDS',
+        missingFields,
+        message: `Cannot create draft test yet. Missing required fields: ${missingFields.join(', ')}.`,
+        toolName: 'manage_tests',
+        executionMode: auth.mode,
+      };
+    }
+
+    const nowIso = (ctx.now ?? new Date()).toISOString();
+    const testId = createSafeId('test', params.title!.trim());
+    const draftTest: PracticeTest = {
+      id: testId,
+      boardId: detectedSubject?.boardId || 'cbse',
+      classLevel: targetClass!,
+      streamId: detectedSubject?.streamId || (targetClass === 12 ? 'science' : 'general'),
+      subjectId: detectedSubject?.id || createSafeId('subj', params.subjectName!),
+      chapterId: '',
+      title: params.title!.trim().slice(0, 180),
+      description: (params.description || `Draft test created via Vidya AI for Class ${targetClass}.`).slice(0, 500),
+      durationMinutes: Math.max(5, Math.min(180, Math.round(params.durationMinutes || 30))),
+      totalMarks: Math.max(5, Math.min(200, Math.round(params.totalMarks || 20))),
+      status: 'draft',
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+
+    let persistedToFirestore = false;
+    if (ctx.bearerToken && getFirebaseConfig()) {
+      await firestoreCommitDocument({
+        collectionName: 'tests',
+        docId: testId,
+        data: draftTest as unknown as Record<string, unknown>,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: ctx.bearerToken,
+      });
+      persistedToFirestore = true;
+    }
+
+    const task = await createAiAdminTask(
+      {
+        taskType: 'manage_test',
+        title: `Draft Test Created: ${draftTest.title}`,
+        description: `Class ${draftTest.classLevel} · ${detectedSubject?.name || params.subjectName} · ${draftTest.durationMinutes} min (draft only, not published).`,
+        executionMode: auth.mode,
+        status: 'draft',
+        approvalStatus: 'not_required',
+        targetModule: 'tests',
+        targetResourceType: 'test',
+        targetResourceId: testId,
+        payloadJson: JSON.stringify(draftTest),
+        resultJson: JSON.stringify({ persistedToFirestore }),
+        scheduledFor: '',
+        scheduledIstLabel: '',
+        idempotencyKey: `draft_test_${testId}`,
+        retryCount: 0,
+        maxRetries: 2,
+        lastError: '',
+        workflowId: '',
+        requestedByUid: ctx.adminUid,
+        approvedByUid: '',
+        approvedAt: '',
+        executedAt: nowIso,
+      },
+      ctx.bearerToken
+    );
+
+    await appendAiAdminAuditLog(
+      {
+        actorType: ctx.actorType ?? 'vidya_ai_admin',
+        actorUid: ctx.adminUid,
+        actorEmail: ctx.adminEmail,
+        action: 'create_draft_test',
+        toolName: 'manage_tests',
+        executionMode: auth.mode,
+        resourceType: 'test',
+        resourceId: testId,
+        summary: `Created draft practice test "${draftTest.title}" (Class ${draftTest.classLevel}).`,
+        reason: 'Draft test preparation.',
+        approvalStatus: 'not_required',
+        outcome: 'success',
+      },
+      ctx.bearerToken
+    );
+
+    return {
+      ok: true,
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+      task,
+      message: `Created draft practice test "${draftTest.title}" for Class ${draftTest.classLevel} (status: draft, NOT published to students).`,
+      data: { test: draftTest, persistedToFirestore },
+    };
+  }
+
+  // add_question
+  const targetTest = snap.tests.find(
+    (t) =>
+      (params.testId && t.id === params.testId) ||
+      (params.title && normalizeTextForSimilarity(t.title).includes(normalizeTextForSimilarity(params.title)))
+  );
+  if (!targetTest) {
+    return {
+      ok: false,
+      code: 'TEST_NOT_FOUND',
+      message: 'Target test not found. Provide a valid testId or matching test title before adding questions.',
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+    };
+  }
+
+  const options = Array.isArray(params.options)
+    ? params.options.map((o) => o.trim()).filter(Boolean)
+    : [];
+  const correctIdx = typeof params.correctIndex === 'number' ? params.correctIndex : 0;
+
+  if (!params.questionText?.trim() || options.length < 2 || correctIdx < 0 || correctIdx >= options.length) {
+    return {
+      ok: false,
+      code: 'INVALID_QUESTION',
+      message: 'Adding an MCQ requires questionText, at least 2 options, and a valid correctIndex.',
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+    };
+  }
+
+  const nowIso = (ctx.now ?? new Date()).toISOString();
+  const qId = createSafeId('tq', targetTest.id);
+  const existingForTest = allQuestions.filter((q) => q.testId === targetTest.id);
+  const questionDoc: TestQuestion = {
+    id: qId,
+    testId: targetTest.id,
+    orderIndex: existingForTest.length + 1,
+    questionText: params.questionText.trim().slice(0, 1200),
+    options: options.slice(0, 6),
+    correctOptionIndex: correctIdx,
+    explanation: (params.explanation || '').trim().slice(0, 1000),
+    marks: Math.max(1, Math.min(10, Math.round(params.marks || 1))),
+    status: 'draft',
+    createdAt: nowIso,
+    updatedAt: nowIso,
+  };
+
+  let persistedToFirestore = false;
+  if (ctx.bearerToken && getFirebaseConfig()) {
+    await firestoreCommitDocument({
+      collectionName: 'test_questions',
+      docId: qId,
+      data: questionDoc as unknown as Record<string, unknown>,
+      isCreate: true,
+      includeCreatedAtServerTime: true,
+      includeUpdatedAtServerTime: true,
+      bearerToken: ctx.bearerToken,
+    });
+    persistedToFirestore = true;
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'add_draft_test_question',
+      toolName: 'manage_tests',
+      executionMode: auth.mode,
+      resourceType: 'test_question',
+      resourceId: qId,
+      summary: `Added draft MCQ #${questionDoc.orderIndex} to test "${targetTest.title}".`,
+      reason: 'Draft test question creation.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'manage_tests',
+    executionMode: auth.mode,
+    message: `Added draft MCQ #${questionDoc.orderIndex} to "${targetTest.title}" (not published yet).`,
+    data: { question: questionDoc, testId: targetTest.id, persistedToFirestore },
+  };
+}
+
+export async function toolInspectStudentsSummary(
+  ctx: AiAdminExecutionContext,
+  params: { classLevel?: number } = {}
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'inspect_students_summary',
+    ctx,
+    resourceType: 'students_aggregate',
+    resourceId: params.classLevel ? `class_${params.classLevel}` : 'all',
+    isMutating: false,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'inspect_students_summary',
+      executionMode: auth.mode,
+    };
+  }
+
+  let records: Array<Partial<StudentAccountRecord>> = [];
+  let dataSource: 'override' | 'firestore_students' | 'unavailable' = 'unavailable';
+
+  if (ctx.studentSummariesOverride) {
+    records = ctx.studentSummariesOverride;
+    dataSource = 'override';
+  } else if (ctx.bearerToken && getFirebaseConfig()) {
+    records = await firestoreListCollection<StudentAccountRecord>('students', ctx.bearerToken, {
+      limit: 500,
+    }).catch(() => [] as StudentAccountRecord[]);
+    dataSource = 'firestore_students';
+  }
+
+  if (dataSource === 'unavailable') {
+    return {
+      ok: true,
+      toolName: 'inspect_students_summary',
+      executionMode: auth.mode,
+      message:
+        'Live Firebase student directory token is unavailable in this call context; no aggregate counts could be queried (zero fabricated figures).',
+      data: { dataSource, totalStudents: 0 },
+    };
+  }
+
+  const scoped =
+    params.classLevel === 10 || params.classLevel === 12
+      ? records.filter((r) => r.classLevel === params.classLevel)
+      : records;
+
+  let class10Count = 0;
+  let class12Count = 0;
+  let activeCount = 0;
+  let audioModeCount = 0;
+  let incompleteProfileCount = 0;
+  const boardCounts: Record<string, number> = {};
+
+  for (const st of scoped) {
+    if (st.classLevel === 10) class10Count += 1;
+    if (st.classLevel === 12) class12Count += 1;
+    if (st.accountStatus === 'active') activeCount += 1;
+    if (st.preferredMode === 'audio') audioModeCount += 1;
+    const boardKey = (st.boardId || 'unspecified').toUpperCase();
+    boardCounts[boardKey] = (boardCounts[boardKey] || 0) + 1;
+
+    const isIncomplete =
+      !st.fullName?.trim() ||
+      !st.boardId?.trim() ||
+      (st.classLevel !== 10 && st.classLevel !== 12) ||
+      (st.classLevel === 12 && !st.streamId?.trim());
+    if (isIncomplete) incompleteProfileCount += 1;
+  }
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'inspect_students_summary',
+      toolName: 'inspect_students_summary',
+      executionMode: auth.mode,
+      resourceType: 'students_aggregate',
+      resourceId: 'aggregate_only',
+      summary: `Inspected non-PII aggregate student summary (total=${scoped.length}, incomplete=${incompleteProfileCount}).`,
+      reason: 'Aggregate student readiness check.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  // Strictly non-PII aggregate object — no emails, phone numbers, UIDs, or names
+  return {
+    ok: true,
+    toolName: 'inspect_students_summary',
+    executionMode: auth.mode,
+    message: `Student Summary (${dataSource}): ${scoped.length} total students (Class 10: ${class10Count}, Class 12: ${class12Count}, Active: ${activeCount}, Incomplete academic profiles: ${incompleteProfileCount}). Personal PII stays hidden by policy.`,
+    data: {
+      dataSource,
+      totalStudents: scoped.length,
+      class10Count,
+      class12Count,
+      activeCount,
+      audioModePreferredCount: audioModeCount,
+      incompleteProfileCount,
+      boardCounts,
+      piiExposed: false,
+    },
+  };
+}
+
+export async function toolCheckSystemHealth(
+  ctx: AiAdminExecutionContext,
+  params: { includeModelProbe?: boolean } = {}
+): Promise<AiAdminToolExecutionOutcome> {
+  const auth = await authorizeToolInvocation({
+    toolName: 'check_system_health',
+    ctx,
+    resourceType: 'system_health',
+    resourceId: 'diagnostics',
+    isMutating: false,
+  });
+  if (!auth.allowed) {
+    return {
+      ok: false,
+      code: auth.errorCode,
+      message: auth.message!,
+      toolName: 'check_system_health',
+      executionMode: auth.mode,
+    };
+  }
+
+  const now = ctx.now ?? new Date();
+  const cfg = getAiAdminConfig();
+  const preferredModel = cfg.providerSettings?.preferredModel || DEFAULT_ADMIN_JARVIS_MODEL;
+  const fallbackModel = cfg.providerSettings?.fallbackModel;
+  const groqTelemetry = getGroqTelemetrySnapshot(preferredModel, fallbackModel);
+
+  let groqProbe: Awaited<ReturnType<typeof testGroqConnection>> | null = null;
+  if (params.includeModelProbe && isGroqConfigured()) {
+    groqProbe = await testGroqConnection(preferredModel, ctx.fetchImpl ?? fetch);
+  }
+
+  const fbConfig = getFirebaseConfig();
+  let firestoreStatus: 'healthy' | 'unconfigured' | 'degraded' = fbConfig ? 'healthy' : 'unconfigured';
+  let firestoreDetail = fbConfig
+    ? `Project ${fbConfig.projectId} configured.`
+    : 'Firebase project configuration missing.';
+  if (fbConfig && ctx.bearerToken) {
+    try {
+      const probeBoards = await firestoreListCollection<EducationBoard>('boards', ctx.bearerToken, { limit: 1 });
+      firestoreDetail = `Firestore live (${fbConfig.projectId}; boards probe returned ${probeBoards.length} item(s)).`;
+    } catch (err: unknown) {
+      firestoreStatus = 'degraded';
+      firestoreDetail = `Firestore probe error: ${err instanceof Error ? err.message : 'Connection failed'}.`;
+    }
+  }
+
+  const allTasks = listAiAdminTasks('all');
+  const failedTasks = allTasks.filter((t) => t.status === 'failed');
+  const integrations = buildIntegrationCenterOverview({ adminUid: ctx.adminUid, now });
+  const adsterra = await getAdsterraSnapshotForAi(now);
+
+  const groqStatus: 'healthy' | 'unconfigured' | 'error' = !groqTelemetry.configured
+    ? 'unconfigured'
+    : groqProbe && !groqProbe.ok
+    ? 'error'
+    : 'healthy';
+
+  const overallStatus: 'healthy' | 'degraded' | 'attention_required' =
+    groqStatus === 'error' || firestoreStatus === 'degraded' || failedTasks.length > 0
+      ? 'attention_required'
+      : groqStatus === 'unconfigured' || firestoreStatus === 'unconfigured'
+      ? 'degraded'
+      : 'healthy';
+
+  const subsystems = [
+    {
+      id: 'groq_ai',
+      label: 'Groq AI Brain & Whisper Voice',
+      status: groqStatus,
+      detail: groqProbe
+        ? groqProbe.message
+        : groqTelemetry.configured
+        ? `Configured (${groqTelemetry.activeModel}; ${groqTelemetry.totalRequests} requests, ${groqTelemetry.failedRequests} failed, avg ${groqTelemetry.avgLatencyMs}ms).`
+        : 'GROQ_API_KEY missing in server environment.',
+    },
+    {
+      id: 'firestore',
+      label: 'Firebase Firestore & Auth',
+      status: firestoreStatus,
+      detail: firestoreDetail,
+    },
+    {
+      id: 'scheduler_ist',
+      label: 'IST Automation Scheduler',
+      status: failedTasks.length > 0 ? 'degraded' : 'healthy',
+      detail: `${allTasks.filter((t) => t.status === 'scheduled').length} scheduled IST, ${allTasks.filter((t) => t.status === 'pending_approval').length} pending approval, ${failedTasks.length} failed.`,
+    },
+    {
+      id: 'integrations',
+      label: 'Integration Control Center',
+      status: 'healthy',
+      detail: `${integrations.summary.connectedCount} connected, ${integrations.summary.configuredCount} configured, ${integrations.summary.requiresAuthCount} awaiting OAuth across ${integrations.summary.totalIntegrations} integrations.`,
+    },
+    {
+      id: 'adsterra',
+      label: 'Adsterra Publisher Analytics',
+      status: adsterra.configured ? (adsterra.status === 'error' ? 'degraded' : 'healthy') : 'unconfigured',
+      detail: adsterra.configured
+        ? `Connected (${adsterra.status}, last synced ${adsterra.lastSyncedAt || 'pending'}).`
+        : 'ADSTERRA_API_KEY not configured on server.',
+    },
+  ];
+
+  await appendAiAdminAuditLog(
+    {
+      actorType: ctx.actorType ?? 'vidya_ai_admin',
+      actorUid: ctx.adminUid,
+      actorEmail: ctx.adminEmail,
+      action: 'check_system_health',
+      toolName: 'check_system_health',
+      executionMode: auth.mode,
+      resourceType: 'system_health',
+      resourceId: 'diagnostics',
+      summary: `Ran live diagnostics: overall=${overallStatus}, groq=${groqStatus}, firestore=${firestoreStatus}, failedTasks=${failedTasks.length}.`,
+      reason: 'System health diagnostics requested.',
+      approvalStatus: 'not_required',
+      outcome: 'success',
+    },
+    ctx.bearerToken
+  );
+
+  return {
+    ok: true,
+    toolName: 'check_system_health',
+    executionMode: auth.mode,
+    message: `System Diagnostics (${formatIstTimestamp(now)}): Overall=${overallStatus}. Groq=${groqStatus}, Firestore=${firestoreStatus}, Scheduler failed tasks=${failedTasks.length}, Integrations connected=${integrations.summary.connectedCount}/${integrations.summary.totalIntegrations}.`,
+    data: {
+      checkedAtIst: formatIstTimestamp(now),
+      overallStatus,
+      subsystems,
+      groqTelemetry,
+      failedTasks: failedTasks.slice(0, 6).map((t) => ({
+        id: t.id,
+        title: t.title,
+        lastError: t.lastError,
+        retryCount: t.retryCount,
+      })),
+    },
   };
 }
 

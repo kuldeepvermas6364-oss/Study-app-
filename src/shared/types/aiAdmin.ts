@@ -32,6 +32,69 @@ export interface AiAdminApprovalPolicies {
   allowAutoDraftOrganize: boolean;
 }
 
+export type AiJarvisState =
+  | 'IDLE'
+  | 'LISTENING'
+  | 'THINKING'
+  | 'PLANNING'
+  | 'EXECUTING'
+  | 'WAITING_FOR_APPROVAL'
+  | 'SPEAKING'
+  | 'COMPLETED'
+  | 'ERROR';
+
+export type AiVoiceLanguageMode = 'en-IN' | 'hi-IN' | 'hinglish';
+
+export interface AiVoiceSettings {
+  language: AiVoiceLanguageMode;
+  ttsEnabled: boolean;
+  autoSpeakResponses: boolean;
+  speechRate: number;
+  preferredVoiceName: string;
+  sttMode: 'auto' | 'browser' | 'groq_whisper';
+}
+
+export interface AiProviderGovernanceConfig {
+  preferredModel: string;
+  fallbackModel: string;
+  temperature: number;
+  maxTokens: number;
+  enableMultiStepPlanning: boolean;
+  enableMemoryContext: boolean;
+}
+
+export interface AiErrorLogEntry {
+  id: string;
+  timestamp: string;
+  istTimestamp: string;
+  source: 'groq' | 'gemini' | 'whisper' | 'tool' | 'scheduler' | 'system';
+  code: string;
+  message: string;
+  model?: string;
+}
+
+export interface AiProviderTelemetrySnapshot {
+  configured: boolean;
+  activeModel: string;
+  fallbackModel: string;
+  lastCheckedAt?: string;
+  lastKnownAvailableModels: string[];
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitCount: number;
+  avgLatencyMs: number;
+  lastLatencyMs: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  voiceTranscriptionsCount: number;
+  lastSuccessAt?: string;
+  lastErrorAt?: string;
+  lastErrorMessage?: string;
+  recentErrors: AiErrorLogEntry[];
+}
+
 export interface AiAdminConfig {
   id: string;
   enabled: boolean;
@@ -43,6 +106,8 @@ export interface AiAdminConfig {
   timezone: 'Asia/Kolkata';
   permissions: AiAdminPermissions;
   approvalPolicies: AiAdminApprovalPolicies;
+  providerSettings?: AiProviderGovernanceConfig;
+  voiceSettings?: AiVoiceSettings;
   updatedByUid: string;
   updatedAt: string;
 }
@@ -71,6 +136,7 @@ export type AiAdminTaskType =
   | 'send_notification'
   | 'organize_material'
   | 'edit_content'
+  | 'manage_test'
   | 'generate_report'
   | 'workflow_run'
   | 'duplicate_check'
@@ -171,6 +237,23 @@ export interface AiAdminModuleInfo {
   requiredRbacRole: string;
 }
 
+export interface VidyaSetuAppScreenInfo {
+  id: string;
+  area: 'student' | 'admin' | 'public';
+  routePath: string;
+  label: string;
+  purpose: string;
+  available: boolean;
+  unavailableReason?: string;
+  requiredRole: 'public' | 'student' | 'admin';
+  navTarget: {
+    targetArea: 'admin_module' | 'student_view' | 'student_section';
+    moduleId?: string;
+    studentView?: 'landing' | 'normal' | 'audio';
+    studentSection?: string;
+  };
+}
+
 export type AiAdminToolName =
   | 'get_admin_dashboard'
   | 'search_study_materials'
@@ -198,10 +281,45 @@ export type AiAdminToolName =
   | 'query_integrations'
   | 'manage_integration_policy'
   | 'query_adsterra_revenue'
+  | 'navigate_app'
+  | 'manage_tests'
+  | 'inspect_students_summary'
+  | 'check_system_health'
   | 'delete_permanent'
   | 'modify_permissions'
   | 'modify_security_settings'
   | 'export_student_pii';
+
+export interface ToolRegistryCatalogEntry {
+  toolName: AiAdminToolName;
+  category: 'navigation' | 'content' | 'tests' | 'notifications' | 'analytics' | 'diagnostics' | 'integrations' | 'restricted';
+  defaultMode: AiAdminExecutionMode;
+  requiredPermission: AiAdminPermissionKey | null;
+  targetModule: string;
+  description: string;
+  parametersSchema: string;
+}
+
+export interface AiExecutionStep {
+  id: string;
+  stepNumber: number;
+  title: string;
+  toolName?: string;
+  status: 'pending' | 'in_progress' | 'completed' | 'waiting_approval' | 'failed';
+  detail: string;
+  durationMs?: number;
+}
+
+export interface AiNavigationIntent {
+  targetArea: 'admin_module' | 'student_view' | 'student_section';
+  moduleId?: string;
+  studentView?: 'landing' | 'normal' | 'audio';
+  studentSection?: string;
+  filterClassLevel?: 10 | 12;
+  filterSubject?: string;
+  filterSearchQuery?: string;
+  label: string;
+}
 
 export interface AiAdminDashboardIntelligence {
   generatedAtIst: string;
@@ -255,14 +373,57 @@ export interface AiAdminChatMessage {
   istTimestamp: string;
   toolExecuted?: string;
   executionMode?: AiAdminExecutionMode;
+  jarvisState?: AiJarvisState;
+  executionSteps?: AiExecutionStep[];
+  navigationIntent?: AiNavigationIntent;
   approvalCard?: AiAdminPendingApprovalPreview;
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
+  modelUsed?: string;
+  latencyMs?: number;
+  tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+  providerError?: string;
+}
+
+export interface AiConversationSession {
+  id: string;
+  title: string;
+  createdAt: string;
+  updatedAt: string;
+  messageCount: number;
+  lastMessagePreview: string;
+  messages: AiAdminChatMessage[];
+}
+
+export type AiMemoryCategory =
+  | 'preference'
+  | 'task_reference'
+  | 'frequent_command'
+  | 'operational_note';
+
+export interface AiMemoryItem {
+  id: string;
+  category: AiMemoryCategory;
+  key: string;
+  value: string;
+  updatedAt: string;
+  source: 'admin' | 'system';
+}
+
+export interface AiAdminMemoryState {
+  items: AiMemoryItem[];
+  recentCommandCounts: Record<string, number>;
+  lastUpdatedAt: string;
 }
 
 export interface AiAdminChatResponse {
   reply: string;
+  conversationId: string;
+  conversations: Array<Omit<AiConversationSession, 'messages'>>;
   messages: AiAdminChatMessage[];
+  jarvisState: AiJarvisState;
+  executionSteps?: AiExecutionStep[];
+  navigationIntent?: AiNavigationIntent;
   toolExecuted?: string;
   executionMode?: AiAdminExecutionMode;
   approvalCard?: AiAdminPendingApprovalPreview;
@@ -270,6 +431,10 @@ export interface AiAdminChatResponse {
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
   providerUsed?: 'groq' | 'gemini' | 'deterministic';
+  modelUsed?: string;
+  latencyMs?: number;
+  tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number };
+  providerError?: string;
 }
 
 export interface AiAdminNotificationDraftInput {

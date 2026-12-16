@@ -17,6 +17,11 @@ import {
 } from '../shared/domain/speechPreparation.ts';
 import type { PlaybackSpeed, ReadingPreference } from '../shared/types/accessibility.ts';
 
+export interface VoiceOptionSummary {
+  name: string;
+  lang: string;
+}
+
 export interface VoiceDiagnosticEntry {
   id: string;
   timestamp: string;
@@ -326,7 +331,7 @@ function stopHtmlAudio() {
   }
 }
 
-function enumerateBrowserVoices(): Array<{ name: string; lang: string }> {
+export function enumerateBrowserVoices(): VoiceOptionSummary[] {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   try {
     return window.speechSynthesis.getVoices().map((v) => ({ name: v.name, lang: v.lang }));

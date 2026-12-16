@@ -1,22 +1,29 @@
 import assert from 'node:assert/strict';
 import { afterEach, describe, it } from 'node:test';
 import {
+  __resetGroqTelemetryForTests,
   AiConfigurationMissingError,
   AiProviderRequestError,
   callGroqChatCompletion,
+  DEFAULT_ADMIN_JARVIS_MODEL,
   DEFAULT_GROQ_TEXT_MODEL,
   DEFAULT_GROQ_VISION_MODEL,
+  DEFAULT_GROQ_WHISPER_MODEL,
   extractJsonObjectFromText,
+  getActiveAdminJarvisModel,
   getActiveGroqModel,
   getGroqStatus,
+  getGroqTelemetrySnapshot,
   isGroqConfigured,
   testGroqConnection,
+  transcribeAudioWithGroqWhisper,
 } from './groqAiService.ts';
 
 const ORIGINAL_ENV = {
   GROQ_API_KEY: process.env.GROQ_API_KEY,
   GROQ_MODEL: process.env.GROQ_MODEL,
   GROQ_VISION_MODEL: process.env.GROQ_VISION_MODEL,
+  GROQ_JARVIS_MODEL: process.env.GROQ_JARVIS_MODEL,
 };
 
 function restoreEnv(key: keyof typeof ORIGINAL_ENV) {
@@ -32,6 +39,8 @@ afterEach(() => {
   restoreEnv('GROQ_API_KEY');
   restoreEnv('GROQ_MODEL');
   restoreEnv('GROQ_VISION_MODEL');
+  restoreEnv('GROQ_JARVIS_MODEL');
+  __resetGroqTelemetryForTests();
 });
 
 describe('groqAiService', () => {
@@ -390,4 +399,87 @@ describe('groqAiService', () => {
     assert.equal(result.model, 'meta-models/muse-spark-open');
     assert.equal(result.rawText, 'Solved visually!');
   });
+
+  it('defaults Admin JARVIS brain to openai/gpt-oss-20b, supports custom fallbackModel, and records telemetry', async () => {
+    delete process.env.GROQ_JARVIS_MODEL;
+    delete process.env.GROQ_MODEL;
+    assert.equal(DEFAULT_ADMIN_JARVIS_MODEL, 'openai/gpt-oss-20b');
+    assert.equal(getActiveAdminJarvisModel(), 'openai/gpt-oss-20b');
+    assert.equal(getActiveAdminJarvisModel('meta-llama/llama-4-scout-17b-16e-instruct'), 'openai/gpt-oss-20b');
+    assert.equal(getActiveAdminJarvisModel('llama-3.3-70b-versatile'), 'llama-3.3-70b-versatile');
+
+    process.env.GROQ_API_KEY = 'gsk_jarvis_telemetry';
+    __resetGroqTelemetryForTests();
+
+    const attemptedModels: string[] = [];
+    const res = await callGroqChatCompletion({
+      model: DEFAULT_ADMIN_JARVIS_MODEL,
+      fallbackModel: 'qwen/qwen3-32b',
+      messages: [{ role: 'user', content: 'Run system check' }],
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as { model?: string };
+        attemptedModels.push(body.model ?? '');
+        if (body.model === DEFAULT_ADMIN_JARVIS_MODEL) {
+          return new Response(JSON.stringify({ error: { message: 'Rate limit exceeded' } }), { status: 429 });
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'qwen/qwen3-32b',
+            choices: [{ message: { content: '{"toolName":"check_system_health"}' } }],
+            usage: { prompt_tokens: 30, completion_tokens: 15, total_tokens: 45 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    assert.deepEqual(attemptedModels, ['openai/gpt-oss-20b', 'qwen/qwen3-32b']);
+    assert.equal(res.model, 'qwen/qwen3-32b');
+
+    const telemetry = getGroqTelemetrySnapshot(DEFAULT_ADMIN_JARVIS_MODEL, 'qwen/qwen3-32b');
+    assert.equal(telemetry.configured, true);
+    assert.equal(telemetry.activeModel, 'openai/gpt-oss-20b');
+    assert.equal(telemetry.fallbackModel, 'qwen/qwen3-32b');
+    assert.equal(telemetry.totalRequests, 1);
+    assert.equal(telemetry.successfulRequests, 1);
+    assert.equal(telemetry.rateLimitCount, 1);
+    assert.equal(telemetry.totalTokens, 45);
+  });
+
+  it('transcribes bilingual voice audio via Groq Whisper and rejects empty/oversized samples cleanly', async () => {
+    process.env.GROQ_API_KEY = 'gsk_whisper_test';
+    __resetGroqTelemetryForTests();
+
+    await assert.rejects(
+      () =>
+        transcribeAudioWithGroqWhisper({
+          audioBuffer: Buffer.from('tiny'),
+          mimeType: 'audio/webm',
+        }),
+      (err: unknown) => err instanceof AiProviderRequestError && err.code === 'AI_AUDIO_EMPTY'
+    );
+
+    let capturedUrl = '';
+    const sampleBuf = Buffer.alloc(512, 7);
+    const out = await transcribeAudioWithGroqWhisper({
+      audioBuffer: sampleBuf,
+      mimeType: 'audio/webm;codecs=opus',
+      languageHint: 'hi',
+      fetchImpl: async (url) => {
+        capturedUrl = String(url);
+        return new Response(
+          JSON.stringify({ text: 'Class 12 Physics notes organize karo' }),
+          { status: 200, headers: { 'Content-Type': 'application/json' } }
+        );
+      },
+    });
+
+    assert.ok(capturedUrl.includes('/audio/transcriptions'));
+    assert.equal(out.model, DEFAULT_GROQ_WHISPER_MODEL);
+    assert.equal(out.text, 'Class 12 Physics notes organize karo');
+
+    const telemetry = getGroqTelemetrySnapshot();
+    assert.equal(telemetry.voiceTranscriptionsCount, 1);
+  });
 });
+

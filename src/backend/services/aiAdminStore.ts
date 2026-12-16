@@ -14,12 +14,18 @@ import type {
   AiAdminAuditLogEntry,
   AiAdminChatMessage,
   AiAdminConfig,
+  AiAdminMemoryState,
   AiAdminTask,
   AiAdminTaskStatus,
+  AiConversationSession,
+  AiMemoryCategory,
+  AiMemoryItem,
   ContentRevisionRecord,
 } from '../../shared/types/aiAdmin.ts';
 import {
   DEFAULT_AI_ADMIN_PERMISSIONS,
+  DEFAULT_PROVIDER_GOVERNANCE_CONFIG,
+  DEFAULT_VOICE_SETTINGS,
   createDefaultAiAdminConfig,
   formatIstTimestamp,
 } from './aiAdminKnowledgeBase.ts';
@@ -36,6 +42,8 @@ interface PersistedAiAdminStore {
   auditLogs: AiAdminAuditLogEntry[];
   revisions: ContentRevisionRecord[];
   chatByAdminUid: Record<string, AiAdminChatMessage[]>;
+  conversationsByAdminUid: Record<string, AiConversationSession[]>;
+  memoryByAdminUid: Record<string, AiAdminMemoryState>;
 }
 
 const DEFAULT_STORE_PATH = path.join(os.tmpdir(), 'vidyasetu-ai-admin-store-v1.json');
@@ -48,6 +56,8 @@ const state: PersistedAiAdminStore = {
   auditLogs: [],
   revisions: [],
   chatByAdminUid: {},
+  conversationsByAdminUid: {},
+  memoryByAdminUid: {},
 };
 
 function ensureLoaded() {
@@ -66,6 +76,12 @@ function ensureLoaded() {
       if (Array.isArray(parsed.revisions)) state.revisions = parsed.revisions;
       if (parsed.chatByAdminUid && typeof parsed.chatByAdminUid === 'object') {
         state.chatByAdminUid = parsed.chatByAdminUid;
+      }
+      if (parsed.conversationsByAdminUid && typeof parsed.conversationsByAdminUid === 'object') {
+        state.conversationsByAdminUid = parsed.conversationsByAdminUid;
+      }
+      if (parsed.memoryByAdminUid && typeof parsed.memoryByAdminUid === 'object') {
+        state.memoryByAdminUid = parsed.memoryByAdminUid;
       }
     }
   } catch {
@@ -91,6 +107,8 @@ export function __resetAiAdminStoreForTests(customPath?: string) {
   state.auditLogs = [];
   state.revisions = [];
   state.chatByAdminUid = {};
+  state.conversationsByAdminUid = {};
+  state.memoryByAdminUid = {};
 }
 
 export function normalizeAiAdminConfig(raw: Partial<AiAdminConfig>): AiAdminConfig {
@@ -113,6 +131,60 @@ export function normalizeAiAdminConfig(raw: Partial<AiAdminConfig>): AiAdminConf
     }
   }
 
+  const rawProv = raw.providerSettings;
+  const providerSettings = {
+    preferredModel:
+      typeof rawProv?.preferredModel === 'string' && rawProv.preferredModel.trim()
+        ? rawProv.preferredModel.trim().slice(0, 120)
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.preferredModel,
+    fallbackModel:
+      typeof rawProv?.fallbackModel === 'string' && rawProv.fallbackModel.trim()
+        ? rawProv.fallbackModel.trim().slice(0, 120)
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.fallbackModel,
+    temperature:
+      typeof rawProv?.temperature === 'number' && Number.isFinite(rawProv.temperature)
+        ? Math.max(0, Math.min(1, rawProv.temperature))
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.temperature,
+    maxTokens:
+      typeof rawProv?.maxTokens === 'number' && Number.isFinite(rawProv.maxTokens)
+        ? Math.max(256, Math.min(4096, Math.round(rawProv.maxTokens)))
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.maxTokens,
+    enableMultiStepPlanning:
+      typeof rawProv?.enableMultiStepPlanning === 'boolean'
+        ? rawProv.enableMultiStepPlanning
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.enableMultiStepPlanning,
+    enableMemoryContext:
+      typeof rawProv?.enableMemoryContext === 'boolean'
+        ? rawProv.enableMemoryContext
+        : DEFAULT_PROVIDER_GOVERNANCE_CONFIG.enableMemoryContext,
+  };
+
+  const rawVoice = raw.voiceSettings;
+  const voiceSettings = {
+    language:
+      rawVoice?.language === 'en-IN' || rawVoice?.language === 'hi-IN' || rawVoice?.language === 'hinglish'
+        ? rawVoice.language
+        : DEFAULT_VOICE_SETTINGS.language,
+    ttsEnabled:
+      typeof rawVoice?.ttsEnabled === 'boolean' ? rawVoice.ttsEnabled : DEFAULT_VOICE_SETTINGS.ttsEnabled,
+    autoSpeakResponses:
+      typeof rawVoice?.autoSpeakResponses === 'boolean'
+        ? rawVoice.autoSpeakResponses
+        : DEFAULT_VOICE_SETTINGS.autoSpeakResponses,
+    speechRate:
+      typeof rawVoice?.speechRate === 'number' && Number.isFinite(rawVoice.speechRate)
+        ? Math.max(0.75, Math.min(1.5, Number(rawVoice.speechRate.toFixed(2))))
+        : DEFAULT_VOICE_SETTINGS.speechRate,
+    preferredVoiceName:
+      typeof rawVoice?.preferredVoiceName === 'string' && rawVoice.preferredVoiceName.trim()
+        ? rawVoice.preferredVoiceName.trim().slice(0, 120)
+        : DEFAULT_VOICE_SETTINGS.preferredVoiceName,
+    sttMode:
+      rawVoice?.sttMode === 'browser' || rawVoice?.sttMode === 'groq_whisper' || rawVoice?.sttMode === 'auto'
+        ? rawVoice.sttMode
+        : DEFAULT_VOICE_SETTINGS.sttMode,
+  };
+
   return {
     id: 'global',
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : base.enabled,
@@ -133,6 +205,8 @@ export function normalizeAiAdminConfig(raw: Partial<AiAdminConfig>): AiAdminConf
     timezone: 'Asia/Kolkata',
     permissions,
     approvalPolicies,
+    providerSettings,
+    voiceSettings,
     updatedByUid: typeof raw.updatedByUid === 'string' && raw.updatedByUid ? raw.updatedByUid : 'system',
     updatedAt: typeof raw.updatedAt === 'string' && raw.updatedAt ? raw.updatedAt : new Date().toISOString(),
   };
@@ -246,6 +320,12 @@ export async function updateAiAdminConfig(
     approvalPolicies: patch.approvalPolicies
       ? { ...current.approvalPolicies, ...patch.approvalPolicies }
       : current.approvalPolicies,
+    providerSettings: patch.providerSettings
+      ? { ...current.providerSettings, ...patch.providerSettings }
+      : current.providerSettings,
+    voiceSettings: patch.voiceSettings
+      ? { ...current.voiceSettings, ...patch.voiceSettings }
+      : current.voiceSettings,
     updatedByUid: adminUid,
     updatedAt: new Date().toISOString(),
   });
@@ -488,25 +568,270 @@ export function getContentRevision(revisionId: string): ContentRevisionRecord | 
   return state.revisions.find((r) => r.id === revisionId) ?? null;
 }
 
-export function getAiAdminChatHistory(adminUid: string): AiAdminChatMessage[] {
+function ensureAdminConversations(adminUid: string): AiConversationSession[] {
+  ensureLoaded();
+  let sessions = state.conversationsByAdminUid[adminUid];
+  if (!Array.isArray(sessions)) {
+    const legacy = state.chatByAdminUid[adminUid] ?? [];
+    if (legacy.length > 0) {
+      const firstCreated = legacy[0].createdAt || new Date().toISOString();
+      const lastUpdated = legacy[legacy.length - 1].createdAt || firstCreated;
+      sessions = [
+        {
+          id: createSafeId('conv', 'main'),
+          title: legacy.find((m) => m.role === 'admin')?.text.slice(0, 60) || 'Command Session',
+          createdAt: firstCreated,
+          updatedAt: lastUpdated,
+          messageCount: legacy.length,
+          lastMessagePreview: legacy[legacy.length - 1].text.slice(0, 90),
+          messages: legacy,
+        },
+      ];
+    } else {
+      sessions = [];
+    }
+    state.conversationsByAdminUid[adminUid] = sessions;
+  }
+  return sessions;
+}
+
+export function listAiConversationSummaries(
+  adminUid: string,
+  searchQuery?: string
+): Array<Omit<AiConversationSession, 'messages'>> {
+  const sessions = ensureAdminConversations(adminUid);
+  const q = (searchQuery || '').trim().toLowerCase();
+  const filtered = q
+    ? sessions.filter(
+        (s) =>
+          s.title.toLowerCase().includes(q) ||
+          s.messages.some((m) => m.text.toLowerCase().includes(q))
+      )
+    : sessions;
+  return [...filtered]
+    .sort((a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime())
+    .map(({ messages: _msgs, ...summary }) => summary);
+}
+
+export function getAiConversationSession(
+  adminUid: string,
+  conversationId?: string
+): AiConversationSession | null {
+  const sessions = ensureAdminConversations(adminUid);
+  if (sessions.length === 0) return null;
+  if (conversationId) {
+    return sessions.find((s) => s.id === conversationId) ?? null;
+  }
+  return [...sessions].sort(
+    (a, b) => new Date(b.updatedAt).getTime() - new Date(a.updatedAt).getTime()
+  )[0];
+}
+
+export function createAiConversationSession(
+  adminUid: string,
+  title = 'New JARVIS Session'
+): AiConversationSession {
+  const sessions = ensureAdminConversations(adminUid);
+  const now = new Date().toISOString();
+  const created: AiConversationSession = {
+    id: createSafeId('conv', 'jarvis'),
+    title: title.trim().slice(0, 80) || 'New JARVIS Session',
+    createdAt: now,
+    updatedAt: now,
+    messageCount: 0,
+    lastMessagePreview: '',
+    messages: [],
+  };
+  sessions.unshift(created);
+  if (sessions.length > 40) sessions.length = 40;
+  state.conversationsByAdminUid[adminUid] = sessions;
+  flushToDisk();
+  return created;
+}
+
+export function appendMessagesToConversation(
+  adminUid: string,
+  conversationId: string | undefined,
+  messagesToAdd: AiAdminChatMessage[]
+): AiConversationSession {
+  const sessions = ensureAdminConversations(adminUid);
+  let target = conversationId ? sessions.find((s) => s.id === conversationId) : undefined;
+  if (!target) {
+    const firstUserText = messagesToAdd.find((m) => m.role === 'admin')?.text;
+    target = createAiConversationSession(
+      adminUid,
+      firstUserText ? firstUserText.slice(0, 56) : 'JARVIS Command Session'
+    );
+  }
+  const now = new Date().toISOString();
+  target.messages = [...target.messages, ...messagesToAdd].slice(-100);
+  target.messageCount = target.messages.length;
+  target.updatedAt = now;
+  const firstUser = target.messages.find((m) => m.role === 'admin');
+  if (target.title.startsWith('New JARVIS') && firstUser) {
+    target.title = firstUser.text.slice(0, 60);
+  }
+  const last = target.messages[target.messages.length - 1];
+  target.lastMessagePreview = last ? last.text.slice(0, 100) : '';
+  state.chatByAdminUid[adminUid] = [...target.messages];
+  flushToDisk();
+  return target;
+}
+
+export function deleteAiConversationSession(adminUid: string, conversationId: string): boolean {
+  const sessions = ensureAdminConversations(adminUid);
+  const idx = sessions.findIndex((s) => s.id === conversationId);
+  if (idx === -1) return false;
+  sessions.splice(idx, 1);
+  state.conversationsByAdminUid[adminUid] = sessions;
+  state.chatByAdminUid[adminUid] = sessions[0]?.messages ? [...sessions[0].messages] : [];
+  flushToDisk();
+  return true;
+}
+
+export function getAiAdminChatHistory(adminUid: string, conversationId?: string): AiAdminChatMessage[] {
+  const active = getAiConversationSession(adminUid, conversationId);
+  if (active) return [...active.messages];
   ensureLoaded();
   return [...(state.chatByAdminUid[adminUid] ?? [])];
 }
 
 export function appendAiAdminChatMessages(
   adminUid: string,
-  messages: AiAdminChatMessage[]
+  messages: AiAdminChatMessage[],
+  conversationId?: string
 ): AiAdminChatMessage[] {
-  ensureLoaded();
-  const existing = state.chatByAdminUid[adminUid] ?? [];
-  const next = [...existing, ...messages].slice(-80);
-  state.chatByAdminUid[adminUid] = next;
-  flushToDisk();
-  return next;
+  const session = appendMessagesToConversation(adminUid, conversationId, messages);
+  return [...session.messages];
 }
 
-export function clearAiAdminChatHistory(adminUid: string): void {
+export function clearAiAdminChatHistory(adminUid: string, conversationId?: string): void {
   ensureLoaded();
-  state.chatByAdminUid[adminUid] = [];
+  if (conversationId) {
+    const sessions = ensureAdminConversations(adminUid);
+    const target = sessions.find((s) => s.id === conversationId);
+    if (target) {
+      target.messages = [];
+      target.messageCount = 0;
+      target.lastMessagePreview = '';
+      target.updatedAt = new Date().toISOString();
+    }
+  } else {
+    state.chatByAdminUid[adminUid] = [];
+    state.conversationsByAdminUid[adminUid] = [];
+  }
   flushToDisk();
+}
+
+export function getAiAdminMemory(adminUid: string): AiAdminMemoryState {
+  ensureLoaded();
+  const existing = state.memoryByAdminUid[adminUid];
+  if (existing) {
+    return {
+      items: [...existing.items],
+      recentCommandCounts: { ...existing.recentCommandCounts },
+      lastUpdatedAt: existing.lastUpdatedAt,
+    };
+  }
+  return {
+    items: [],
+    recentCommandCounts: {},
+    lastUpdatedAt: new Date().toISOString(),
+  };
+}
+
+export function upsertAiAdminMemoryItem(
+  adminUid: string,
+  input: {
+    id?: string;
+    category: AiMemoryCategory;
+    key: string;
+    value: string;
+    source?: 'admin' | 'system';
+  }
+): AiMemoryItem {
+  ensureLoaded();
+  const current = state.memoryByAdminUid[adminUid] ?? {
+    items: [],
+    recentCommandCounts: {},
+    lastUpdatedAt: new Date().toISOString(),
+  };
+  const now = new Date().toISOString();
+  const cleanKey = input.key.trim().slice(0, 80);
+  const cleanValue = input.value.trim().slice(0, 500);
+  const existingIdx = current.items.findIndex(
+    (m) => (input.id && m.id === input.id) || (m.category === input.category && m.key.toLowerCase() === cleanKey.toLowerCase())
+  );
+
+  let saved: AiMemoryItem;
+  if (existingIdx !== -1) {
+    saved = {
+      ...current.items[existingIdx],
+      category: input.category,
+      key: cleanKey,
+      value: cleanValue,
+      updatedAt: now,
+      source: input.source ?? current.items[existingIdx].source,
+    };
+    current.items[existingIdx] = saved;
+  } else {
+    saved = {
+      id: createSafeId('aimem', input.category),
+      category: input.category,
+      key: cleanKey,
+      value: cleanValue,
+      updatedAt: now,
+      source: input.source ?? 'admin',
+    };
+    current.items.unshift(saved);
+  }
+  if (current.items.length > 60) current.items.length = 60;
+  current.lastUpdatedAt = now;
+  state.memoryByAdminUid[adminUid] = current;
+  flushToDisk();
+  return saved;
+}
+
+export function deleteAiAdminMemoryItem(adminUid: string, itemId: string): boolean {
+  ensureLoaded();
+  const current = state.memoryByAdminUid[adminUid];
+  if (!current) return false;
+  const next = current.items.filter((i) => i.id !== itemId);
+  if (next.length === current.items.length) return false;
+  current.items = next;
+  current.lastUpdatedAt = new Date().toISOString();
+  flushToDisk();
+  return true;
+}
+
+export function clearAiAdminMemory(adminUid: string): void {
+  ensureLoaded();
+  state.memoryByAdminUid[adminUid] = {
+    items: [],
+    recentCommandCounts: {},
+    lastUpdatedAt: new Date().toISOString(),
+  };
+  flushToDisk();
+}
+
+export function recordFrequentCommandMemory(
+  adminUid: string,
+  toolName: string,
+  instruction: string
+): void {
+  ensureLoaded();
+  const current = state.memoryByAdminUid[adminUid] ?? {
+    items: [],
+    recentCommandCounts: {},
+    lastUpdatedAt: new Date().toISOString(),
+  };
+  current.recentCommandCounts[toolName] = (current.recentCommandCounts[toolName] || 0) + 1;
+  current.lastUpdatedAt = new Date().toISOString();
+  state.memoryByAdminUid[adminUid] = current;
+  upsertAiAdminMemoryItem(adminUid, {
+    category: 'task_reference',
+    key: `last_${toolName}`,
+    value: instruction.slice(0, 160),
+    source: 'system',
+  });
 }

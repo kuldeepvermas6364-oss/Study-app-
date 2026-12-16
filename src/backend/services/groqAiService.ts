@@ -6,10 +6,13 @@
  */
 
 import crypto from 'node:crypto';
+import type { AiErrorLogEntry, AiProviderTelemetrySnapshot } from '../../shared/types/aiAdmin.ts';
 
 export const DEFAULT_GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
+export const DEFAULT_ADMIN_JARVIS_MODEL = 'openai/gpt-oss-20b';
 export const FREE_FALLBACK_TEXT_MODEL = 'llama-3.1-8b-instant';
 export const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
+export const DEFAULT_GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
 
 export const DEPRECATED_GROQ_MODELS = new Set<string>([
   'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -27,23 +30,23 @@ export function isDeprecatedGroqModel(modelId?: string | null): boolean {
 
 export const SUPPORTED_GROQ_MODELS = [
   {
+    id: 'openai/gpt-oss-20b',
+    label: 'GPT OSS 20B (Recommended JARVIS Brain · Fast Structured Tool Reasoning)',
+    vision: false,
+  },
+  {
     id: 'llama-3.3-70b-versatile',
     label: 'Llama 3.3 70B Versatile (Free Tier · Recommended Hindi & English)',
     vision: false,
   },
   {
     id: 'llama-3.1-8b-instant',
-    label: 'Llama 3.1 8B Instant (Free Tier · High Quota Fast)',
+    label: 'Llama 3.1 8B Instant (Free Tier · High Quota Fast Fallback)',
     vision: false,
   },
   {
     id: 'openai/gpt-oss-120b',
     label: 'GPT OSS 120B (Free Tier · Heavy Reasoning)',
-    vision: false,
-  },
-  {
-    id: 'openai/gpt-oss-20b',
-    label: 'GPT OSS 20B (Free Tier · Fast Reasoning)',
     vision: false,
   },
   {
@@ -58,10 +61,15 @@ export const SUPPORTED_GROQ_MODELS = [
   },
 ] as const;
 
+export const SUPPORTED_GROQ_WHISPER_MODELS = [
+  { id: 'whisper-large-v3-turbo', label: 'Whisper Large v3 Turbo (Fast Hindi/English/Hinglish STT)' },
+  { id: 'whisper-large-v3', label: 'Whisper Large v3 (High-Accuracy Multilingual STT)' },
+] as const;
+
 const FREE_TEXT_MODEL_PRIORITY = [
+  'openai/gpt-oss-20b',
   'llama-3.3-70b-versatile',
   'openai/gpt-oss-120b',
-  'openai/gpt-oss-20b',
   'llama-3.1-8b-instant',
   'qwen/qwen3-32b',
   'qwen/qwen3.8-27b',
@@ -76,7 +84,101 @@ const cachedModelsByKeyHash = new Map<string, { fetchedAt: number; models: strin
 
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
+const GROQ_AUDIO_TRANSCRIPTIONS_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
 const REQUEST_TIMEOUT_MS = 35_000;
+
+interface RuntimeTelemetryState {
+  totalRequests: number;
+  successfulRequests: number;
+  failedRequests: number;
+  rateLimitCount: number;
+  totalLatencyMs: number;
+  lastLatencyMs: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  totalTokens: number;
+  voiceTranscriptionsCount: number;
+  lastSuccessAt?: string;
+  lastErrorAt?: string;
+  lastErrorMessage?: string;
+  lastCheckedAt?: string;
+  lastKnownAvailableModels: string[];
+  recentErrors: AiErrorLogEntry[];
+}
+
+const telemetryState: RuntimeTelemetryState = {
+  totalRequests: 0,
+  successfulRequests: 0,
+  failedRequests: 0,
+  rateLimitCount: 0,
+  totalLatencyMs: 0,
+  lastLatencyMs: 0,
+  totalPromptTokens: 0,
+  totalCompletionTokens: 0,
+  totalTokens: 0,
+  voiceTranscriptionsCount: 0,
+  lastKnownAvailableModels: [],
+  recentErrors: [],
+};
+
+function formatNowIstForError(): string {
+  try {
+    const formatted = new Intl.DateTimeFormat('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      day: '2-digit',
+      month: 'short',
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: true,
+    }).format(new Date());
+    return `${formatted} IST`;
+  } catch {
+    return new Date().toISOString();
+  }
+}
+
+export function recordAiErrorTelemetry(params: {
+  source: AiErrorLogEntry['source'];
+  code: string;
+  message: string;
+  model?: string;
+}): void {
+  const now = new Date().toISOString();
+  telemetryState.lastErrorAt = now;
+  telemetryState.lastErrorMessage = params.message;
+  telemetryState.recentErrors.unshift({
+    id: `aierr_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`,
+    timestamp: now,
+    istTimestamp: formatNowIstForError(),
+    source: params.source,
+    code: params.code,
+    message: params.message.slice(0, 400),
+    model: params.model,
+  });
+  if (telemetryState.recentErrors.length > 50) {
+    telemetryState.recentErrors.length = 50;
+  }
+}
+
+export function __resetGroqTelemetryForTests(): void {
+  telemetryState.totalRequests = 0;
+  telemetryState.successfulRequests = 0;
+  telemetryState.failedRequests = 0;
+  telemetryState.rateLimitCount = 0;
+  telemetryState.totalLatencyMs = 0;
+  telemetryState.lastLatencyMs = 0;
+  telemetryState.totalPromptTokens = 0;
+  telemetryState.totalCompletionTokens = 0;
+  telemetryState.totalTokens = 0;
+  telemetryState.voiceTranscriptionsCount = 0;
+  telemetryState.lastSuccessAt = undefined;
+  telemetryState.lastErrorAt = undefined;
+  telemetryState.lastErrorMessage = undefined;
+  telemetryState.lastCheckedAt = undefined;
+  telemetryState.lastKnownAvailableModels = [];
+  telemetryState.recentErrors = [];
+  cachedModelsByKeyHash.clear();
+}
 
 export class AiConfigurationMissingError extends Error {
   readonly code = 'AI_CONFIG_MISSING';
@@ -109,6 +211,7 @@ export interface GroqTokenUsage {
 export interface GroqCompletionResult {
   rawText: string;
   model: string;
+  latencyMs?: number;
   tokenUsage: GroqTokenUsage;
 }
 
@@ -166,6 +269,15 @@ export function getActiveGroqModel(preferredModel?: string, hasVisionAttachment 
   return envModel || cleanPreferred || DEFAULT_GROQ_TEXT_MODEL;
 }
 
+export function getActiveAdminJarvisModel(preferredModel?: string): string {
+  const cleanPreferred =
+    preferredModel && !isDeprecatedGroqModel(preferredModel) ? preferredModel.trim() : '';
+  if (cleanPreferred) return cleanPreferred;
+  const rawEnv = process.env.GROQ_JARVIS_MODEL?.trim() || process.env.GROQ_MODEL?.trim() || '';
+  if (rawEnv && !isDeprecatedGroqModel(rawEnv)) return rawEnv;
+  return DEFAULT_ADMIN_JARVIS_MODEL;
+}
+
 export function getGroqStatus(preferredModel?: string) {
   const configured = isGroqConfigured();
   const activeModel = getActiveGroqModel(preferredModel, false);
@@ -176,6 +288,38 @@ export function getGroqStatus(preferredModel?: string) {
     activeModel,
     visionModel,
     supportedModels: SUPPORTED_GROQ_MODELS,
+  };
+}
+
+export function getGroqTelemetrySnapshot(
+  preferredModel?: string,
+  fallbackModel?: string
+): AiProviderTelemetrySnapshot {
+  const completedCount = telemetryState.successfulRequests + telemetryState.failedRequests;
+  return {
+    configured: isGroqConfigured(),
+    activeModel: getActiveAdminJarvisModel(preferredModel),
+    fallbackModel:
+      fallbackModel && !isDeprecatedGroqModel(fallbackModel)
+        ? fallbackModel
+        : FREE_FALLBACK_TEXT_MODEL,
+    lastCheckedAt: telemetryState.lastCheckedAt,
+    lastKnownAvailableModels: [...telemetryState.lastKnownAvailableModels],
+    totalRequests: telemetryState.totalRequests,
+    successfulRequests: telemetryState.successfulRequests,
+    failedRequests: telemetryState.failedRequests,
+    rateLimitCount: telemetryState.rateLimitCount,
+    avgLatencyMs:
+      completedCount > 0 ? Math.round(telemetryState.totalLatencyMs / completedCount) : 0,
+    lastLatencyMs: telemetryState.lastLatencyMs,
+    totalPromptTokens: telemetryState.totalPromptTokens,
+    totalCompletionTokens: telemetryState.totalCompletionTokens,
+    totalTokens: telemetryState.totalTokens,
+    voiceTranscriptionsCount: telemetryState.voiceTranscriptionsCount,
+    lastSuccessAt: telemetryState.lastSuccessAt,
+    lastErrorAt: telemetryState.lastErrorAt,
+    lastErrorMessage: telemetryState.lastErrorMessage,
+    recentErrors: [...telemetryState.recentErrors],
   };
 }
 
@@ -341,6 +485,7 @@ async function fetchAvailableGroqChatModels(
 export async function callGroqChatCompletion(params: {
   messages: GroqChatMessage[];
   model?: string;
+  fallbackModel?: string;
   hasVisionAttachment?: boolean;
   expectJsonObject?: boolean;
   temperature?: number;
@@ -350,10 +495,20 @@ export async function callGroqChatCompletion(params: {
 }): Promise<GroqCompletionResult> {
   const apiKey = getGroqApiKey();
   if (!apiKey) {
+    recordAiErrorTelemetry({
+      source: 'groq',
+      code: 'AI_CONFIG_MISSING',
+      message: 'GROQ_API_KEY missing in server environment.',
+      model: params.model,
+    });
     throw new AiConfigurationMissingError();
   }
 
   const primaryModel = getActiveGroqModel(params.model, Boolean(params.hasVisionAttachment));
+  const configuredFallback =
+    params.fallbackModel && !isDeprecatedGroqModel(params.fallbackModel)
+      ? params.fallbackModel.trim()
+      : '';
   const fetchFn = params.fetchImpl ?? fetch;
 
   const dedupKey = params.dedupKeySeed
@@ -401,6 +556,7 @@ export async function callGroqChatCompletion(params: {
 
     let lastErr: AiProviderRequestError | null = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
+      const startedAt = Date.now();
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
       try {
@@ -417,6 +573,9 @@ export async function callGroqChatCompletion(params: {
         const parsedBody = (await response.json().catch(() => ({}))) as Record<string, unknown>;
         if (!response.ok) {
           const mapped = mapGroqHttpError(response.status, parsedBody, targetModel);
+          if (mapped.code === 'AI_RATE_LIMIT') {
+            telemetryState.rateLimitCount += 1;
+          }
           if (
             allowJsonResponseFormat &&
             mapped.code === 'AI_BAD_REQUEST' &&
@@ -445,10 +604,12 @@ export async function callGroqChatCompletion(params: {
         const promptTokens = Number(usageRaw.prompt_tokens ?? 0) || 0;
         const completionTokens = Number(usageRaw.completion_tokens ?? 0) || 0;
         const totalTokens = Number(usageRaw.total_tokens ?? promptTokens + completionTokens) || 0;
+        const latencyMs = Math.max(1, Date.now() - startedAt);
 
         return {
           rawText,
           model: typeof parsedBody.model === 'string' ? parsedBody.model : targetModel,
+          latencyMs,
           tokenUsage: {
             promptTokens,
             completionTokens,
@@ -483,15 +644,46 @@ export async function callGroqChatCompletion(params: {
   };
 
   const execute = async (): Promise<GroqCompletionResult> => {
+    const overallStart = Date.now();
+    telemetryState.totalRequests += 1;
     const triedModels = new Set<string>([primaryModel]);
+
+    const finalizeSuccess = (res: GroqCompletionResult): GroqCompletionResult => {
+      const elapsed = res.latencyMs ?? Math.max(1, Date.now() - overallStart);
+      telemetryState.successfulRequests += 1;
+      telemetryState.totalLatencyMs += elapsed;
+      telemetryState.lastLatencyMs = elapsed;
+      telemetryState.totalPromptTokens += res.tokenUsage.promptTokens;
+      telemetryState.totalCompletionTokens += res.tokenUsage.completionTokens;
+      telemetryState.totalTokens += res.tokenUsage.totalTokens;
+      telemetryState.lastSuccessAt = new Date().toISOString();
+      return { ...res, latencyMs: elapsed };
+    };
+
+    const finalizeError = (err: unknown): never => {
+      const elapsed = Math.max(1, Date.now() - overallStart);
+      telemetryState.failedRequests += 1;
+      telemetryState.totalLatencyMs += elapsed;
+      telemetryState.lastLatencyMs = elapsed;
+      const code = err instanceof AiProviderRequestError ? err.code : 'AI_PROVIDER_ERROR';
+      const msg = err instanceof Error ? err.message : 'Groq AI request failed.';
+      recordAiErrorTelemetry({
+        source: 'groq',
+        code,
+        message: msg,
+        model: primaryModel,
+      });
+      throw err;
+    };
+
     try {
-      return await runForModel(primaryModel);
+      return finalizeSuccess(await runForModel(primaryModel));
     } catch (primaryErr: unknown) {
       const canFallback =
         primaryErr instanceof AiProviderRequestError &&
         (primaryErr.code === 'AI_RATE_LIMIT' || primaryErr.code === 'AI_MODEL_UNAVAILABLE');
       if (!canFallback) {
-        throw primaryErr;
+        return finalizeError(primaryErr);
       }
 
       let lastErr: unknown = primaryErr;
@@ -507,7 +699,7 @@ export async function callGroqChatCompletion(params: {
         for (const candidate of visionCandidates) {
           triedModels.add(candidate);
           try {
-            return await runForModel(candidate);
+            return finalizeSuccess(await runForModel(candidate));
           } catch (candidateErr: unknown) {
             lastErr = candidateErr;
             if (
@@ -515,24 +707,39 @@ export async function callGroqChatCompletion(params: {
               candidateErr.code !== 'AI_RATE_LIMIT' &&
               candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
             ) {
-              throw candidateErr;
+              return finalizeError(candidateErr);
             }
           }
         }
-        throw lastErr;
+        return finalizeError(lastErr);
+      }
+
+      if (configuredFallback && !triedModels.has(configuredFallback)) {
+        triedModels.add(configuredFallback);
+        try {
+          return finalizeSuccess(await runForModel(configuredFallback));
+        } catch (cfgFallbackErr: unknown) {
+          lastErr = cfgFallbackErr;
+          if (
+            !(cfgFallbackErr instanceof AiProviderRequestError) ||
+            (cfgFallbackErr.code !== 'AI_RATE_LIMIT' && cfgFallbackErr.code !== 'AI_MODEL_UNAVAILABLE')
+          ) {
+            return finalizeError(cfgFallbackErr);
+          }
+        }
       }
 
       if (!triedModels.has(FREE_FALLBACK_TEXT_MODEL)) {
         triedModels.add(FREE_FALLBACK_TEXT_MODEL);
         try {
-          return await runForModel(FREE_FALLBACK_TEXT_MODEL);
+          return finalizeSuccess(await runForModel(FREE_FALLBACK_TEXT_MODEL));
         } catch (fallbackErr: unknown) {
           lastErr = fallbackErr;
           if (
             !(fallbackErr instanceof AiProviderRequestError) ||
             (fallbackErr.code !== 'AI_RATE_LIMIT' && fallbackErr.code !== 'AI_MODEL_UNAVAILABLE')
           ) {
-            throw fallbackErr;
+            return finalizeError(fallbackErr);
           }
         }
       }
@@ -542,7 +749,7 @@ export async function callGroqChatCompletion(params: {
       for (const candidate of candidates) {
         triedModels.add(candidate);
         try {
-          return await runForModel(candidate);
+          return finalizeSuccess(await runForModel(candidate));
         } catch (candidateErr: unknown) {
           lastErr = candidateErr;
           if (
@@ -550,12 +757,12 @@ export async function callGroqChatCompletion(params: {
             candidateErr.code !== 'AI_RATE_LIMIT' &&
             candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
           ) {
-            throw candidateErr;
+            return finalizeError(candidateErr);
           }
         }
       }
 
-      throw lastErr;
+      return finalizeError(lastErr);
     }
   };
 
@@ -569,6 +776,116 @@ export async function callGroqChatCompletion(params: {
   return promise;
 }
 
+export async function transcribeAudioWithGroqWhisper(params: {
+  audioBuffer: Buffer;
+  mimeType: string;
+  fileName?: string;
+  languageHint?: 'hi' | 'en' | 'hinglish';
+  model?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<{ text: string; model: string; latencyMs: number }> {
+  const apiKey = getGroqApiKey();
+  if (!apiKey) {
+    recordAiErrorTelemetry({
+      source: 'whisper',
+      code: 'AI_CONFIG_MISSING',
+      message: 'GROQ_API_KEY missing for Whisper voice transcription.',
+    });
+    throw new AiConfigurationMissingError();
+  }
+
+  if (!params.audioBuffer || params.audioBuffer.byteLength < 64) {
+    throw new AiProviderRequestError('Audio sample is empty or too short.', 400, 'AI_AUDIO_EMPTY');
+  }
+  if (params.audioBuffer.byteLength > 8 * 1024 * 1024) {
+    throw new AiProviderRequestError('Audio recording exceeds 8 MB limit.', 400, 'AI_AUDIO_TOO_LARGE');
+  }
+
+  const targetModel =
+    params.model && SUPPORTED_GROQ_WHISPER_MODELS.some((m) => m.id === params.model)
+      ? params.model
+      : DEFAULT_GROQ_WHISPER_MODEL;
+  const fetchFn = params.fetchImpl ?? fetch;
+  const cleanMime = (params.mimeType || 'audio/webm').split(';')[0].trim().toLowerCase();
+  const ext = cleanMime.includes('wav')
+    ? 'wav'
+    : cleanMime.includes('mp4') || cleanMime.includes('m4a')
+    ? 'm4a'
+    : cleanMime.includes('ogg')
+    ? 'ogg'
+    : cleanMime.includes('mpeg') || cleanMime.includes('mp3')
+    ? 'mp3'
+    : 'webm';
+  const fileName = params.fileName || `vidya-voice-command.${ext}`;
+
+  const form = new FormData();
+  const blob = new Blob([new Uint8Array(params.audioBuffer)], { type: cleanMime });
+  form.append('file', blob, fileName);
+  form.append('model', targetModel);
+  form.append('response_format', 'json');
+  if (params.languageHint === 'hi') {
+    form.append('language', 'hi');
+  } else if (params.languageHint === 'en') {
+    form.append('language', 'en');
+  }
+  form.append(
+    'prompt',
+    'VidyaSetu educational platform voice command in Hindi, English, or Hinglish: notes, PDF, PYQ, physics, chemistry, maths, tests, notification, dashboard, integrations.'
+  );
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 25_000);
+  try {
+    const res = await fetchFn(GROQ_AUDIO_TRANSCRIPTIONS_URL, {
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: form,
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+    if (!res.ok) {
+      const mapped = mapGroqHttpError(res.status, body, targetModel);
+      recordAiErrorTelemetry({
+        source: 'whisper',
+        code: mapped.code,
+        message: mapped.message,
+        model: targetModel,
+      });
+      throw mapped;
+    }
+
+    const text = typeof body.text === 'string' ? body.text.trim() : '';
+    telemetryState.voiceTranscriptionsCount += 1;
+    telemetryState.lastSuccessAt = new Date().toISOString();
+    return { text, model: targetModel, latencyMs };
+  } catch (err: unknown) {
+    if (err instanceof AiProviderRequestError || err instanceof AiConfigurationMissingError) {
+      throw err;
+    }
+    const isTimeout = err instanceof Error && err.name === 'AbortError';
+    const mapped = new AiProviderRequestError(
+      isTimeout
+        ? 'Groq Whisper voice transcription timed out.'
+        : `Voice transcription error: ${err instanceof Error ? err.message : 'Unknown error'}`,
+      isTimeout ? 504 : 502,
+      isTimeout ? 'AI_TIMEOUT' : 'AI_WHISPER_ERROR'
+    );
+    recordAiErrorTelemetry({
+      source: 'whisper',
+      code: mapped.code,
+      message: mapped.message,
+      model: targetModel,
+    });
+    throw mapped;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 export async function testGroqConnection(
   preferredModel?: string,
   fetchImpl: typeof fetch = fetch
@@ -577,16 +894,19 @@ export async function testGroqConnection(
   latencyMs: number;
   activeModel: string;
   availableModelsCount: number;
+  availableModels: string[];
   message: string;
 }> {
   const apiKey = getGroqApiKey();
   const activeModel = getActiveGroqModel(preferredModel, false);
+  telemetryState.lastCheckedAt = new Date().toISOString();
   if (!apiKey) {
     return {
       ok: false,
       latencyMs: 0,
       activeModel,
       availableModelsCount: 0,
+      availableModels: [],
       message: 'GROQ_API_KEY is missing in the server environment. Add it in Vercel/server settings.',
     };
   }
@@ -604,36 +924,56 @@ export async function testGroqConnection(
     const body = (await res.json().catch(() => ({}))) as Record<string, unknown>;
     if (!res.ok) {
       const mapped = mapGroqHttpError(res.status, body, activeModel);
+      recordAiErrorTelemetry({
+        source: 'groq',
+        code: mapped.code,
+        message: mapped.message,
+        model: activeModel,
+      });
       return {
         ok: false,
         latencyMs,
         activeModel,
         availableModelsCount: 0,
+        availableModels: [],
         message: mapped.message,
       };
     }
 
     const models = Array.isArray(body.data) ? (body.data as Array<{ id?: string }>) : [];
+    const modelIds = models
+      .map((m) => (typeof m.id === 'string' ? m.id.trim() : ''))
+      .filter(Boolean);
+    telemetryState.lastKnownAvailableModels = modelIds;
     const visionModel = getActiveGroqModel(preferredModel, true);
-    const modelAvailable = models.some((m) => m.id === activeModel);
-    const visionAvailable = models.some((m) => m.id === visionModel);
+    const modelAvailable = modelIds.includes(activeModel);
+    const visionAvailable = modelIds.includes(visionModel);
     return {
       ok: true,
       latencyMs,
       activeModel,
-      availableModelsCount: models.length,
+      availableModelsCount: modelIds.length,
+      availableModels: modelIds,
       message: modelAvailable
-        ? `Connected to Groq (${models.length} models ready, active text: ${activeModel}, vision: ${visionModel}${visionAvailable ? '' : ' [not listed in account]'}, ${latencyMs} ms).`
-        : `Connected to Groq (${models.length} models), note: configured model "${activeModel}" was not listed in account models.`,
+        ? `Connected to Groq (${modelIds.length} models ready, active text: ${activeModel}, vision: ${visionModel}${visionAvailable ? '' : ' [not listed in account]'}, ${latencyMs} ms).`
+        : `Connected to Groq (${modelIds.length} models), note: configured model "${activeModel}" was not listed in account models.`,
     };
   } catch (err: unknown) {
     const latencyMs = Date.now() - start;
+    const msg = err instanceof Error ? err.message : 'Unable to reach Groq API.';
+    recordAiErrorTelemetry({
+      source: 'groq',
+      code: 'AI_NETWORK_ERROR',
+      message: msg,
+      model: activeModel,
+    });
     return {
       ok: false,
       latencyMs,
       activeModel,
       availableModelsCount: 0,
-      message: err instanceof Error ? err.message : 'Unable to reach Groq API.',
+      availableModels: [],
+      message: msg,
     };
   } finally {
     clearTimeout(timer);

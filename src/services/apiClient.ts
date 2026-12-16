@@ -2587,7 +2587,15 @@ export interface AiAdminOverviewResponse {
   tasks: AiAdminTask[];
   auditLogs: AiAdminAuditLogEntry[];
   revisions: ContentRevisionRecord[];
+  activeConversationId: string | null;
+  conversations: Array<Omit<import('../shared/types/aiAdmin.ts').AiConversationSession, 'messages'>>;
   chatMessages: AiAdminChatMessage[];
+  memory: import('../shared/types/aiAdmin.ts').AiAdminMemoryState;
+  telemetry: import('../shared/types/aiAdmin.ts').AiProviderTelemetrySnapshot;
+  supportedModels: Array<{ id: string; label: string; vision: boolean }>;
+  supportedWhisperModels: Array<{ id: string; label: string }>;
+  toolCatalog: import('../shared/types/aiAdmin.ts').ToolRegistryCatalogEntry[];
+  appScreens: import('../shared/types/aiAdmin.ts').VidyaSetuAppScreenInfo[];
   workflows: AiAdminWorkflowDefinition[];
   knowledgeBaseModules: AiAdminModuleInfo[];
   announcements: Array<{
@@ -2604,24 +2612,160 @@ export interface AiAdminOverviewResponse {
   canConfigureOwnerControls: boolean;
 }
 
-export async function fetchAiAdminOverview(token: string): Promise<AiAdminOverviewResponse> {
-  return apiJson('/api/admin/ai-manager/overview', { headers: authHeaders(token) });
+export async function fetchAiAdminOverview(
+  token: string,
+  conversationId?: string
+): Promise<AiAdminOverviewResponse> {
+  const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+  return apiJson(`/api/admin/ai-manager/overview${qs}`, { headers: authHeaders(token) });
 }
 
 export async function sendAiAdminChatCommand(
   token: string,
-  instruction: string
+  instruction: string,
+  conversationId?: string
 ): Promise<AiAdminChatResponse> {
   return apiJson('/api/admin/ai-manager/chat', {
     method: 'POST',
     headers: authHeaders(token),
-    body: JSON.stringify({ instruction }),
+    body: JSON.stringify({ instruction, conversationId }),
   });
 }
 
-export async function clearAiAdminChat(token: string): Promise<void> {
-  await apiJson('/api/admin/ai-manager/chat', {
+export async function clearAiAdminChat(token: string, conversationId?: string): Promise<void> {
+  const qs = conversationId ? `?conversationId=${encodeURIComponent(conversationId)}` : '';
+  await apiJson(`/api/admin/ai-manager/chat${qs}`, {
     method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fetchAiConversationsApi(
+  token: string,
+  query?: string,
+  conversationId?: string
+): Promise<{
+  conversations: Array<Omit<import('../shared/types/aiAdmin.ts').AiConversationSession, 'messages'>>;
+  activeConversationId: string | null;
+  messages: AiAdminChatMessage[];
+}> {
+  const params = new URLSearchParams();
+  if (query) params.set('q', query);
+  if (conversationId) params.set('conversationId', conversationId);
+  const qs = params.toString() ? `?${params.toString()}` : '';
+  return apiJson(`/api/admin/ai-manager/conversations${qs}`, { headers: authHeaders(token) });
+}
+
+export async function createAiConversationApi(
+  token: string,
+  title?: string
+): Promise<{
+  session: import('../shared/types/aiAdmin.ts').AiConversationSession;
+  conversations: Array<Omit<import('../shared/types/aiAdmin.ts').AiConversationSession, 'messages'>>;
+}> {
+  return apiJson('/api/admin/ai-manager/conversations', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ title }),
+  });
+}
+
+export async function deleteAiConversationApi(
+  token: string,
+  conversationId: string
+): Promise<{
+  deleted: boolean;
+  activeConversationId: string | null;
+  conversations: Array<Omit<import('../shared/types/aiAdmin.ts').AiConversationSession, 'messages'>>;
+  messages: AiAdminChatMessage[];
+}> {
+  return apiJson(`/api/admin/ai-manager/conversations/${encodeURIComponent(conversationId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function upsertAiMemoryApi(
+  token: string,
+  payload: {
+    id?: string;
+    category: import('../shared/types/aiAdmin.ts').AiMemoryCategory;
+    key: string;
+    value: string;
+  }
+): Promise<{
+  item: import('../shared/types/aiAdmin.ts').AiMemoryItem;
+  memory: import('../shared/types/aiAdmin.ts').AiAdminMemoryState;
+}> {
+  return apiJson('/api/admin/ai-manager/memory', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function deleteAiMemoryItemApi(
+  token: string,
+  itemId: string
+): Promise<{
+  deleted: boolean;
+  memory: import('../shared/types/aiAdmin.ts').AiAdminMemoryState;
+}> {
+  return apiJson(`/api/admin/ai-manager/memory/${encodeURIComponent(itemId)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function clearAiMemoryApi(token: string): Promise<{
+  cleared: boolean;
+  memory: import('../shared/types/aiAdmin.ts').AiAdminMemoryState;
+}> {
+  return apiJson('/api/admin/ai-manager/memory', {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function testAiProviderApi(
+  token: string,
+  model?: string
+): Promise<{
+  ok: boolean;
+  latencyMs: number;
+  activeModel: string;
+  availableModelsCount: number;
+  availableModels: string[];
+  message: string;
+  telemetry: import('../shared/types/aiAdmin.ts').AiProviderTelemetrySnapshot;
+}> {
+  return apiJson('/api/admin/ai-manager/provider/test', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ model }),
+  });
+}
+
+export async function transcribeVoiceWhisperApi(
+  token: string,
+  payload: { audioBase64: string; mimeType: string; language?: 'hi' | 'en' | 'hinglish' }
+): Promise<{ ok: boolean; text?: string; model?: string; latencyMs?: number; error?: string }> {
+  return apiJson('/api/admin/ai-manager/voice/transcribe', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+
+export async function fetchAiDiagnosticsApi(
+  token: string,
+  probe = true
+): Promise<{
+  ok: boolean;
+  message: string;
+  data?: Record<string, unknown>;
+}> {
+  return apiJson(`/api/admin/ai-manager/diagnostics?probe=${probe ? 'true' : 'false'}`, {
     headers: authHeaders(token),
   });
 }

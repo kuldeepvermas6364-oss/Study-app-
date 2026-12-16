@@ -10,19 +10,31 @@ import {
 import { __resetSchedulerMemoryForTests, tickAiAdminScheduler } from './aiAdminScheduler.ts';
 import {
   __resetAiAdminStoreForTests,
+  clearAiAdminMemory,
+  createAiConversationSession,
+  deleteAiAdminMemoryItem,
+  deleteAiConversationSession,
+  getAiAdminMemory,
   listAiAdminAuditLogs,
   listAiAdminTasks,
+  listAiConversationSummaries,
   listContentRevisions,
   updateAiAdminConfig,
+  upsertAiAdminMemoryItem,
 } from './aiAdminStore.ts';
 import {
   authorizeToolInvocation,
   toolBulkScheduleNotes,
   toolCheckDuplicates,
+  toolCheckSystemHealth,
   toolCreateMaterialDraft,
   toolCreateNotificationDraft,
   toolEditContentWithRevision,
   toolGetAdminDashboard,
+  toolInspectStudentsSummary,
+  toolManageTests,
+  toolNavigateApp,
+  toolOrganizeMaterial,
   toolRestoreContentRevision,
   toolRetryTask,
   toolRunWorkflow,
@@ -398,4 +410,200 @@ describe('Vidya AI Admin Manager', () => {
     assert.equal(reportChat.toolExecuted, 'run_workflow');
     assert.ok(reportChat.reply.includes('Daily Report'));
   });
+
+  it('navigates authorized screens, rejects unavailable capabilities honestly, and organizes draft materials with rollback', async () => {
+    const navStudent = await toolNavigateApp(ADMIN_CTX, {
+      destination: 'Class 12 Physics notes',
+      targetArea: 'student_section',
+      studentSection: 'study_material',
+      filterClassLevel: 12,
+      filterSubject: 'Physics',
+    });
+    assert.equal(navStudent.ok, true);
+    assert.equal(navStudent.data?.navigationIntent.targetArea, 'student_section');
+    assert.equal(navStudent.data?.navigationIntent.studentSection, 'study_material');
+    assert.equal(navStudent.data?.navigationIntent.filterClassLevel, 12);
+
+    // Unavailable features are rejected honestly instead of faking navigation
+    const navSql = await toolNavigateApp(ADMIN_CTX, { destination: 'Cloud SQL database' });
+    assert.equal(navSql.ok, false);
+    assert.equal(navSql.code, 'FEATURE_UNAVAILABLE');
+
+    const navKeep = await toolNavigateApp(ADMIN_CTX, { destination: 'Google Keep notes' });
+    assert.equal(navKeep.ok, false);
+    assert.equal(navKeep.code, 'FEATURE_UNAVAILABLE');
+
+    // Organizing an already-draft note executes cleanly and saves a rollback revision
+    const orgDraft = await toolOrganizeMaterial(ADMIN_CTX, {
+      resourceType: 'note',
+      resourceId: 'note-gauss-1',
+      classLevel: 12,
+      subjectName: 'Physics',
+      chapterTitle: 'Electric Charges and Fields',
+    });
+    assert.equal(orgDraft.ok, true);
+    assert.equal(listContentRevisions(10).length, 1);
+
+    // Organizing a published note enforces approval gate
+    const pubCurriculum: Partial<CurriculumSnapshot> = {
+      ...SAMPLE_CURRICULUM,
+      notes: SAMPLE_CURRICULUM.notes!.map((n) => ({ ...n, status: 'published' })),
+    };
+    const orgPublished = await toolOrganizeMaterial(
+      { ...ADMIN_CTX, curriculumOverride: pubCurriculum },
+      {
+        resourceType: 'note',
+        resourceId: 'note-gauss-1',
+        classLevel: 12,
+      }
+    );
+    assert.equal(orgPublished.ok, true);
+    assert.equal(orgPublished.requiresApproval, true);
+  });
+
+  it('creates draft tests/MCQs safely, guards student PII, and reports honest system health', async () => {
+    const missingRes = await toolManageTests(ADMIN_CTX, {
+      action: 'create_draft',
+      title: 'Incomplete Test',
+    });
+    assert.equal(missingRes.ok, false);
+    assert.equal(missingRes.code, 'MISSING_FIELDS');
+
+    const draftTestRes = await toolManageTests(ADMIN_CTX, {
+      action: 'create_draft',
+      title: 'Class 12 Electrostatics Quiz',
+      classLevel: 12,
+      subjectName: 'Physics',
+      durationMinutes: 30,
+      totalMarks: 20,
+    });
+    assert.equal(draftTestRes.ok, true);
+    const createdTest = (draftTestRes.data as { test: { id: string; status: string } }).test;
+    assert.equal(createdTest.status, 'draft');
+
+    // Add MCQ to a known curriculum test
+    const testCur: Partial<CurriculumSnapshot> = {
+      ...SAMPLE_CURRICULUM,
+      tests: [
+        {
+          id: 'test-phy-1',
+          boardId: 'board-cbse',
+          classLevel: 12,
+          streamId: 'stream-sci',
+          subjectId: 'subj-12-phy',
+          chapterId: 'ch-12-electrostatics',
+          title: 'Electrostatics Practice Test',
+          description: 'Draft',
+          durationMinutes: 20,
+          totalMarks: 10,
+          status: 'draft',
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:00.000Z',
+        },
+      ],
+    };
+    const qRes = await toolManageTests(
+      { ...ADMIN_CTX, curriculumOverride: testCur },
+      {
+        action: 'add_question',
+        testId: 'test-phy-1',
+        questionText: 'SI unit of electric flux is:',
+        options: ['N m^2 / C', 'N / C', 'V / m', 'J / C'],
+        correctIndex: 0,
+      }
+    );
+    assert.equal(qRes.ok, true);
+
+    // Non-PII student summary must aggregate counts without exposing names, emails, or UIDs
+    const studentSum = await toolInspectStudentsSummary(
+      {
+        ...ADMIN_CTX,
+        studentSummariesOverride: [
+          {
+            uid: 'stu_private_1',
+            fullName: 'Aarav Sharma',
+            email: 'aarav@example.com',
+            boardId: 'cbse',
+            classLevel: 12,
+            streamId: 'science',
+            accountStatus: 'active',
+            preferredMode: 'normal',
+          },
+          {
+            uid: 'stu_private_2',
+            fullName: 'Meera Verma',
+            email: 'meera@example.com',
+            boardId: 'rbse',
+            classLevel: 10,
+            accountStatus: 'active',
+            preferredMode: 'audio',
+          },
+          {
+            uid: 'stu_private_3',
+            fullName: '',
+            email: 'missing@example.com',
+            boardId: '',
+            classLevel: 12,
+            accountStatus: 'suspended',
+            preferredMode: 'normal',
+          },
+        ],
+      },
+      {}
+    );
+    assert.equal(studentSum.ok, true);
+    const jsonText = JSON.stringify(studentSum.data ?? {});
+    assert.equal(jsonText.includes('aarav@example.com'), false);
+    assert.equal(jsonText.includes('stu_private_1'), false);
+    assert.equal((studentSum.data as { totalStudents: number }).totalStudents, 3);
+    assert.equal((studentSum.data as { incompleteProfileCount: number }).incompleteProfileCount, 1);
+    assert.equal((studentSum.data as { audioModePreferredCount: number }).audioModePreferredCount, 1);
+
+    // Health check reports subsystem statuses honestly without fabricating green states when keys missing
+    const health = await toolCheckSystemHealth(ADMIN_CTX, { includeModelProbe: false });
+    assert.equal(health.ok, true);
+    assert.ok(Array.isArray((health.data as { subsystems: unknown[] }).subsystems));
+  });
+
+  it('manages multi-turn conversation sessions, controlled memory CRUD, and Hinglish multi-step JARVIS traces', async () => {
+    const s1 = createAiConversationSession(ADMIN_CTX.adminUid, 'Physics Review');
+    const s2 = createAiConversationSession(ADMIN_CTX.adminUid, 'System Health');
+    assert.equal(listAiConversationSummaries(ADMIN_CTX.adminUid).length, 2);
+
+    upsertAiAdminMemoryItem(ADMIN_CTX.adminUid, {
+      category: 'preference',
+      key: 'default_language',
+      value: 'Hinglish short replies',
+    });
+    const memBefore = getAiAdminMemory(ADMIN_CTX.adminUid);
+    assert.equal(memBefore.items.length, 1);
+
+    const chatOut = await processAdminAiChatCommand({
+      instruction: 'System health check karo',
+      conversationId: s2.id,
+      disableLiveLlm: true,
+      ctx: ADMIN_CTX,
+    });
+    assert.equal(chatOut.conversationId, s2.id);
+    assert.equal(chatOut.toolExecuted, 'check_system_health');
+    assert.equal(chatOut.jarvisState, 'COMPLETED');
+    assert.ok((chatOut.executionSteps ?? []).length >= 2);
+
+    const navChat = await processAdminAiChatCommand({
+      instruction: 'Student mode me Class 12 Physics kholo',
+      conversationId: s1.id,
+      disableLiveLlm: true,
+      ctx: ADMIN_CTX,
+    });
+    assert.equal(navChat.toolExecuted, 'navigate_app');
+    assert.equal(navChat.navigationIntent?.filterClassLevel, 12);
+
+    assert.equal(deleteAiAdminMemoryItem(ADMIN_CTX.adminUid, memBefore.items[0].id), true);
+    clearAiAdminMemory(ADMIN_CTX.adminUid);
+    assert.equal(getAiAdminMemory(ADMIN_CTX.adminUid).items.length, 0);
+
+    assert.equal(deleteAiConversationSession(ADMIN_CTX.adminUid, s1.id), true);
+    assert.equal(listAiConversationSummaries(ADMIN_CTX.adminUid).length, 1);
+  });
 });
+

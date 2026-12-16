@@ -64,6 +64,7 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import type { AdminAnnouncementRecord } from '../../shared/types/notifications.ts';
+import type { AiNavigationIntent } from '../../shared/types/aiAdmin.ts';
 import { Button } from '../design-system/Button.tsx';
 import { AdminAuthGate } from '../admin/AdminAuthGate.tsx';
 import {
@@ -207,9 +208,19 @@ interface AdminPanelProps {
   highContrast: boolean;
   onAnnounce: (msg: string) => void;
   onReturnStudent?: () => void;
+  onOpenStudentWorkspace?: (target: {
+    view: 'landing' | 'normal' | 'audio';
+    section?: string;
+    filterClassLevel?: 10 | 12;
+  }) => void;
 }
 
-export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminPanelProps) {
+export function AdminPanel({
+  highContrast,
+  onAnnounce,
+  onReturnStudent,
+  onOpenStudentWorkspace,
+}: AdminPanelProps) {
   const { adminProfile, adminChecked, getFreshToken, logout, authBusy } = useAuth();
   const [activeModule, setActiveModule] = useState<AdminModuleId>('overview');
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
@@ -674,6 +685,25 @@ export function AdminPanel({ highContrast, onAnnounce, onReturnStudent }: AdminP
               tests={tests}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
+              onNavigateIntent={(intent: AiNavigationIntent) => {
+                if (intent.targetArea === 'admin_module' && intent.moduleId) {
+                  const found = visibleNavItems.find((n) => n.id === intent.moduleId);
+                  if (found) {
+                    selectModule(found.id);
+                    handleFeedback(`Navigated to ${found.label}.`);
+                  } else {
+                    handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
+                  }
+                } else if (onOpenStudentWorkspace) {
+                  onOpenStudentWorkspace({
+                    view: intent.studentView || 'normal',
+                    section: intent.studentSection,
+                    filterClassLevel: intent.filterClassLevel,
+                  });
+                } else {
+                  onReturnStudent?.();
+                }
+              }}
             />
           )}
           {activeModule === 'integrations' && (
