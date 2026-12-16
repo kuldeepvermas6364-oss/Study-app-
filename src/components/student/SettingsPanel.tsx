@@ -6,7 +6,10 @@ import {
   saveStudentPushSubscriptionApi,
   updateStudentNotificationPreferencesApi,
 } from '../../services/apiClient.ts';
-import { coordinatedSpeechBridge } from '../../services/audioPlaybackController.ts';
+import {
+  coordinatedSpeechBridge,
+  type VoiceOptionSummary,
+} from '../../services/audioPlaybackController.ts';
 import {
   getBrowserNotificationPermission,
   loadStoredNotificationPrefs,
@@ -61,7 +64,7 @@ export function SettingsPanel({
   onAnnounce,
 }: SettingsPanelProps) {
   const { user, getFreshToken } = useAuth();
-  const [availableVoices, setAvailableVoices] = useState<Array<{ name: string; lang: string }>>([]);
+  const [availableVoices, setAvailableVoices] = useState<VoiceOptionSummary[]>([]);
   const [voiceStatusNote, setVoiceStatusNote] = useState<string>('');
 
   // Prompt 13: Notification & Quiet Hours State
@@ -344,8 +347,11 @@ export function SettingsPanel({
                   className="w-full min-h-11 px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100"
                 >
                   <option value="System Default (Academic)">System Default (Auto-Match Language)</option>
-                  {availableVoices.map((v) => (
-                    <option key={`${v.name}-${v.lang}`} value={v.name}>
+                  {availableVoices.map((v, idx) => (
+                    <option
+                      key={v.voiceURI ? `settings-voice-${v.voiceURI}` : `settings-voice-${v.name}-${v.lang}-${idx}`}
+                      value={v.name}
+                    >
                       {v.name} ({v.lang})
                     </option>
                   ))}

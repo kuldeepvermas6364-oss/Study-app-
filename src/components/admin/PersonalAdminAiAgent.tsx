@@ -867,9 +867,9 @@ export function PersonalAdminAiAgent({
                     Speak or type instructions in English, Hindi, or Hinglish to control VidyaSetu:
                   </p>
                   <div className="flex flex-wrap gap-1.5">
-                    {QUICK_ADMIN_PROMPTS.map((q) => (
+                    {QUICK_ADMIN_PROMPTS.map((q, idx) => (
                       <button
-                        key={q}
+                        key={`quick-prompt-${idx}`}
                         type="button"
                         onClick={() => void handleSendChat(undefined, q)}
                         className="px-2.5 py-1.5 rounded border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-left text-xs cursor-pointer"

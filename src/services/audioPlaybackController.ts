@@ -20,6 +20,7 @@ import type { PlaybackSpeed, ReadingPreference } from '../shared/types/accessibi
 export interface VoiceOptionSummary {
   name: string;
   lang: string;
+  voiceURI?: string;
 }
 
 export interface VoiceDiagnosticEntry {
@@ -334,7 +335,21 @@ function stopHtmlAudio() {
 export function enumerateBrowserVoices(): VoiceOptionSummary[] {
   if (typeof window === 'undefined' || !('speechSynthesis' in window)) return [];
   try {
-    return window.speechSynthesis.getVoices().map((v) => ({ name: v.name, lang: v.lang }));
+    const raw = window.speechSynthesis.getVoices();
+    const seen = new Set<string>();
+    const list: VoiceOptionSummary[] = [];
+    for (const v of raw) {
+      const sig = v.voiceURI ? `${v.voiceURI}__${v.name}` : `${v.name}__${v.lang}`;
+      if (!seen.has(sig)) {
+        seen.add(sig);
+        list.push({
+          name: v.name,
+          lang: v.lang,
+          voiceURI: v.voiceURI,
+        });
+      }
+    }
+    return list;
   } catch {
     return [];
   }

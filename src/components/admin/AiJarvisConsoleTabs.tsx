@@ -337,8 +337,11 @@ export function JarvisVoiceProviderTab({
                 className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
               >
                 <option value="">System Auto Voice (Hindi / Indian English)</option>
-                {availableVoices.map((vo) => (
-                  <option key={vo.name} value={vo.name}>
+                {availableVoices.map((vo, idx) => (
+                  <option
+                    key={vo.voiceURI ? `jarvis-voice-${vo.voiceURI}` : `jarvis-voice-${vo.name}-${vo.lang}-${idx}`}
+                    value={vo.name}
+                  >
                     {vo.name} ({vo.lang})
                   </option>
                 ))}
