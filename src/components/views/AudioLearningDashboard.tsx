@@ -115,6 +115,7 @@ import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { NotificationCenterHub } from '../student/NotificationCenterHub.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
+import { StudentVideoHub } from '../student/VideoLearning/StudentVideoHub.tsx';
 import { ProfileFooterAdSlot } from '../ads/AdManager.tsx';
 
 interface AudioNavEntry {
@@ -129,6 +130,7 @@ const AUDIO_NAV_ITEMS: readonly AudioNavEntry[] = [
   { id: 'notes', label: 'Listen to Notes' },
   { id: 'pdfs', label: 'Listen to PDFs' },
   { id: 'audio_lessons', label: 'Audio Lessons' },
+  { id: 'videos', label: 'Video Lessons' },
   { id: 'pyq', label: 'Previous Year Questions' },
   { id: 'practice', label: 'Practice Questions' },
   { id: 'tests', label: 'Tests' },
@@ -145,6 +147,8 @@ function mapSectionToAudioTab(section: StudentSectionId): AudioDashboardTab {
   switch (section) {
     case 'subjects':
       return 'subjects';
+    case 'videos':
+      return 'videos';
     case 'notes':
       return 'notes';
     case 'pyq':
@@ -487,13 +491,13 @@ export function AudioLearningDashboard({
     };
   }, [user, getFreshToken]);
 
-  const subjects = contentState?.subjects ?? [];
-  const chapters = contentState?.chapters ?? [];
+  const subjects = useMemo(() => contentState?.subjects ?? [], [contentState?.subjects]);
+  const chapters = useMemo(() => contentState?.chapters ?? [], [contentState?.chapters]);
   const notes = contentState?.notes ?? [];
   const pdfDocuments = contentState?.pdfDocuments ?? [];
   const pdfNotes = contentState?.pdfs ?? [];
   const audioLessons = contentState?.audioLessons ?? [];
-  const mockTests = contentState?.mockTests ?? [];
+  const mockTests = useMemo(() => contentState?.mockTests ?? [], [contentState?.mockTests]);
   const pyqs = pyqState?.questions ?? [];
 
   const filteredChapters = useMemo(() => {
@@ -511,7 +515,7 @@ export function AudioLearningDashboard({
       return;
     }
     if (!practiceTestId) {
-      setPracticeQuestions([]);
+      setPracticeQuestions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
     let active = true;
@@ -2008,6 +2012,18 @@ export function AudioLearningDashboard({
           onPreviousParagraph={onPreviousParagraph}
           onNextParagraph={onNextParagraph}
           onAnnounce={onAnnounce}
+        />
+      ) : audioTab === 'videos' ? (
+        <StudentVideoHub
+          selectedClass={selectedClass}
+          subjects={subjects}
+          chapters={chapters}
+          authToken={idToken}
+          defaultAutoplayNext={prefs.autoNextLesson}
+          savedVideoIds={bookmarks
+            .filter((b) => b.resourceType === 'video')
+            .map((b) => b.resourceId)}
+          onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
         />
       ) : audioTab === 'audio_lessons' ? (
         <SurfacePanel highContrast={highContrast} className="space-y-4">

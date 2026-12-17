@@ -17,6 +17,7 @@ import { notificationsRouter } from './routes/notifications.ts';
 import { pyqRouter } from './routes/pyq.ts';
 import { scannerRouter } from './routes/scanner.ts';
 import { studentRouter } from './routes/student.ts';
+import { adminVideosRouter, videosRouter } from './routes/videos.ts';
 
 export function createApiApp() {
   const app = express();
@@ -37,9 +38,11 @@ export function createApiApp() {
   app.use('/api/pyq', pyqRouter);
   app.use('/api/files', filesRouter);
   app.use('/api/student', studentRouter);
+  app.use('/api/videos', videosRouter);
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
+  app.use('/api/admin/videos', adminVideosRouter);
   app.use('/api/admin/integrations', integrationsRouter);
   app.use('/api/admin/adsterra', adsterraRouter);
   app.use('/api/admin/ai-manager', adminAiManagerRouter);

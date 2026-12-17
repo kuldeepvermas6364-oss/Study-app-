@@ -473,3 +473,269 @@ export async function pingCloudinaryConnection(
     clearTimeout(timer);
   }
 }
+
+export interface CloudinaryAccountUsageResult {
+  configured: boolean;
+  connected: boolean;
+  cloudName: string | null;
+  message: string;
+  planName: string | null;
+  storageUsedBytes: number | null;
+  storageLimitBytes: number | null;
+  bandwidthUsedBytes: number | null;
+  bandwidthLimitBytes: number | null;
+  creditsUsed: number | null;
+  creditsLimit: number | null;
+  adaptiveStreamingSupported: boolean;
+}
+
+export async function inspectCloudinaryInfrastructure(
+  fetchImpl: typeof fetch = fetch
+): Promise<CloudinaryAccountUsageResult> {
+  const cfg = getCloudinaryConfig();
+  if (!cfg) {
+    return {
+      configured: false,
+      connected: false,
+      cloudName: null,
+      message:
+        'Cloudinary is not configured yet. Set CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, and CLOUDINARY_API_SECRET in environment variables.',
+      planName: null,
+      storageUsedBytes: null,
+      storageLimitBytes: null,
+      bandwidthUsedBytes: null,
+      bandwidthLimitBytes: null,
+      creditsUsed: null,
+      creditsLimit: null,
+      adaptiveStreamingSupported: false,
+    };
+  }
+
+  const auth = Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const url = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/usage`;
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: { Authorization: `Basic ${auth}` },
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      const ping = await pingCloudinaryConnection(fetchImpl);
+      return {
+        configured: true,
+        connected: ping.ok,
+        cloudName: cfg.cloudName,
+        message: ping.ok
+          ? `${ping.message} (Usage metrics endpoint returned ${res.status}.)`
+          : ping.message,
+        planName: null,
+        storageUsedBytes: null,
+        storageLimitBytes: null,
+        bandwidthUsedBytes: null,
+        bandwidthLimitBytes: null,
+        creditsUsed: null,
+        creditsLimit: null,
+        adaptiveStreamingSupported: ping.ok,
+      };
+    }
+
+    const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+    const storageObj = body.storage as { usage?: number; limit?: number } | undefined;
+    const bwObj = body.bandwidth as { usage?: number; limit?: number } | undefined;
+    const creditsObj = body.credits as { usage?: number; limit?: number } | undefined;
+
+    return {
+      configured: true,
+      connected: true,
+      cloudName: cfg.cloudName,
+      message: `Connected cleanly to Cloudinary cloud "${cfg.cloudName}" (${typeof body.plan === 'string' ? body.plan : 'Active Plan'}).`,
+      planName: typeof body.plan === 'string' ? body.plan : 'Cloudinary Account',
+      storageUsedBytes: typeof storageObj?.usage === 'number' ? storageObj.usage : null,
+      storageLimitBytes: typeof storageObj?.limit === 'number' ? storageObj.limit : null,
+      bandwidthUsedBytes: typeof bwObj?.usage === 'number' ? bwObj.usage : null,
+      bandwidthLimitBytes: typeof bwObj?.limit === 'number' ? bwObj.limit : null,
+      creditsUsed: typeof creditsObj?.usage === 'number' ? creditsObj.usage : null,
+      creditsLimit: typeof creditsObj?.limit === 'number' ? creditsObj.limit : null,
+      adaptiveStreamingSupported: true,
+    };
+  } catch (err: unknown) {
+    return {
+      configured: true,
+      connected: false,
+      cloudName: cfg.cloudName,
+      message: err instanceof Error ? err.message : 'Unable to reach Cloudinary usage endpoint.',
+      planName: null,
+      storageUsedBytes: null,
+      storageLimitBytes: null,
+      bandwidthUsedBytes: null,
+      bandwidthLimitBytes: null,
+      creditsUsed: null,
+      creditsLimit: null,
+      adaptiveStreamingSupported: false,
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export interface CloudinaryVideoMetadataResult {
+  ok: boolean;
+  width?: number;
+  height?: number;
+  durationSeconds?: number;
+  frameRate?: number;
+  bitrateKbps?: number;
+  videoCodec?: string;
+  audioCodec?: string;
+  hasAudio?: boolean;
+  format?: string;
+  bytes?: number;
+  secureUrl?: string;
+  errorMessage?: string;
+}
+
+export async function inspectCloudinaryVideoMetadata(
+  publicId: string,
+  fetchImpl: typeof fetch = fetch
+): Promise<CloudinaryVideoMetadataResult> {
+  const cfg = getCloudinaryConfig();
+  if (!cfg || !publicId) {
+    return { ok: false, errorMessage: 'Cloudinary not configured or publicId missing.' };
+  }
+
+  const auth = Buffer.from(`${cfg.apiKey}:${cfg.apiSecret}`).toString('base64');
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 12_000);
+  try {
+    const encodedId = publicId
+      .split('/')
+      .map((seg) => encodeURIComponent(seg))
+      .join('/');
+    const url = `https://api.cloudinary.com/v1_1/${encodeURIComponent(cfg.cloudName)}/resources/video/upload/${encodedId}`;
+    const res = await fetchImpl(url, {
+      method: 'GET',
+      headers: { Authorization: `Basic ${auth}` },
+      signal: controller.signal,
+    });
+    const body = (await res.json().catch(() => ({}))) as Record<string, any>;
+    if (!res.ok) {
+      return {
+        ok: false,
+        errorMessage: body?.error?.message || `Cloudinary metadata fetch failed (${res.status}).`,
+      };
+    }
+
+    const videoInfo = (body.video as Record<string, any>) || {};
+    const audioInfo = (body.audio as Record<string, any>) || {};
+    return {
+      ok: true,
+      width: typeof body.width === 'number' ? body.width : undefined,
+      height: typeof body.height === 'number' ? body.height : undefined,
+      durationSeconds: typeof body.duration === 'number' ? Math.round(body.duration) : undefined,
+      frameRate: typeof body.frame_rate === 'number' ? Math.round(body.frame_rate) : undefined,
+      bitrateKbps: typeof body.bit_rate === 'number' ? Math.round(body.bit_rate / 1000) : undefined,
+      videoCodec: typeof videoInfo.codec === 'string' ? videoInfo.codec : undefined,
+      audioCodec: typeof audioInfo.codec === 'string' ? audioInfo.codec : undefined,
+      hasAudio: Boolean(audioInfo.codec || audioInfo.channels),
+      format: typeof body.format === 'string' ? body.format : undefined,
+      bytes: typeof body.bytes === 'number' ? body.bytes : undefined,
+      secureUrl: typeof body.secure_url === 'string' ? body.secure_url : undefined,
+    };
+  } catch (err: unknown) {
+    return {
+      ok: false,
+      errorMessage: err instanceof Error ? err.message : 'Failed to inspect Cloudinary video resource.',
+    };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export function buildCloudinaryVideoTransformUrl(params: {
+  publicId: string;
+  height?: number;
+  format?: 'mp4' | 'webm' | 'm3u8' | 'mpd' | 'jpg';
+  streamingProfile?: boolean;
+  thumbnailFrame?: boolean;
+  cropMode?: 'limit' | 'fill';
+  width?: number;
+}): string | null {
+  const cfg = getCloudinaryConfig();
+  if (!cfg || !params.publicId) return null;
+
+  const cleanId = params.publicId.replace(/^\/+/, '');
+  const parts: string[] = [];
+
+  if (params.thumbnailFrame) {
+    parts.push('so_auto');
+    if (params.width && params.height) {
+      parts.push(`c_fill,w_${params.width},h_${params.height}`);
+    } else {
+      parts.push('c_fill,w_1280,h_720');
+    }
+    parts.push('q_auto:good,f_jpg');
+  } else if (params.streamingProfile) {
+    parts.push('sp_auto');
+  } else {
+    const mode = params.cropMode || 'limit';
+    if (params.height) {
+      parts.push(`c_${mode},h_${params.height}`);
+    }
+    parts.push('q_auto:good');
+    if (params.format) {
+      parts.push(`f_${params.format}`);
+    }
+  }
+
+  const transform = parts.join(',');
+  const ext = params.thumbnailFrame ? '.jpg' : params.format ? `.${params.format}` : '.mp4';
+  const idWithoutExt = cleanId.replace(/\.[^/.]+$/, '');
+  return `https://res.cloudinary.com/${encodeURIComponent(cfg.cloudName)}/video/upload/${transform}/${idWithoutExt}${ext}`;
+}
+
+export function buildCloudinaryImageCropUrl(params: {
+  publicId: string;
+  xPercent: number;
+  yPercent: number;
+  widthPercent: number;
+  heightPercent: number;
+  targetWidth?: number;
+  targetHeight?: number;
+}): string | null {
+  const cfg = getCloudinaryConfig();
+  if (!cfg || !params.publicId) return null;
+  const x = Math.max(0, Math.min(1, params.xPercent / 100)).toFixed(3);
+  const y = Math.max(0, Math.min(1, params.yPercent / 100)).toFixed(3);
+  const w = Math.max(0.05, Math.min(1, params.widthPercent / 100)).toFixed(3);
+  const h = Math.max(0.05, Math.min(1, params.heightPercent / 100)).toFixed(3);
+  const resize =
+    params.targetWidth && params.targetHeight
+      ? `/c_fill,w_${params.targetWidth},h_${params.targetHeight}`
+      : '';
+  const cleanId = params.publicId.replace(/^\/+/, '');
+  return `https://res.cloudinary.com/${encodeURIComponent(cfg.cloudName)}/image/upload/c_crop,x_${x},y_${y},w_${w},h_${h}${resize}/f_auto,q_auto/${cleanId}`;
+}
+
+export function verifyCloudinaryWebhookSignature(
+  rawBody: string,
+  timestampHeader: string | undefined,
+  signatureHeader: string | undefined
+): boolean {
+  const cfg = getCloudinaryConfig();
+  if (!cfg || !timestampHeader || !signatureHeader) return false;
+  const expected = crypto
+    .createHash('sha1')
+    .update(`${rawBody}${timestampHeader}${cfg.apiSecret}`)
+    .digest('hex');
+  try {
+    const a = Buffer.from(expected, 'hex');
+    const b = Buffer.from(signatureHeader.trim(), 'hex');
+    if (a.length !== b.length) return false;
+    return crypto.timingSafeEqual(a, b);
+  } catch {
+    return false;
+  }
+}
+

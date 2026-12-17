@@ -6,6 +6,7 @@ import {
   CheckSquare,
   ClipboardCheck,
   FileText,
+  Film,
   FolderTree,
   GraduationCap,
   HardDriveUpload,
@@ -101,6 +102,7 @@ import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.ts
 import { AdsterraDashboardHub } from '../admin/AdsterraDashboardHub.tsx';
 import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
+import { VideoControlCenterHub } from '../admin/VideoMediaControlCenter/VideoControlCenterHub.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
 
 type AdminModuleId =
@@ -117,6 +119,7 @@ type AdminModuleId =
   | 'papers'
   | 'repeated'
   | 'audio'
+  | 'video_media'
   | 'tests'
   | 'announcements'
   | 'assets'
@@ -152,6 +155,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   { id: 'papers', label: 'Question Papers', group: 'content', icon: FileText },
   { id: 'repeated', label: 'Repeated Qs', group: 'content', icon: Repeat },
   { id: 'audio', label: 'Audio Lessons', group: 'content', icon: Headphones },
+  { id: 'video_media', label: 'Video & Media', group: 'content', icon: Film },
   { id: 'tests', label: 'Practice Tests', group: 'content', icon: ClipboardCheck },
   { id: 'announcements', label: 'Alerts & Exam Dates', group: 'operations', icon: Bell },
   { id: 'assets', label: 'File Storage', group: 'operations', icon: HardDriveUpload },
@@ -602,6 +606,17 @@ export function AdminPanel({
               data={bundle}
               maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'video_media' && (
+            <VideoControlCenterHub
+              token={activeToken}
+              boards={bundle.boards}
+              streams={bundle.streams}
+              subjects={bundle.subjects}
+              chapters={bundle.chapters}
+              topics={bundle.topics}
               onFeedback={handleFeedback}
             />
           )}

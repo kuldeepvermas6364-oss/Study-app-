@@ -215,6 +215,15 @@ export const ADMIN_PANEL_MODULES: readonly AiAdminModuleInfo[] = [
     requiredRbacRole: 'content_manager',
   },
   {
+    id: 'video_media',
+    label: 'Video & Media Center',
+    collectionName: 'vidyasetu_video_ecosystem',
+    purpose: 'Full video upload studio, non-upscaled quality renditions, playlists, media images, subtitles, jobs, and real video analytics.',
+    supportedOperations: ['inspect_videos', 'inspect_analytics', 'manage_playlists'],
+    aiExecutionMode: 'automatic',
+    requiredRbacRole: 'content_manager',
+  },
+  {
     id: 'tests',
     label: 'Practice Tests & Quizzes',
     collectionName: 'tests,test_questions',
@@ -694,6 +703,16 @@ export const VIDYASETU_APP_SCREENS: readonly VidyaSetuAppScreenInfo[] = [
     available: true,
     requiredRole: 'public',
     navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'study_material' },
+  },
+  {
+    id: 'student_videos',
+    area: 'student',
+    routePath: '/normal?section=videos',
+    label: 'Video Lessons & Courses',
+    purpose: 'Recorded academic video lectures, playlists, continue watching, quality selector, and subtitles.',
+    available: true,
+    requiredRole: 'public',
+    navTarget: { targetArea: 'student_section', studentView: 'normal', studentSection: 'videos' },
   },
   {
     id: 'student_pyq',

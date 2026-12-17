@@ -17,6 +17,7 @@ import {
   updateAiAdminTask,
 } from './aiAdminStore.ts';
 import { executeApprovedTaskAction } from './aiAdminTools.ts';
+import { tickScheduledVideosAndPlaylists } from './videoStore.ts';
 
 export interface SchedulerTickSummary {
   checkedAtIso: string;
@@ -42,6 +43,7 @@ export async function tickAiAdminScheduler(params?: {
   simulateFailureTaskId?: string;
 }): Promise<SchedulerTickSummary> {
   const now = params?.now ?? new Date();
+  tickScheduledVideosAndPlaylists(now);
   const cfg = getAiAdminConfig();
 
   if (!cfg.enabled || cfg.revokedAt) {

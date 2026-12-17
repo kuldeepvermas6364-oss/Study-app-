@@ -75,6 +75,13 @@ const STATE_META: Record<
     badgeClass: 'border-emerald-400 bg-emerald-50 text-emerald-900 dark:border-emerald-700 dark:bg-emerald-950/60 dark:text-emerald-200',
     barsActive: true,
   },
+  INTERRUPTED: {
+    label: 'Speech Interrupted',
+    ringStroke: 'stroke-amber-500 dark:stroke-amber-400',
+    coreFill: 'fill-amber-500 dark:fill-amber-400',
+    badgeClass: 'border-amber-400 bg-amber-50 text-amber-900 dark:border-amber-700 dark:bg-amber-950/60 dark:text-amber-200',
+    barsActive: false,
+  },
   COMPLETED: {
     label: 'Operation Complete',
     ringStroke: 'stroke-emerald-600 dark:stroke-emerald-400',

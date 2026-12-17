@@ -121,6 +121,7 @@ const BOOKMARK_TYPE_LABELS: Record<BookmarkResourceType, string> = {
   pyq: 'PYQ',
   paper: 'Question Paper',
   audio: 'Audio Lesson',
+  video: 'Video Lesson',
   explanation: 'Explanation',
   ai_explanation: 'AI Explanation',
 };

@@ -9,6 +9,7 @@ export const STUDENT_SECTIONS: readonly StudentSectionItem[] = [
   { id: 'home', label: 'Home' },
   { id: 'classes', label: 'Classes' },
   { id: 'subjects', label: 'Subjects' },
+  { id: 'videos', label: 'Video Lessons' },
   { id: 'notes', label: 'Notes' },
   { id: 'pyq', label: 'PYQ' },
   { id: 'practice', label: 'Tests & Practice' },

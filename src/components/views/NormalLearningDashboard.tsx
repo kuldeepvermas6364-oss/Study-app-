@@ -68,6 +68,7 @@ import { SettingsPanel } from '../student/SettingsPanel.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel, type ProfileWorkspaceTab } from '../student/StudentProfilePanel.tsx';
 import { StudentSectionNav } from '../student/StudentSectionNav.tsx';
+import { StudentVideoHub } from '../student/VideoLearning/StudentVideoHub.tsx';
 import type { NotificationActionTarget } from '../../shared/types/notifications.ts';
 
 interface NormalLearningDashboardProps {
@@ -686,18 +687,27 @@ export function NormalLearningDashboard({
                 <h2 id="dash-recent-heading" className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
                   Recent Lessons &amp; Saved Notes
                 </h2>
-                <button
-                  type="button"
-                  onClick={() => onSelectSection('notes')}
-                  className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                >
-                  Open Notes
-                </button>
+                <div className="flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => onSelectSection('videos')}
+                    className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Watch Videos
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSection('notes')}
+                    className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    Open Notes
+                  </button>
+                </div>
               </div>
               <p className="text-sm text-slate-600 dark:text-slate-300">
                 {publishedNotes.length > 0
                   ? `Latest: ${publishedNotes[0].title}`
-                  : 'Open Notes to inspect the distraction-free reading layout and bookmark tools.'}
+                  : 'Open Video Lessons or Notes to start studying.'}
               </p>
             </SurfacePanel>
           </div>
@@ -841,6 +851,30 @@ export function NormalLearningDashboard({
             void handleToggleBookmark(resType as any, resId, title, subId, chId ?? '', { pageNumber: page, snippet })
           }
           onAnnounce={onAnnounce}
+        />
+      )}
+
+      {/* VIDEO LESSONS & PLAYLISTS */}
+      {activeSection === 'videos' && (
+        <StudentVideoHub
+          selectedClass={selectedClass}
+          subjects={publishedSubjects}
+          chapters={publishedChapters}
+          authToken={idToken}
+          defaultAutoplayNext={prefs.autoNextLesson}
+          savedVideoIds={bookmarks
+            .filter((b) => b.resourceType === 'video')
+            .map((b) => b.resourceId)}
+          onToggleSaveVideo={(video) =>
+            void handleToggleBookmark(
+              'video',
+              video.id,
+              video.title,
+              video.subjectId,
+              video.chapterId
+            )
+          }
+          onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
         />
       )}
 

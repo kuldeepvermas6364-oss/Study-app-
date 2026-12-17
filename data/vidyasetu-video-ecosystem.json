@@ -1,0 +1,166 @@
+{
+  "videos": [
+    {
+      "id": "vid-lesson-4pyuji",
+      "title": "Chemical Kinetics",
+      "description": "",
+      "teacherName": "VidyaSetu Faculty",
+      "language": "en",
+      "tags": [],
+      "boardId": "board-cbse",
+      "classLevel": 12,
+      "streamId": "board-cbse-12-science",
+      "subjectId": "sub-chem",
+      "chapterId": "ch-4",
+      "orderIndex": 1,
+      "playlistIds": [],
+      "storageProvider": "firestore_chunked",
+      "originalAssetId": "ast_vid_03",
+      "fileName": "kinetics.mp4",
+      "mimeType": "video/mp4",
+      "cloudinaryPublicId": "vidyasetu/video/2026/ast_vid_03",
+      "originalPlaybackUrl": "/api/files/ast_vid_03",
+      "renditions": [],
+      "thumbnailUrl": "",
+      "subtitles": [],
+      "technical": {
+        "durationSeconds": 305,
+        "width": 1920,
+        "height": 1080,
+        "resolutionLabel": "1080p Full HD",
+        "fileSizeBytes": 12000000,
+        "aspectRatio": "16:9",
+        "hasAudio": true,
+        "format": "mp4"
+      },
+      "processingState": "failed",
+      "status": "draft",
+      "accessLevel": "logged_in_students",
+      "viewCount": 1,
+      "uniqueViewerCount": 1,
+      "totalWatchSeconds": 0,
+      "completionCount": 0,
+      "bufferingEvents": 0,
+      "playbackErrors": 0,
+      "uploadedByUid": "admin-1",
+      "uploadedAt": "2026-12-17T12:29:13.912Z",
+      "updatedAt": "2026-12-17T12:29:13.914Z",
+      "lastError": "Cancelled by administrator."
+    }
+  ],
+  "playlists": [],
+  "images": [],
+  "jobs": [
+    {
+      "id": "vjob-proc-msoi27",
+      "videoId": "vid-lesson-4pyuji",
+      "videoTitle": "Chemical Kinetics",
+      "state": "failed",
+      "provider": "backend",
+      "startedAt": "2026-12-17T12:29:13.912Z",
+      "sourceUrl": "/api/files/ast_vid_03",
+      "outputRenditions": [],
+      "thumbnailGenerated": false,
+      "retryCount": 0,
+      "stages": [
+        {
+          "stage": "uploaded",
+          "status": "completed",
+          "timestamp": "2026-12-17T12:29:13.913Z"
+        },
+        {
+          "stage": "validating",
+          "status": "pending"
+        },
+        {
+          "stage": "queued",
+          "status": "pending"
+        },
+        {
+          "stage": "processing",
+          "status": "pending"
+        },
+        {
+          "stage": "generating_thumbnail",
+          "status": "pending"
+        },
+        {
+          "stage": "generating_playback_versions",
+          "status": "pending"
+        },
+        {
+          "stage": "ready",
+          "status": "pending"
+        }
+      ],
+      "errorMessage": "Cancelled by administrator.",
+      "completedAt": "2026-12-17T12:29:13.913Z",
+      "webhookVerified": true,
+      "webhookEventAt": "2026-12-17T12:29:13.914Z"
+    }
+  ],
+  "qualityConfig": {
+    "defaultQualityPolicy": "auto",
+    "adaptiveStreamingEnabled": true,
+    "allowManualQualitySelection": true,
+    "autoGenerateThumbnails": true,
+    "maxProcessingResolution": "1080p",
+    "targetRenditions": [
+      "144p",
+      "240p",
+      "360p",
+      "480p",
+      "720p",
+      "1080p"
+    ],
+    "supportedFormats": [
+      "mp4",
+      "webm",
+      "mov",
+      "hls",
+      "dash"
+    ],
+    "retryPolicyMaxAttempts": 3,
+    "rememberStudentPreferences": true,
+    "updatedAt": "2026-12-17T12:29:13.892Z",
+    "updatedByUid": "system"
+  },
+  "watchProgress": [
+    {
+      "id": "stu-1_vid-lesson-4pyuji",
+      "studentId": "stu-1",
+      "videoId": "vid-lesson-4pyuji",
+      "lastPositionSeconds": 145,
+      "totalDurationSeconds": 300,
+      "watchPercentage": 48,
+      "completed": false,
+      "lastQualityUsed": "720p",
+      "playbackSpeedUsed": 1.25,
+      "lastWatchedAt": "2026-12-17T12:29:13.914Z"
+    }
+  ],
+  "analyticsEvents": [
+    {
+      "id": "vev-view-start-ngm4af",
+      "videoId": "vid-lesson-4pyuji",
+      "studentId": "stu-1",
+      "eventType": "view_start",
+      "positionSeconds": 0,
+      "durationSeconds": 300,
+      "createdAt": "2026-12-17T12:29:13.913Z"
+    },
+    {
+      "id": "vev-view-start-g4uvuf",
+      "videoId": "vid-lesson-4pyuji",
+      "studentId": "stu-1",
+      "eventType": "view_start",
+      "positionSeconds": 0,
+      "durationSeconds": 300,
+      "createdAt": "2026-12-17T12:29:13.913Z"
+    }
+  ],
+  "issueReports": [],
+  "recentViewerTimestamps": {
+    "stu-1:vid-lesson-4pyuji": "2026-12-17T12:29:13.913Z"
+  }
+}

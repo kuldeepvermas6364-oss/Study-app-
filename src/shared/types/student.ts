@@ -47,6 +47,7 @@ export type BookmarkResourceType =
   | 'pyq'
   | 'paper'
   | 'audio'
+  | 'video'
   | 'pdf'
   | 'pdf_page'
   | 'chapter'
