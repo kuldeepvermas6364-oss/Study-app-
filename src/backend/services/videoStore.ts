@@ -3,13 +3,14 @@
  * for VidyaSetu Video & Media Management Ecosystem
  *
  * Stores videos, playlists, media image assets, processing jobs,
- * quality configuration, watch progress, deduplicated telemetry,
- * and issue reports. Never fakes processing success or analytics metrics.
+ * full VideoSystemSettings, quality config, watch progress, deduplicated telemetry,
+ * issue reports, upload sessions, and immutable admin audit logs.
  */
 
 import fs from 'node:fs';
 import path from 'node:path';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
+import { ALLOWED_ADMIN_ROLES } from '../../shared/domain/rbac.ts';
 import {
   computeAspectRatioLabel,
   computeGenuineRenditionsForSource,
@@ -18,11 +19,22 @@ import {
   shouldCountAsNewView,
   validateVideoPublishReadiness,
 } from '../../shared/domain/videoEngine.ts';
+import {
+  computeVideoDeletionImpact,
+  sanitizeAuditMetadata,
+} from '../../shared/domain/videoSecurity.ts';
+import type { AdminRole } from '../../shared/types/academic.ts';
 import type {
+  CloudinaryInfrastructureSnapshot,
   ImageCropConfig,
   MediaImageRecord,
   PlaybackSpeedOption,
+  StudentVideoPlayerSettings,
   VideoAnalyticsEventRecord,
+  VideoAuditAction,
+  VideoAuditLogRecord,
+  VideoDeletionImpact,
+  VideoIntegrationHealthItem,
   VideoIssueReportRecord,
   VideoLessonRecord,
   VideoPlaylistRecord,
@@ -31,6 +43,9 @@ import type {
   VideoQualityConfig,
   VideoQualityLabel,
   VideoSubtitleTrack,
+  VideoSystemHealthSnapshot,
+  VideoSystemSettings,
+  VideoUploadSessionRecord,
   VideoWatchProgressRecord,
 } from '../../shared/types/video.ts';
 import {
@@ -46,10 +61,15 @@ interface VideoEcosystemStoreState {
   images: MediaImageRecord[];
   jobs: VideoProcessingJobRecord[];
   qualityConfig: VideoQualityConfig;
+  systemSettings: VideoSystemSettings;
   watchProgress: VideoWatchProgressRecord[];
   analyticsEvents: VideoAnalyticsEventRecord[];
   issueReports: VideoIssueReportRecord[];
+  auditLogs: VideoAuditLogRecord[];
+  uploadSessions: VideoUploadSessionRecord[];
+  idempotencyVideoMap: Record<string, string>; // key -> videoId
   recentViewerTimestamps: Record<string, string>; // key: `${studentId}:${videoId}` -> ISO
+  lastSchedulerTickAt?: string;
 }
 
 const DEFAULT_QUALITY_CONFIG: VideoQualityConfig = {
@@ -66,6 +86,136 @@ const DEFAULT_QUALITY_CONFIG: VideoQualityConfig = {
   updatedByUid: 'system',
 };
 
+export function createDefaultVideoSystemSettings(): VideoSystemSettings {
+  const now = new Date().toISOString();
+  return {
+    general: {
+      videoSystemEnabled: true,
+      defaultVisibility: 'logged_in_students',
+      defaultAutoplay: false,
+      defaultQualityPolicy: 'auto',
+      defaultThumbnailMode: 'auto_frame',
+      organizationGrouping: 'subject_chapter',
+      defaultSubtitleBehavior: 'off',
+      deletionPolicy: 'delete_with_cleanup',
+    },
+    upload: {
+      allowedFormats: ['mp4', 'webm', 'mov', 'm4v', 'mkv'],
+      maxUploadSizeMb: 100,
+      allowMultiUpload: true,
+      maxConcurrentUploadsPerAdmin: 5,
+      chunkedUploadEnabled: true,
+      duplicateDetectionEnabled: true,
+      allowedUploadRoles: [
+        'super_admin',
+        'admin',
+        'content_manager',
+        'content_admin',
+        'video_manager',
+        'editor',
+      ],
+    },
+    storage: {
+      primaryProvider: 'cloudinary',
+      cloudinaryFolderPrefix: 'vidyasetu',
+      storageAlertThresholdPercent: 85,
+      cleanupUnusedMediaOnDelete: true,
+      videoFolderPattern: 'vidyasetu/video/{year}',
+      imageFolderPattern: 'vidyasetu/image/{year}',
+      preferCloudinaryCdn: true,
+      fallbackFirestoreChunked: true,
+    },
+    processing: {
+      autoStartOnUpload: true,
+      autoGenerateThumbnails: true,
+      retryMaxAttempts: 3,
+      alertOnFailureCountThreshold: 3,
+      targetRenditions: ['144p', '240p', '360p', '480p', '720p', '1080p'],
+    },
+    quality: {
+      defaultQualityPolicy: 'auto',
+      adaptiveStreamingEnabled: true,
+      allowManualQualitySelection: true,
+      maxProcessingResolution: '1080p',
+      mobileQualityCeiling: '720p',
+      lowBandwidthPolicy: 'downgrade_auto',
+      rememberStudentPreferences: true,
+    },
+    streaming: {
+      hlsEnabled: true,
+      dashEnabled: true,
+      signedStreamTokenTtlSeconds: 900,
+      requireSignedUrlsForRestricted: true,
+      httpRangeDeliveryEnabled: true,
+      preloadMode: 'metadata',
+      retryNetworkAttempts: 3,
+    },
+    player: {
+      allowedPlaybackSpeeds: [0.5, 0.75, 1, 1.25, 1.5, 1.75, 2],
+      enableFullscreen: true,
+      enablePictureInPicture: true,
+      enableKeyboardShortcuts: true,
+      enableTouchGestures: true,
+      autoHideControlsMs: 3000,
+      defaultLayout: 'standard',
+      autoplayNextInPlaylist: false,
+    },
+    thumbnails: {
+      autoGenerateFromFrame: true,
+      defaultAspectRatio: '16:9',
+      targetWidthPx: 1280,
+      targetHeightPx: 720,
+      cloudinaryAutoOptimize: true,
+      allowThumbnailReplacement: true,
+    },
+    subtitles: {
+      subtitlesEnabled: true,
+      supportedFormats: ['vtt', 'srt'],
+      availableLanguages: [
+        { code: 'en', label: 'English' },
+        { code: 'hi', label: 'Hindi' },
+      ],
+      defaultLanguageCode: 'en',
+      enableCaptionsByDefault: false,
+      allowEditorSubtitleUpload: true,
+    },
+    access: {
+      allowPublicCatalogBrowsing: true,
+      enforceStudentOnlyForProtected: true,
+      enforceClassRestrictions: true,
+      enforceStreamRestrictions: true,
+      enforceSubjectRestrictions: true,
+      defaultNewVideoVisibility: 'logged_in_students',
+    },
+    publishing: {
+      defaultPublishMode: 'instant',
+      requireReviewBeforePublish: false,
+      allowScheduledPublishingIst: true,
+      showUpcomingCountdownToStudents: true,
+      unpublishBehavior: 'hide_from_students',
+    },
+    analytics: {
+      viewDedupeWindowMinutes: 30,
+      watchHeartbeatIntervalSeconds: 10,
+      completionThresholdPercent: 92,
+      trackQualityAndBuffering: true,
+      eventRetentionDays: 180,
+      csvExportColumns: [
+        'Video ID',
+        'Title',
+        'Class',
+        'Subject ID',
+        'Views',
+        'Unique Viewers',
+        'Total Watch (s)',
+        'Completions',
+      ],
+    },
+    updatedAt: now,
+    updatedByUid: 'system',
+  };
+}
+
 const STORE_FILE_PATH = path.resolve(process.cwd(), 'data', 'vidyasetu-video-ecosystem.json');
 
 let loaded = false;
@@ -75,11 +225,145 @@ let state: VideoEcosystemStoreState = {
   images: [],
   jobs: [],
   qualityConfig: { ...DEFAULT_QUALITY_CONFIG },
+  systemSettings: createDefaultVideoSystemSettings(),
   watchProgress: [],
   analyticsEvents: [],
   issueReports: [],
+  auditLogs: [],
+  uploadSessions: [],
+  idempotencyVideoMap: {},
   recentViewerTimestamps: {},
 };
+
+function mergeSystemSettings(
+  base: VideoSystemSettings,
+  incoming?: Partial<VideoSystemSettings>
+): VideoSystemSettings {
+  if (!incoming) return base;
+  return {
+    general: { ...base.general, ...(incoming.general ?? {}) },
+    upload: {
+      ...base.upload,
+      ...(incoming.upload ?? {}),
+      allowedFormats:
+        Array.isArray(incoming.upload?.allowedFormats) && incoming.upload.allowedFormats.length > 0
+          ? incoming.upload.allowedFormats
+          : base.upload.allowedFormats,
+      maxUploadSizeMb:
+        typeof incoming.upload?.maxUploadSizeMb === 'number'
+          ? Math.max(1, Math.min(100, Math.round(incoming.upload.maxUploadSizeMb)))
+          : base.upload.maxUploadSizeMb,
+      maxConcurrentUploadsPerAdmin:
+        typeof incoming.upload?.maxConcurrentUploadsPerAdmin === 'number'
+          ? Math.max(1, Math.min(20, Math.round(incoming.upload.maxConcurrentUploadsPerAdmin)))
+          : base.upload.maxConcurrentUploadsPerAdmin,
+      allowedUploadRoles:
+        Array.isArray(incoming.upload?.allowedUploadRoles) && incoming.upload.allowedUploadRoles.length > 0
+          ? incoming.upload.allowedUploadRoles.filter((r): r is AdminRole => ALLOWED_ADMIN_ROLES.includes(r))
+          : base.upload.allowedUploadRoles,
+    },
+    storage: { ...base.storage, ...(incoming.storage ?? {}) },
+    processing: {
+      ...base.processing,
+      ...(incoming.processing ?? {}),
+      targetRenditions:
+        Array.isArray(incoming.processing?.targetRenditions) &&
+        incoming.processing.targetRenditions.length > 0
+          ? incoming.processing.targetRenditions
+          : base.processing.targetRenditions,
+      retryMaxAttempts:
+        typeof incoming.processing?.retryMaxAttempts === 'number'
+          ? Math.max(1, Math.min(5, Math.round(incoming.processing.retryMaxAttempts)))
+          : base.processing.retryMaxAttempts,
+      alertOnFailureCountThreshold:
+        typeof incoming.processing?.alertOnFailureCountThreshold === 'number'
+          ? Math.max(1, Math.min(50, Math.round(incoming.processing.alertOnFailureCountThreshold)))
+          : base.processing.alertOnFailureCountThreshold,
+    },
+    quality: { ...base.quality, ...(incoming.quality ?? {}) },
+    streaming: {
+      ...base.streaming,
+      ...(incoming.streaming ?? {}),
+      signedStreamTokenTtlSeconds:
+        typeof incoming.streaming?.signedStreamTokenTtlSeconds === 'number'
+          ? Math.max(60, Math.min(86_400, Math.round(incoming.streaming.signedStreamTokenTtlSeconds)))
+          : base.streaming.signedStreamTokenTtlSeconds,
+      retryNetworkAttempts:
+        typeof incoming.streaming?.retryNetworkAttempts === 'number'
+          ? Math.max(0, Math.min(6, Math.round(incoming.streaming.retryNetworkAttempts)))
+          : base.streaming.retryNetworkAttempts,
+    },
+    player: {
+      ...base.player,
+      ...(incoming.player ?? {}),
+      allowedPlaybackSpeeds:
+        Array.isArray(incoming.player?.allowedPlaybackSpeeds) &&
+        incoming.player.allowedPlaybackSpeeds.length > 0
+          ? incoming.player.allowedPlaybackSpeeds
+          : base.player.allowedPlaybackSpeeds,
+      autoHideControlsMs:
+        typeof incoming.player?.autoHideControlsMs === 'number'
+          ? Math.max(1000, Math.min(15000, Math.round(incoming.player.autoHideControlsMs)))
+          : base.player.autoHideControlsMs,
+    },
+    thumbnails: { ...base.thumbnails, ...(incoming.thumbnails ?? {}) },
+    subtitles: {
+      ...base.subtitles,
+      ...(incoming.subtitles ?? {}),
+      supportedFormats:
+        Array.isArray(incoming.subtitles?.supportedFormats) &&
+        incoming.subtitles.supportedFormats.length > 0
+          ? incoming.subtitles.supportedFormats
+          : base.subtitles.supportedFormats,
+      availableLanguages:
+        Array.isArray(incoming.subtitles?.availableLanguages) &&
+        incoming.subtitles.availableLanguages.length > 0
+          ? incoming.subtitles.availableLanguages
+          : base.subtitles.availableLanguages,
+    },
+    access: { ...base.access, ...(incoming.access ?? {}) },
+    publishing: { ...base.publishing, ...(incoming.publishing ?? {}) },
+    analytics: {
+      ...base.analytics,
+      ...(incoming.analytics ?? {}),
+      viewDedupeWindowMinutes:
+        typeof incoming.analytics?.viewDedupeWindowMinutes === 'number'
+          ? Math.max(1, Math.min(1440, Math.round(incoming.analytics.viewDedupeWindowMinutes)))
+          : base.analytics.viewDedupeWindowMinutes,
+      watchHeartbeatIntervalSeconds:
+        typeof incoming.analytics?.watchHeartbeatIntervalSeconds === 'number'
+          ? Math.max(5, Math.min(120, Math.round(incoming.analytics.watchHeartbeatIntervalSeconds)))
+          : base.analytics.watchHeartbeatIntervalSeconds,
+      completionThresholdPercent:
+        typeof incoming.analytics?.completionThresholdPercent === 'number'
+          ? Math.max(50, Math.min(100, Math.round(incoming.analytics.completionThresholdPercent)))
+          : base.analytics.completionThresholdPercent,
+      eventRetentionDays:
+        typeof incoming.analytics?.eventRetentionDays === 'number'
+          ? Math.max(7, Math.min(730, Math.round(incoming.analytics.eventRetentionDays)))
+          : base.analytics.eventRetentionDays,
+    },
+    updatedAt: incoming.updatedAt || base.updatedAt,
+    updatedByUid: incoming.updatedByUid || base.updatedByUid,
+  };
+}
+
+function syncQualityConfigFromSystemSettings(): void {
+  const s = state.systemSettings;
+  state.qualityConfig = {
+    ...state.qualityConfig,
+    defaultQualityPolicy: s.quality.defaultQualityPolicy,
+    adaptiveStreamingEnabled: s.quality.adaptiveStreamingEnabled,
+    allowManualQualitySelection: s.quality.allowManualQualitySelection,
+    autoGenerateThumbnails: s.processing.autoGenerateThumbnails,
+    maxProcessingResolution: s.quality.maxProcessingResolution,
+    targetRenditions: s.processing.targetRenditions,
+    retryPolicyMaxAttempts: s.processing.retryMaxAttempts,
+    rememberStudentPreferences: s.quality.rememberStudentPreferences,
+    updatedAt: s.updatedAt,
+    updatedByUid: s.updatedByUid,
+  };
+}
 
 function ensureLoaded(): void {
   if (loaded) return;
@@ -89,6 +373,7 @@ function ensureLoaded(): void {
       const raw = fs.readFileSync(STORE_FILE_PATH, 'utf8');
       if (raw.trim()) {
         const parsed = JSON.parse(raw) as Partial<VideoEcosystemStoreState>;
+        const defaults = createDefaultVideoSystemSettings();
         state = {
           videos: Array.isArray(parsed.videos) ? parsed.videos : [],
           playlists: Array.isArray(parsed.playlists) ? parsed.playlists : [],
@@ -97,13 +382,22 @@ function ensureLoaded(): void {
           qualityConfig: parsed.qualityConfig
             ? { ...DEFAULT_QUALITY_CONFIG, ...parsed.qualityConfig }
             : { ...DEFAULT_QUALITY_CONFIG },
+          systemSettings: mergeSystemSettings(defaults, parsed.systemSettings),
           watchProgress: Array.isArray(parsed.watchProgress) ? parsed.watchProgress : [],
           analyticsEvents: Array.isArray(parsed.analyticsEvents) ? parsed.analyticsEvents : [],
           issueReports: Array.isArray(parsed.issueReports) ? parsed.issueReports : [],
+          auditLogs: Array.isArray(parsed.auditLogs) ? parsed.auditLogs : [],
+          uploadSessions: Array.isArray(parsed.uploadSessions) ? parsed.uploadSessions : [],
+          idempotencyVideoMap:
+            parsed.idempotencyVideoMap && typeof parsed.idempotencyVideoMap === 'object'
+              ? parsed.idempotencyVideoMap
+              : {},
           recentViewerTimestamps:
             parsed.recentViewerTimestamps && typeof parsed.recentViewerTimestamps === 'object'
               ? parsed.recentViewerTimestamps
               : {},
+          lastSchedulerTickAt:
+            typeof parsed.lastSchedulerTickAt === 'string' ? parsed.lastSchedulerTickAt : undefined,
         };
       }
     }
@@ -120,7 +414,7 @@ function flushToDisk(): void {
     }
     fs.writeFileSync(STORE_FILE_PATH, JSON.stringify(state, null, 2), 'utf8');
   } catch {
-    // Safe fallback for read-only serverless environments
+    // Safe fallback for read-only environments
   }
 }
 
@@ -132,10 +426,15 @@ export function __resetVideoStoreForTests(): void {
     images: [],
     jobs: [],
     qualityConfig: { ...DEFAULT_QUALITY_CONFIG },
+    systemSettings: createDefaultVideoSystemSettings(),
     watchProgress: [],
     analyticsEvents: [],
     issueReports: [],
+    auditLogs: [],
+    uploadSessions: [],
+    idempotencyVideoMap: {},
     recentViewerTimestamps: {},
+    lastSchedulerTickAt: undefined,
   };
 }
 
@@ -168,9 +467,252 @@ export function updateVideoQualityConfig(
     updatedByUid: adminUid,
   };
   state.qualityConfig = next;
+  // Sync into systemSettings cleanly
+  state.systemSettings = mergeSystemSettings(state.systemSettings, {
+    quality: {
+      ...state.systemSettings.quality,
+      defaultQualityPolicy: next.defaultQualityPolicy,
+      adaptiveStreamingEnabled: next.adaptiveStreamingEnabled,
+      allowManualQualitySelection: next.allowManualQualitySelection,
+      maxProcessingResolution: next.maxProcessingResolution,
+      rememberStudentPreferences: next.rememberStudentPreferences,
+    },
+    processing: {
+      ...state.systemSettings.processing,
+      autoGenerateThumbnails: next.autoGenerateThumbnails,
+      targetRenditions: next.targetRenditions,
+      retryMaxAttempts: next.retryPolicyMaxAttempts,
+    },
+    general: {
+      ...state.systemSettings.general,
+      defaultQualityPolicy: next.defaultQualityPolicy,
+    },
+    updatedAt: next.updatedAt,
+    updatedByUid: adminUid,
+  });
   flushToDisk();
   return next;
 }
+
+export function getVideoSystemSettings(): VideoSystemSettings {
+  ensureLoaded();
+  return structuredClone(state.systemSettings);
+}
+
+export function updateVideoSystemSettings(
+  patch: Partial<VideoSystemSettings>,
+  adminUid: string
+): VideoSystemSettings {
+  ensureLoaded();
+  const next = mergeSystemSettings(state.systemSettings, {
+    ...patch,
+    updatedAt: new Date().toISOString(),
+    updatedByUid: adminUid,
+  });
+  state.systemSettings = next;
+  syncQualityConfigFromSystemSettings();
+  flushToDisk();
+  return structuredClone(next);
+}
+
+export function buildStudentPlayerSettingsPayload(): StudentVideoPlayerSettings {
+  ensureLoaded();
+  const s = state.systemSettings;
+  return {
+    defaultQualityPolicy: s.quality.defaultQualityPolicy,
+    adaptiveStreamingEnabled: s.quality.adaptiveStreamingEnabled,
+    allowManualQualitySelection: s.quality.allowManualQualitySelection,
+    rememberStudentPreferences: s.quality.rememberStudentPreferences,
+    mobileQualityCeiling: s.quality.mobileQualityCeiling,
+    lowBandwidthPolicy: s.quality.lowBandwidthPolicy,
+    hlsEnabled: s.streaming.hlsEnabled,
+    preloadMode: s.streaming.preloadMode,
+    retryNetworkAttempts: s.streaming.retryNetworkAttempts,
+    allowedPlaybackSpeeds: [...s.player.allowedPlaybackSpeeds],
+    enableFullscreen: s.player.enableFullscreen,
+    enablePictureInPicture: s.player.enablePictureInPicture,
+    enableKeyboardShortcuts: s.player.enableKeyboardShortcuts,
+    enableTouchGestures: s.player.enableTouchGestures,
+    autoHideControlsMs: s.player.autoHideControlsMs,
+    defaultLayout: s.player.defaultLayout,
+    autoplayNextInPlaylist: s.player.autoplayNextInPlaylist,
+    defaultAutoplay: s.general.defaultAutoplay,
+    defaultSubtitleBehavior: s.general.defaultSubtitleBehavior,
+    defaultSubtitleLanguage: s.subtitles.defaultLanguageCode,
+    enableCaptionsByDefault:
+      s.subtitles.subtitlesEnabled &&
+      (s.subtitles.enableCaptionsByDefault ||
+        s.general.defaultSubtitleBehavior !== 'off'),
+    completionThresholdPercent: s.analytics.completionThresholdPercent,
+    watchHeartbeatIntervalSeconds: s.analytics.watchHeartbeatIntervalSeconds,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Audit Logging (Part 15.6)
+// ---------------------------------------------------------------------------
+
+export function appendVideoAuditLog(params: {
+  adminUid: string;
+  adminEmail: string;
+  role: AdminRole;
+  action: VideoAuditAction;
+  resourceType: VideoAuditLogRecord['resourceType'];
+  resourceId: string;
+  result: VideoAuditLogRecord['result'];
+  summary: string;
+  metadata?: Record<string, unknown>;
+}): VideoAuditLogRecord {
+  ensureLoaded();
+  const record: VideoAuditLogRecord = {
+    id: createSafeId('vaud', params.action),
+    adminUid: params.adminUid || 'system',
+    adminEmail: (params.adminEmail || 'system@vidyasetu.internal').slice(0, 160),
+    role: params.role,
+    action: params.action,
+    resourceType: params.resourceType,
+    resourceId: (params.resourceId || 'global').slice(0, 128),
+    timestamp: new Date().toISOString(),
+    result: params.result,
+    summary: params.summary.slice(0, 400),
+    metadata: sanitizeAuditMetadata(params.metadata),
+  };
+  state.auditLogs.unshift(record);
+  if (state.auditLogs.length > 2500) {
+    state.auditLogs.length = 2500;
+  }
+  flushToDisk();
+  return record;
+}
+
+export function listVideoAuditLogs(filters?: {
+  action?: VideoAuditAction;
+  resourceType?: VideoAuditLogRecord['resourceType'];
+  result?: VideoAuditLogRecord['result'];
+  search?: string;
+  limit?: number;
+}): VideoAuditLogRecord[] {
+  ensureLoaded();
+  let list = state.auditLogs;
+  if (filters?.action) list = list.filter((l) => l.action === filters.action);
+  if (filters?.resourceType) list = list.filter((l) => l.resourceType === filters.resourceType);
+  if (filters?.result) list = list.filter((l) => l.result === filters.result);
+  if (filters?.search) {
+    const q = filters.search.trim().toLowerCase();
+    list = list.filter(
+      (l) =>
+        l.summary.toLowerCase().includes(q) ||
+        l.adminEmail.toLowerCase().includes(q) ||
+        l.resourceId.toLowerCase().includes(q) ||
+        l.action.toLowerCase().includes(q)
+    );
+  }
+  const lim = Math.max(1, Math.min(500, filters?.limit ?? 150));
+  return list.slice(0, lim);
+}
+
+// ---------------------------------------------------------------------------
+// Upload Sessions & Idempotency (Part 15.3 & 15.7)
+// ---------------------------------------------------------------------------
+
+export function countActiveUploadSessionsForAdmin(adminUid: string): number {
+  ensureLoaded();
+  const nowMs = Date.now();
+  return state.uploadSessions.filter(
+    (s) =>
+      s.adminUid === adminUid &&
+      (s.status === 'signed' || s.status === 'uploading') &&
+      new Date(s.expiresAt).getTime() > nowMs
+  ).length;
+}
+
+export function createUploadSession(params: {
+  assetId: string;
+  kind: 'video' | 'image';
+  fileName: string;
+  byteSize: number;
+  adminUid: string;
+  mode: 'cloudinary' | 'firestore_chunked';
+  idempotencyKey?: string;
+}): VideoUploadSessionRecord {
+  ensureLoaded();
+  if (params.idempotencyKey) {
+    const existing = state.uploadSessions.find(
+      (s) =>
+        s.idempotencyKey === params.idempotencyKey &&
+        s.adminUid === params.adminUid &&
+        s.status !== 'cancelled' &&
+        s.status !== 'expired'
+    );
+    if (existing) return existing;
+  }
+
+  const now = new Date();
+  const session: VideoUploadSessionRecord = {
+    sessionId: createSafeId('upsess', params.kind),
+    idempotencyKey: params.idempotencyKey?.slice(0, 128),
+    assetId: params.assetId,
+    kind: params.kind,
+    fileName: params.fileName.slice(0, 200),
+    byteSize: Math.max(1, Math.round(params.byteSize)),
+    adminUid: params.adminUid,
+    status: 'signed',
+    mode: params.mode,
+    createdAt: now.toISOString(),
+    updatedAt: now.toISOString(),
+    expiresAt: new Date(now.getTime() + 60 * 60 * 1000).toISOString(),
+  };
+  state.uploadSessions.unshift(session);
+  if (state.uploadSessions.length > 500) state.uploadSessions.length = 500;
+  flushToDisk();
+  return session;
+}
+
+export function cancelUploadSession(
+  sessionId: string,
+  adminUid: string
+): VideoUploadSessionRecord | null {
+  ensureLoaded();
+  const session = state.uploadSessions.find((s) => s.sessionId === sessionId);
+  if (!session) return null;
+  if (session.status === 'registered') return session;
+  session.status = 'cancelled';
+  session.updatedAt = new Date().toISOString();
+  void adminUid;
+  flushToDisk();
+  return session;
+}
+
+export function markUploadSessionRegistered(
+  sessionId: string | undefined,
+  videoId: string
+): void {
+  if (!sessionId) return;
+  ensureLoaded();
+  const session = state.uploadSessions.find((s) => s.sessionId === sessionId);
+  if (session) {
+    session.status = 'registered';
+    session.videoId = videoId;
+    session.updatedAt = new Date().toISOString();
+    flushToDisk();
+  }
+}
+
+export function findVideoByIdempotencyKey(idempotencyKey: string): VideoLessonRecord | null {
+  ensureLoaded();
+  const videoId = state.idempotencyVideoMap[idempotencyKey];
+  if (!videoId) return null;
+  return state.videos.find((v) => v.id === videoId) ?? null;
+}
+
+export function listUploadSessions(limit = 50): VideoUploadSessionRecord[] {
+  ensureLoaded();
+  return state.uploadSessions.slice(0, limit);
+}
+
+// ---------------------------------------------------------------------------
+// Core Queries
+// ---------------------------------------------------------------------------
 
 export function listAllVideos(): VideoLessonRecord[] {
   ensureLoaded();
@@ -284,6 +826,7 @@ function updateJobStage(
 
 export function registerUploadedVideoAndQueueProcessing(params: {
   id?: string;
+  idempotencyKey?: string;
   title: string;
   description?: string;
   teacherName?: string;
@@ -310,8 +853,31 @@ export function registerUploadedVideoAndQueueProcessing(params: {
   codec?: string;
   bitrateKbps?: number;
   uploadedByUid: string;
-}): { video: VideoLessonRecord; job: VideoProcessingJobRecord } {
+}): { video: VideoLessonRecord; job: VideoProcessingJobRecord; deduplicated?: boolean } {
   ensureLoaded();
+
+  if (params.idempotencyKey) {
+    const existingVid = findVideoByIdempotencyKey(params.idempotencyKey);
+    if (existingVid) {
+      const existingJob =
+        state.jobs.find((j) => j.videoId === existingVid.id) ??
+        ({
+          id: createSafeId('vjob', 'proc'),
+          videoId: existingVid.id,
+          videoTitle: existingVid.title,
+          state: existingVid.processingState,
+          provider: existingVid.storageProvider === 'cloudinary' ? 'cloudinary' : 'backend',
+          startedAt: existingVid.uploadedAt,
+          sourceUrl: existingVid.originalPlaybackUrl,
+          outputRenditions: existingVid.renditions.map((r) => r.quality),
+          thumbnailGenerated: Boolean(existingVid.thumbnailUrl),
+          retryCount: 0,
+          stages: createInitialPipelineStages(),
+        } satisfies VideoProcessingJobRecord);
+      return { video: existingVid, job: existingJob, deduplicated: true };
+    }
+  }
+
   const now = new Date().toISOString();
   const videoId = params.id || createSafeId('vid', 'lesson');
   const w = params.width && params.width > 0 ? Math.round(params.width) : 1280;
@@ -357,7 +923,7 @@ export function registerUploadedVideoAndQueueProcessing(params: {
     },
     processingState: 'uploaded',
     status: 'processing',
-    accessLevel: 'logged_in_students',
+    accessLevel: state.systemSettings.access.defaultNewVideoVisibility || 'logged_in_students',
     viewCount: 0,
     uniqueViewerCount: 0,
     totalWatchSeconds: 0,
@@ -385,15 +951,14 @@ export function registerUploadedVideoAndQueueProcessing(params: {
 
   state.videos.unshift(video);
   state.jobs.unshift(job);
+  if (params.idempotencyKey) {
+    state.idempotencyVideoMap[params.idempotencyKey.slice(0, 128)] = video.id;
+  }
   flushToDisk();
 
   return { video, job };
 }
 
-/**
- * Executes genuine backend media validation, Cloudinary resource introspection,
- * real thumbnail URL verification, and non-upscaled playback rendition compilation.
- */
 export async function executeVideoProcessingPipeline(params: {
   videoId: string;
   jobId: string;
@@ -407,9 +972,9 @@ export async function executeVideoProcessingPipeline(params: {
   const startedMs = Date.now();
   const fetchFn = params.fetchImpl ?? fetch;
   const qCfg = state.qualityConfig;
+  const sysCfg = state.systemSettings;
 
   try {
-    // Stage 1: Validating
     updateJobStage(job, 'validating', 'active', 'Validating stream URL and MIME metadata');
     video.processingState = 'validating';
     flushToDisk();
@@ -418,7 +983,6 @@ export async function executeVideoProcessingPipeline(params: {
       throw new Error('Missing playback URL after upload registration.');
     }
 
-    // Verify remote URL reachability when Cloudinary / external HTTPS
     if (video.originalPlaybackUrl.startsWith('https://')) {
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8_000);
@@ -438,7 +1002,6 @@ export async function executeVideoProcessingPipeline(params: {
     }
     updateJobStage(job, 'validating', 'completed', 'Source stream verified');
 
-    // Stage 2: Queued -> Processing & Metadata Extraction
     updateJobStage(job, 'queued', 'completed', 'Dispatched to processing worker');
     updateJobStage(job, 'processing', 'active', 'Inspecting technical video & audio streams');
     video.processingState = 'processing';
@@ -471,18 +1034,17 @@ export async function executeVideoProcessingPipeline(params: {
       `${video.technical.width}x${video.technical.height} (${video.technical.resolutionLabel}), ${video.technical.durationSeconds}s`
     );
 
-    // Stage 3: Generating Thumbnail
     updateJobStage(job, 'generating_thumbnail', 'active', 'Generating thumbnail frame');
     video.processingState = 'generating_thumbnail';
     flushToDisk();
 
-    if (!video.thumbnailUrl && qCfg.autoGenerateThumbnails) {
+    if (!video.thumbnailUrl && (qCfg.autoGenerateThumbnails || sysCfg.thumbnails.autoGenerateFromFrame)) {
       if (video.storageProvider === 'cloudinary' && video.cloudinaryPublicId) {
         const thumbUrl = buildCloudinaryVideoTransformUrl({
           publicId: video.cloudinaryPublicId,
           thumbnailFrame: true,
-          width: 1280,
-          height: 720,
+          width: sysCfg.thumbnails.targetWidthPx || 1280,
+          height: sysCfg.thumbnails.targetHeightPx || 720,
         });
         if (thumbUrl) {
           video.thumbnailUrl = thumbUrl;
@@ -499,7 +1061,6 @@ export async function executeVideoProcessingPipeline(params: {
       job.thumbnailGenerated ? 'Thumbnail frame ready' : 'Awaiting custom thumbnail'
     );
 
-    // Stage 4: Generating Non-Upscaled Playback Renditions + Adaptive HLS/DASH if supported
     updateJobStage(
       job,
       'generating_playback_versions',
@@ -529,18 +1090,23 @@ export async function executeVideoProcessingPipeline(params: {
 
     video.renditions = renditions;
     if (useCloudinaryTransforms && qCfg.adaptiveStreamingEnabled) {
-      video.hlsUrl =
-        buildCloudinaryVideoTransformUrl({
-          publicId: video.cloudinaryPublicId!,
-          format: 'm3u8',
-          streamingProfile: true,
-        }) || undefined;
-      video.dashUrl =
-        buildCloudinaryVideoTransformUrl({
-          publicId: video.cloudinaryPublicId!,
-          format: 'mpd',
-          streamingProfile: true,
-        }) || undefined;
+      video.hlsUrl = sysCfg.streaming.hlsEnabled
+        ? buildCloudinaryVideoTransformUrl({
+            publicId: video.cloudinaryPublicId!,
+            format: 'm3u8',
+            streamingProfile: true,
+          }) || undefined
+        : undefined;
+      video.dashUrl = sysCfg.streaming.dashEnabled
+        ? buildCloudinaryVideoTransformUrl({
+            publicId: video.cloudinaryPublicId!,
+            format: 'mpd',
+            streamingProfile: true,
+          }) || undefined
+        : undefined;
+    } else {
+      video.hlsUrl = undefined;
+      video.dashUrl = undefined;
     }
     job.outputRenditions = renditions.map((r) => r.quality);
     updateJobStage(
@@ -550,7 +1116,6 @@ export async function executeVideoProcessingPipeline(params: {
       `${renditions.length} authentic rendition(s): ${renditions.map((r) => r.quality).join(', ')}`
     );
 
-    // Final Ready state
     video.processingState = 'ready';
     video.status = video.status === 'published' ? 'published' : 'ready_for_review';
     video.lastError = undefined;
@@ -591,6 +1156,12 @@ export async function retryProcessingJob(
   ensureLoaded();
   const job = state.jobs.find((j) => j.id === jobId);
   if (!job) return null;
+  const maxRetries = state.systemSettings.processing.retryMaxAttempts || 3;
+  if (job.retryCount >= maxRetries) {
+    job.errorMessage = `Max retry attempts (${maxRetries}) reached in Processing Settings.`;
+    flushToDisk();
+    return job;
+  }
   job.retryCount += 1;
   job.errorMessage = undefined;
   job.completedAt = undefined;
@@ -707,12 +1278,37 @@ export function transitionVideoPublishStatus(params: {
   targetStatus: VideoLessonRecord['status'];
   scheduledForUtc?: string;
   scheduledIstLabel?: string;
+  reviewApproved?: boolean;
 }): { ok: boolean; video?: VideoLessonRecord; error?: string; reasons?: string[] } {
   ensureLoaded();
   const video = state.videos.find((v) => v.id === params.videoId);
   if (!video) return { ok: false, error: 'Video lesson not found.' };
 
   if (params.targetStatus === 'published' || params.targetStatus === 'scheduled') {
+    if (
+      state.systemSettings.publishing.requireReviewBeforePublish &&
+      video.status === 'draft' &&
+      !params.reviewApproved
+    ) {
+      return {
+        ok: false,
+        error:
+          'Publish Workflow Policy requires moving draft videos to "ready_for_review" before publishing.',
+        reasons: ['Draft video must pass review stage first.'],
+      };
+    }
+
+    if (
+      params.targetStatus === 'scheduled' &&
+      !state.systemSettings.publishing.allowScheduledPublishingIst
+    ) {
+      return {
+        ok: false,
+        error: 'Scheduled IST publishing is disabled in Admin Video Settings.',
+        reasons: ['Scheduled publishing disabled in system settings.'],
+      };
+    }
+
     const check = validateVideoPublishReadiness(video);
     if (!check.ready) {
       return {
@@ -738,20 +1334,76 @@ export function transitionVideoPublishStatus(params: {
   return { ok: true, video };
 }
 
-export function deleteVideoRecord(videoId: string): boolean {
+export function getVideoDeletionImpactSummary(videoId: string): VideoDeletionImpact | null {
+  ensureLoaded();
+  const video = state.videos.find((v) => v.id === videoId);
+  if (!video) return null;
+  return computeVideoDeletionImpact({
+    video,
+    playlists: state.playlists,
+    images: state.images,
+    progressList: state.watchProgress,
+    jobs: state.jobs,
+    deletionPolicy: state.systemSettings.general.deletionPolicy,
+  });
+}
+
+export function deleteVideoRecord(
+  videoId: string,
+  options?: { forceArchiveOverride?: boolean }
+): boolean {
   ensureLoaded();
   const idx = state.videos.findIndex((v) => v.id === videoId);
   if (idx === -1) return false;
   state.videos.splice(idx, 1);
-  // Remove references from playlists & image usage
+
   for (const pl of state.playlists) {
     pl.videoIds = pl.videoIds.filter((id) => id !== videoId);
   }
   for (const img of state.images) {
     img.usageVideoIds = img.usageVideoIds.filter((id) => id !== videoId);
   }
+  state.watchProgress = state.watchProgress.filter((p) => p.videoId !== videoId);
+  state.jobs = state.jobs.filter((j) => j.videoId !== videoId);
+  for (const [k, vid] of Object.entries(state.idempotencyVideoMap)) {
+    if (vid === videoId) delete state.idempotencyVideoMap[k];
+  }
+  void options;
   flushToDisk();
   return true;
+}
+
+export function safeDeleteVideoWithPolicy(
+  videoId: string,
+  options?: { archiveOnly?: boolean }
+): {
+  ok: boolean;
+  archivedOnly?: boolean;
+  impact?: VideoDeletionImpact;
+  error?: string;
+} {
+  ensureLoaded();
+  const video = state.videos.find((v) => v.id === videoId);
+  if (!video) return { ok: false, error: 'Video lesson not found.' };
+
+  const impact = getVideoDeletionImpactSummary(videoId)!;
+  if (options?.archiveOnly || impact.requiresArchiveFirst) {
+    if (options?.archiveOnly) {
+      video.status = 'archived';
+      video.updatedAt = new Date().toISOString();
+      flushToDisk();
+      return { ok: true, archivedOnly: true, impact };
+    }
+    return {
+      ok: false,
+      impact,
+      error:
+        'Safe Deletion Policy is set to "Archive First". Archive this video first before permanent removal.',
+    };
+  }
+
+  deleteVideoRecord(videoId);
+  return { ok: true, impact };
 }
 
 export function addOrUpdateSubtitleTrack(
@@ -770,6 +1422,18 @@ export function addOrUpdateSubtitleTrack(
   ensureLoaded();
   const video = state.videos.find((v) => v.id === videoId);
   if (!video) return { ok: false, error: 'Video lesson not found.' };
+
+  const ext = input.fileName.trim().split('.').pop()?.toLowerCase();
+  if (
+    ext &&
+    (ext === 'vtt' || ext === 'srt') &&
+    !state.systemSettings.subtitles.supportedFormats.includes(ext)
+  ) {
+    return {
+      ok: false,
+      error: `Subtitle format ".${ext}" is disabled in Subtitle Settings.`,
+    };
+  }
 
   const parsed = convertSrtToVtt(input.rawContent);
   if (!parsed.vttText || parsed.vttText.length < 10) {
@@ -874,7 +1538,6 @@ export function upsertPlaylistRecord(
     state.playlists.unshift(saved);
   }
 
-  // Synchronize video.playlistIds links
   const videoSet = new Set(saved.videoIds);
   for (const v of state.videos) {
     const hasLink = v.playlistIds.includes(saved.id);
@@ -921,8 +1584,11 @@ export function upsertMediaImageRecord(
         yPercent: input.cropConfig.yPercent,
         widthPercent: input.cropConfig.widthPercent,
         heightPercent: input.cropConfig.heightPercent,
-        targetWidth: 1280,
-        targetHeight: input.cropConfig.aspectRatio === '16:9' ? 720 : undefined,
+        targetWidth: state.systemSettings.thumbnails.targetWidthPx || 1280,
+        targetHeight:
+          input.cropConfig.aspectRatio === '16:9'
+            ? state.systemSettings.thumbnails.targetHeightPx || 720
+            : undefined,
       }) || croppedUrl;
   }
 
@@ -965,14 +1631,14 @@ export function applyImageCropNonDestructive(
 
   img.cropConfig = cropConfig;
   if (img.storageProvider === 'cloudinary' && img.cloudinaryPublicId) {
-    const targetW = 1280;
+    const targetW = state.systemSettings.thumbnails.targetWidthPx || 1280;
     const targetH =
       cropConfig.aspectRatio === '16:9'
-        ? 720
+        ? state.systemSettings.thumbnails.targetHeightPx || 720
         : cropConfig.aspectRatio === '4:3'
-        ? 960
+        ? Math.round((targetW * 3) / 4)
         : cropConfig.aspectRatio === '1:1'
-        ? 1280
+        ? targetW
         : undefined;
     img.croppedPreviewUrl =
       buildCloudinaryImageCropUrl({
@@ -1005,6 +1671,9 @@ export function assignMediaImageToTarget(params: {
   if (params.targetType === 'video') {
     const vid = state.videos.find((v) => v.id === params.targetId);
     if (!vid) return { ok: false, error: 'Video not found.' };
+    if (vid.thumbnailUrl && !state.systemSettings.thumbnails.allowThumbnailReplacement) {
+      return { ok: false, error: 'Thumbnail replacement is locked in Thumbnail Settings.' };
+    }
     vid.thumbnailUrl = chosenUrl;
     vid.thumbnailAssetId = img.assetId;
     vid.updatedAt = new Date().toISOString();
@@ -1026,6 +1695,20 @@ export function deleteMediaImageRecord(imageId: string): boolean {
   ensureLoaded();
   const idx = state.images.findIndex((i) => i.id === imageId);
   if (idx === -1) return false;
+  const img = state.images[idx];
+  // Clear linked thumbnail references cleanly if deleted
+  for (const vid of state.videos) {
+    if (vid.thumbnailAssetId === img.assetId) {
+      vid.thumbnailAssetId = undefined;
+      vid.thumbnailUrl = '';
+    }
+  }
+  for (const pl of state.playlists) {
+    if (pl.thumbnailAssetId === img.assetId) {
+      pl.thumbnailAssetId = undefined;
+      pl.thumbnailUrl = '';
+    }
+  }
   state.images.splice(idx, 1);
   flushToDisk();
   return true;
@@ -1048,7 +1731,8 @@ export function saveStudentVideoProgress(params: {
   const duration = Math.max(1, Math.round(params.totalDurationSeconds || video.technical.durationSeconds || 1));
   const position = Math.max(0, Math.min(duration, Math.round(params.lastPositionSeconds)));
   const pct = Math.min(100, Math.round((position / duration) * 100));
-  const isCompleted = Boolean(params.completed || pct >= 92);
+  const threshold = state.systemSettings.analytics.completionThresholdPercent || 92;
+  const isCompleted = Boolean(params.completed || pct >= threshold);
   const now = new Date().toISOString();
 
   const existingIdx = state.watchProgress.findIndex(
@@ -1114,6 +1798,14 @@ export function recordVideoAnalyticsEvent(params: {
   const video = state.videos.find((v) => v.id === params.videoId);
   if (!video) return { countedNewView: false };
 
+  const sysAna = state.systemSettings.analytics;
+  if (
+    !sysAna.trackQualityAndBuffering &&
+    (params.eventType === 'quality_change' || params.eventType === 'buffering')
+  ) {
+    return { countedNewView: false };
+  }
+
   const nowDate = new Date();
   const nowIso = nowDate.toISOString();
   let countedNewView = false;
@@ -1124,7 +1816,7 @@ export function recordVideoAnalyticsEvent(params: {
     const priorForVideo = state.analyticsEvents.some(
       (e) => e.videoId === params.videoId && e.studentId === params.studentId && e.eventType === 'view_start'
     );
-    if (shouldCountAsNewView(lastViewedIso, nowDate.getTime())) {
+    if (shouldCountAsNewView(lastViewedIso, nowDate.getTime(), sysAna.viewDedupeWindowMinutes)) {
       video.viewCount += 1;
       state.recentViewerTimestamps[dedupeKey] = nowIso;
       countedNewView = true;
@@ -1137,7 +1829,7 @@ export function recordVideoAnalyticsEvent(params: {
       }
     }
   } else if (params.eventType === 'watch_heartbeat') {
-    const delta = Math.max(0, Math.min(60, Math.round(params.watchDeltaSeconds || 0)));
+    const delta = Math.max(0, Math.min(120, Math.round(params.watchDeltaSeconds || 0)));
     video.totalWatchSeconds += delta;
   } else if (params.eventType === 'buffering') {
     video.bufferingEvents += 1;
@@ -1188,9 +1880,6 @@ export function createVideoIssueReport(params: {
   return report;
 }
 
-/**
- * Server-side scheduler tick: publishes scheduled videos and playlists when their UTC instant arrives.
- */
 export function tickScheduledVideosAndPlaylists(now: Date = new Date()): {
   publishedVideos: string[];
   publishedPlaylists: string[];
@@ -1198,6 +1887,7 @@ export function tickScheduledVideosAndPlaylists(now: Date = new Date()): {
   ensureLoaded();
   const nowMs = now.getTime();
   const nowIso = now.toISOString();
+  state.lastSchedulerTickAt = nowIso;
   const publishedVideos: string[] = [];
   const publishedPlaylists: string[] = [];
 
@@ -1235,8 +1925,147 @@ export function tickScheduledVideosAndPlaylists(now: Date = new Date()): {
     }
   }
 
-  if (publishedVideos.length > 0 || publishedPlaylists.length > 0) {
-    flushToDisk();
-  }
+  flushToDisk();
   return { publishedVideos, publishedPlaylists };
+}
+
+/**
+ * Computes real Integration Health & System Performance snapshot (Parts 16.13 & 16.14).
+ * Never reports fake connectivity when Cloudinary credentials are missing or disconnected.
+ */
+export function computeVideoSystemHealth(
+  cloudInfo: CloudinaryInfrastructureSnapshot
+): VideoSystemHealthSnapshot {
+  ensureLoaded();
+  const nowIso = new Date().toISOString();
+  const jobs = state.jobs;
+  const videos = state.videos;
+  const sessions = state.uploadSessions;
+
+  const failedJobs = jobs.filter((j) => j.state === 'failed');
+  const completedJobs = jobs.filter((j) => j.state === 'ready' && typeof j.durationMs === 'number');
+  const avgJobDurationMs =
+    completedJobs.length > 0
+      ? Math.round(
+          completedJobs.reduce((acc, j) => acc + (j.durationMs || 0), 0) / completedJobs.length
+        )
+      : null;
+
+  const totalPlaybackErrors = videos.reduce((acc, v) => acc + v.playbackErrors, 0);
+  const totalBufferingEvents = videos.reduce((acc, v) => acc + v.bufferingEvents, 0);
+  const failedSessions = sessions.filter((s) => s.status === 'cancelled' || s.status === 'expired');
+  const activeSessions = sessions.filter(
+    (s) =>
+      (s.status === 'signed' || s.status === 'uploading') &&
+      new Date(s.expiresAt).getTime() > Date.now()
+  );
+
+  const recentErrors: Array<{ source: string; message: string; timestamp: string }> = [];
+  for (const j of failedJobs.slice(0, 5)) {
+    recentErrors.push({
+      source: `Processing Job (${j.videoTitle})`,
+      message: j.errorMessage || 'Processing failed',
+      timestamp: j.completedAt || j.startedAt,
+    });
+  }
+  for (const ev of state.analyticsEvents.filter((e) => e.eventType === 'playback_error').slice(0, 5)) {
+    recentErrors.push({
+      source: `Playback Error (${ev.videoId})`,
+      message: ev.errorMessage || 'Stream playback error reported',
+      timestamp: ev.createdAt,
+    });
+  }
+
+  const services: VideoIntegrationHealthItem[] = [
+    {
+      id: 'cloudinary_cdn',
+      serviceName: 'Cloudinary Media Storage & CDN',
+      category: 'storage',
+      status: cloudInfo.connected
+        ? 'healthy'
+        : cloudInfo.configured
+        ? 'error'
+        : 'unconfigured',
+      message: cloudInfo.message,
+      lastCheckedAt: cloudInfo.checkedAt,
+      lastSuccessAt: cloudInfo.connected ? cloudInfo.checkedAt : undefined,
+      recentError: cloudInfo.configured && !cloudInfo.connected ? cloudInfo.message : undefined,
+      usageSummary:
+        cloudInfo.storageUsedBytes !== null
+          ? `${Math.round((cloudInfo.storageUsedBytes / (1024 * 1024)) * 10) / 10} MB used`
+          : 'Backup Firestore storage active',
+    },
+    {
+      id: 'video_processing_pipeline',
+      serviceName: 'Video Processing & Rendition Pipeline',
+      category: 'processing',
+      status:
+        failedJobs.length >= state.systemSettings.processing.alertOnFailureCountThreshold
+          ? 'degraded'
+          : 'healthy',
+      message: `${completedJobs.length} succeeded, ${failedJobs.length} failed out of ${jobs.length} total job(s).`,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: completedJobs[0]?.completedAt,
+      recentError: failedJobs[0]?.errorMessage,
+      usageSummary: avgJobDurationMs !== null ? `Avg ${avgJobDurationMs} ms/job` : 'Idle',
+    },
+    {
+      id: 'subtitle_normalizer',
+      serviceName: 'Subtitle & WebVTT Normalizer',
+      category: 'captions',
+      status: 'healthy',
+      message: `Supports ${state.systemSettings.subtitles.supportedFormats.join(', ').toUpperCase()} across ${videos.reduce((s, v) => s + v.subtitles.length, 0)} track(s).`,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
+    {
+      id: 'video_scheduler',
+      serviceName: 'IST Publication Scheduler',
+      category: 'scheduler',
+      status: 'healthy',
+      message: state.systemSettings.publishing.allowScheduledPublishingIst
+        ? `${videos.filter((v) => v.status === 'scheduled').length} video(s) scheduled in IST.`
+        : 'Scheduled IST publishing disabled by admin policy.',
+      lastCheckedAt: state.lastSchedulerTickAt || nowIso,
+      lastSuccessAt: state.lastSchedulerTickAt,
+    },
+    {
+      id: 'signed_playback_gate',
+      serviceName: 'HMAC Signed Playback URL Gate',
+      category: 'security',
+      status: 'healthy',
+      message: `HMAC-SHA256 active (TTL ${state.systemSettings.streaming.signedStreamTokenTtlSeconds}s).`,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: nowIso,
+    },
+    {
+      id: 'telemetry_store',
+      serviceName: 'Video Analytics & Telemetry Engine',
+      category: 'analytics',
+      status: totalPlaybackErrors > 10 ? 'degraded' : 'healthy',
+      message: `${state.analyticsEvents.length} events recorded · ${state.systemSettings.analytics.viewDedupeWindowMinutes}m view deduplication.`,
+      lastCheckedAt: nowIso,
+      lastSuccessAt: state.analyticsEvents[0]?.createdAt || nowIso,
+    },
+  ];
+
+  const totalViews = videos.reduce((acc, v) => acc + v.viewCount, 0);
+  const errorPenalty = Math.min(40, totalPlaybackErrors * 4 + failedJobs.length * 5);
+  const bufferPenalty = totalViews > 0 ? Math.min(20, Math.round((totalBufferingEvents / Math.max(1, totalViews)) * 10)) : 0;
+  const deliveryHealthScore = Math.max(25, 100 - errorPenalty - bufferPenalty);
+
+  return {
+    checkedAt: nowIso,
+    services,
+    performance: {
+      totalPlaybackErrors,
+      totalBufferingEvents,
+      processingFailuresCount: failedJobs.length,
+      cancelledOrFailedUploadSessions: failedSessions.length,
+      activeUploadSessions: activeSessions.length,
+      avgJobDurationMs,
+      deliveryHealthScore,
+      recentErrors,
+    },
+  };
 }

@@ -25,10 +25,23 @@ import { Button } from '../../design-system/Button.tsx';
 import { VidyaVideoPlayer } from './VidyaVideoPlayer.tsx';
 
 interface StudentVideoWatchPageProps {
-  video: VideoLessonRecord & { playbackStreamUrl?: string };
+  video: VideoLessonRecord & {
+    playbackStreamUrl?: string;
+    signedSubtitleUrls?: Record<string, string>;
+  };
   playlist: VideoPlaylistRecord | null;
-  playlistVideos: Array<VideoLessonRecord & { playbackStreamUrl?: string }>;
-  relatedVideos: Array<VideoLessonRecord & { playbackStreamUrl?: string }>;
+  playlistVideos: Array<
+    VideoLessonRecord & {
+      playbackStreamUrl?: string;
+      signedSubtitleUrls?: Record<string, string>;
+    }
+  >;
+  relatedVideos: Array<
+    VideoLessonRecord & {
+      playbackStreamUrl?: string;
+      signedSubtitleUrls?: Record<string, string>;
+    }
+  >;
   progressMap: Map<string, VideoWatchProgressRecord>;
   subjects: Subject[];
   chapters: Chapter[];
@@ -63,7 +76,9 @@ export function StudentVideoWatchPage({
   onProgressUpdated,
   onAnnounce,
 }: StudentVideoWatchPageProps) {
-  const [autoplayNext, setAutoplayNext] = useState(defaultAutoplayNext);
+  const [autoplayNext, setAutoplayNext] = useState(
+    defaultAutoplayNext || Boolean(playerSettings.autoplayNextInPlaylist)
+  );
   const [reportOpen, setReportOpen] = useState(false);
   const [reportReason, setReportReason] =
     useState<VideoIssueReportRecord['reason']>('playback_failed');
@@ -116,6 +131,8 @@ export function StudentVideoWatchPage({
     }
   };
 
+  const useTheaterFullSpan = !playlist || playerSettings.defaultLayout === 'theater';
+
   return (
     <div className="space-y-5">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -150,7 +167,7 @@ export function StudentVideoWatchPage({
 
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Main Video Player & Details */}
-        <div className={`${playlist ? 'lg:col-span-8' : 'lg:col-span-12'} space-y-4`}>
+        <div className={`${useTheaterFullSpan ? 'lg:col-span-12' : 'lg:col-span-8'} space-y-4`}>
           <VidyaVideoPlayer
             video={video}
             playlistId={playlist?.id}

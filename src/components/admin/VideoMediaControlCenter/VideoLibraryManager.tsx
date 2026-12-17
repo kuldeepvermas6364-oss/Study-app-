@@ -19,10 +19,17 @@ import type {
   Subject,
   Topic,
 } from '../../../shared/types/academic.ts';
-import type { VideoAccessLevel, VideoLessonRecord } from '../../../shared/types/video.ts';
+import type {
+  AdminOverviewPermissionsPayload,
+  VideoAccessLevel,
+  VideoDeletionImpact,
+  VideoLessonRecord,
+} from '../../../shared/types/video.ts';
 import {
-  deleteAdminVideo,
+  deleteAdminVideoSafe,
   deleteAdminVideoSubtitle,
+  fetchStudentVideoDetail,
+  fetchVideoDeletionImpact,
   formatBytesCompact,
   formatDurationClock,
   replaceAdminVideoFile,
@@ -44,6 +51,7 @@ interface VideoLibraryManagerProps {
   subjects: Subject[];
   chapters: Chapter[];
   topics: Topic[];
+  permissions?: AdminOverviewPermissionsPayload;
   onRefresh: () => void;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
@@ -58,11 +66,17 @@ export function VideoLibraryManager({
   subjects,
   chapters,
   topics,
+  permissions,
   onRefresh,
   onFeedback,
 }: VideoLibraryManagerProps) {
   const replaceInputRef = useRef<HTMLInputElement | null>(null);
   const subFileInputRef = useRef<HTMLInputElement | null>(null);
+  const canEdit = permissions?.editVideos ?? true;
+  const canPublish = permissions?.publishVideos ?? true;
+  const canReplace = permissions?.replaceVideos ?? true;
+  const canDelete = permissions?.deleteVideos ?? true;
+  const canManageSubs = permissions?.manageSubtitles ?? true;
 
   const [search, setSearch] = useState('');
   const [classFilter, setClassFilter] = useState<'' | '10' | '12'>('');
@@ -74,6 +88,10 @@ export function VideoLibraryManager({
 
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [editingVideo, setEditingVideo] = useState<VideoLessonRecord | null>(null);
+  const [inspectorSignedUrl, setInspectorSignedUrl] = useState<string>('');
+  const [inspectorSignedSubtitles, setInspectorSignedSubtitles] = useState<Record<string, string>>({});
+  const [deleteImpactModal, setDeleteImpactModal] = useState<VideoDeletionImpact | null>(null);
+  const [deletingBusy, setDeletingBusy] = useState(false);
 
   // Subtitle creation state inside inspector
   const [subLang, setSubLang] = useState('en');
@@ -86,6 +104,52 @@ export function VideoLibraryManager({
   const [scheduleDateIst, setScheduleDateIst] = useState('');
   const [scheduleTimeIst, setScheduleTimeIst] = useState('08:00');
   const [savingEdit, setSavingEdit] = useState(false);
+
+  const openInspector = async (v: VideoLessonRecord) => {
+    setEditingVideo(v);
+    setInspectorSignedUrl(`/api/videos/${encodeURIComponent(v.id)}/stream`);
+    setInspectorSignedSubtitles({});
+    try {
+      const detail = await fetchStudentVideoDetail(v.id, token);
+      if (detail.video.playbackStreamUrl) {
+        setInspectorSignedUrl(detail.video.playbackStreamUrl);
+      }
+      if (detail.video.signedSubtitleUrls) {
+        setInspectorSignedSubtitles(detail.video.signedSubtitleUrls);
+      }
+    } catch {
+      // Fallback to base route if draft detail check fails
+    }
+  };
+
+  const openSafeDeleteDialog = async (videoId: string) => {
+    try {
+      const { impact } = await fetchVideoDeletionImpact(token, videoId);
+      setDeleteImpactModal(impact);
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Unable to check deletion impact.', true);
+    }
+  };
+
+  const executeSafeDelete = async (archiveOnly: boolean) => {
+    if (!deleteImpactModal) return;
+    setDeletingBusy(true);
+    try {
+      const res = await deleteAdminVideoSafe(token, deleteImpactModal.videoId, { archiveOnly });
+      if (editingVideo?.id === deleteImpactModal.videoId) setEditingVideo(null);
+      setDeleteImpactModal(null);
+      onFeedback(
+        res.archivedOnly
+          ? 'Video archived cleanly per Safe Deletion Policy.'
+          : 'Video permanently deleted and references cleaned.'
+      );
+      onRefresh();
+    } catch (err) {
+      onFeedback(err instanceof Error ? err.message : 'Deletion action blocked.', true);
+    } finally {
+      setDeletingBusy(false);
+    }
+  };
 
   const subjectNameById = useMemo(
     () => new Map(subjects.map((s) => [s.id, s.name])),
@@ -325,25 +389,110 @@ export function VideoLibraryManager({
         </select>
       </div>
 
+      {/* Safe Deletion Impact Confirmation Modal */}
+      {deleteImpactModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="Confirm Video Deletion Impact"
+          className="rounded-xl border-2 border-red-300 dark:border-red-800 bg-red-50/40 dark:bg-red-950/30 p-5 space-y-3 text-xs"
+        >
+          <div className="flex items-start justify-between gap-3">
+            <div>
+              <h4 className="text-sm font-bold text-slate-900 dark:text-slate-100">
+                Safe Deletion Impact Preview — {deleteImpactModal.title}
+              </h4>
+              <p className="text-slate-600 dark:text-slate-400 mt-0.5">
+                Current Status: <strong>{deleteImpactModal.status}</strong> · Active Policy:{' '}
+                <strong>{deleteImpactModal.configuredPolicy}</strong>
+              </p>
+            </div>
+            <Button variant="ghost" size="sm" onClick={() => setDeleteImpactModal(null)}>
+              Cancel
+            </Button>
+          </div>
+
+          <div className="grid grid-cols-2 sm:grid-cols-4 gap-2 tabular-nums">
+            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">Linked Playlists</p>
+              <p className="font-bold text-sm">{deleteImpactModal.linkedPlaylistCount}</p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">Watch Progress</p>
+              <p className="font-bold text-sm">{deleteImpactModal.watchProgressCount}</p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">Linked Images</p>
+              <p className="font-bold text-sm">{deleteImpactModal.linkedImageCount}</p>
+            </div>
+            <div className="p-2.5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800">
+              <p className="text-slate-500">Total Views</p>
+              <p className="font-bold text-sm">{deleteImpactModal.viewCount}</p>
+            </div>
+          </div>
+
+          {deleteImpactModal.warnings.length > 0 && (
+            <ul className="list-disc pl-5 space-y-1 text-amber-800 dark:text-amber-300">
+              {deleteImpactModal.warnings.map((w, i) => (
+                <li key={i}>{w}</li>
+              ))}
+            </ul>
+          )}
+
+          <div className="flex flex-wrap items-center gap-2 pt-1">
+            {deleteImpactModal.status !== 'archived' && (
+              <Button
+                variant="secondary"
+                size="sm"
+                disabled={deletingBusy}
+                onClick={() => void executeSafeDelete(true)}
+              >
+                <Archive className="w-3.5 h-3.5 mr-1.5" />
+                Archive Safely First
+              </Button>
+            )}
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={deletingBusy || deleteImpactModal.requiresArchiveFirst || !canDelete}
+              onClick={() => void executeSafeDelete(false)}
+            >
+              <Trash2 className="w-3.5 h-3.5 mr-1.5" />
+              {deleteImpactModal.requiresArchiveFirst
+                ? 'Archive Required Before Permanent Delete'
+                : 'Permanently Delete & Clean References'}
+            </Button>
+          </div>
+        </div>
+      )}
+
       {/* Bulk Operations Bar */}
-      {selectedIds.length > 0 && (
+      {selectedIds.length > 0 && (canEdit || canPublish || canDelete) && (
         <div className="rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/40 px-4 py-3 flex flex-wrap items-center justify-between gap-3">
           <span className="text-xs font-bold text-blue-900 dark:text-blue-200 tabular-nums">
             {selectedIds.length} video(s) selected
           </span>
           <div className="flex flex-wrap items-center gap-2">
-            <Button variant="primary" size="sm" onClick={() => void handleBulk('publish')}>
-              Publish
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => void handleBulk('unpublish')}>
-              Unpublish
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => void handleBulk('archive')}>
-              Archive
-            </Button>
-            <Button variant="secondary" size="sm" onClick={() => void handleBulk('delete')}>
-              Delete
-            </Button>
+            {canPublish && (
+              <Button variant="primary" size="sm" onClick={() => void handleBulk('publish')}>
+                Publish
+              </Button>
+            )}
+            {canEdit && (
+              <>
+                <Button variant="secondary" size="sm" onClick={() => void handleBulk('unpublish')}>
+                  Unpublish
+                </Button>
+                <Button variant="secondary" size="sm" onClick={() => void handleBulk('archive')}>
+                  Archive
+                </Button>
+              </>
+            )}
+            {canDelete && (
+              <Button variant="secondary" size="sm" onClick={() => void handleBulk('delete')}>
+                Delete
+              </Button>
+            )}
           </div>
         </div>
       )}
@@ -354,7 +503,7 @@ export function VideoLibraryManager({
           <div className="flex flex-wrap items-center justify-between gap-3 pb-3 border-b border-slate-200 dark:border-slate-800">
             <div>
               <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-                Video Inspector & Studio Editor — {editingVideo.title}
+                Video Inspector &amp; Studio Editor — {editingVideo.title}
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5 tabular-nums">
                 Status: <strong>{editingVideo.status}</strong> · Resolution:{' '}
@@ -374,10 +523,12 @@ export function VideoLibraryManager({
                   e.target.value = '';
                 }}
               />
-              <Button variant="secondary" size="sm" onClick={() => replaceInputRef.current?.click()}>
-                <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
-                Replace File
-              </Button>
+              {canReplace && (
+                <Button variant="secondary" size="sm" onClick={() => replaceInputRef.current?.click()}>
+                  <RefreshCw className="w-3.5 h-3.5 mr-1.5" />
+                  Replace File
+                </Button>
+              )}
               <Button variant="ghost" size="sm" onClick={() => setEditingVideo(null)}>
                 Close Editor
               </Button>
@@ -391,7 +542,7 @@ export function VideoLibraryManager({
                 <video
                   controls
                   poster={editingVideo.thumbnailUrl || undefined}
-                  src={`/api/videos/${encodeURIComponent(editingVideo.id)}/stream`}
+                  src={inspectorSignedUrl || `/api/videos/${encodeURIComponent(editingVideo.id)}/stream`}
                   className="w-full h-full"
                 >
                   {editingVideo.subtitles
@@ -402,74 +553,82 @@ export function VideoLibraryManager({
                         kind="subtitles"
                         srcLang={track.languageCode}
                         label={track.label}
-                        src={`/api/videos/${encodeURIComponent(editingVideo.id)}/subtitles/${encodeURIComponent(track.id)}.vtt`}
+                        src={
+                          inspectorSignedSubtitles[track.id] ||
+                          `/api/videos/${encodeURIComponent(editingVideo.id)}/subtitles/${encodeURIComponent(track.id)}.vtt`
+                        }
                       />
                     ))}
                 </video>
               </div>
 
               <div className="flex flex-wrap items-center gap-2">
-                {editingVideo.status !== 'published' ? (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() => void handleStatus(editingVideo.id, 'published')}
-                  >
-                    <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
-                    Publish Video
-                  </Button>
-                ) : (
+                {canPublish &&
+                  (editingVideo.status !== 'published' ? (
+                    <Button
+                      variant="primary"
+                      size="sm"
+                      onClick={() => void handleStatus(editingVideo.id, 'published')}
+                    >
+                      <CheckCircle2 className="w-3.5 h-3.5 mr-1.5" />
+                      Publish Video
+                    </Button>
+                  ) : (
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      onClick={() => void handleStatus(editingVideo.id, 'unpublished')}
+                    >
+                      Unpublish
+                    </Button>
+                  ))}
+                {canEdit && (
                   <Button
                     variant="secondary"
                     size="sm"
-                    onClick={() => void handleStatus(editingVideo.id, 'unpublished')}
+                    onClick={() => void handleStatus(editingVideo.id, 'archived')}
                   >
-                    Unpublish
+                    <Archive className="w-3.5 h-3.5 mr-1.5" />
+                    Archive
                   </Button>
                 )}
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  onClick={() => void handleStatus(editingVideo.id, 'archived')}
-                >
-                  <Archive className="w-3.5 h-3.5 mr-1.5" />
-                  Archive
-                </Button>
               </div>
 
-              <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
-                <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
-                  <CalendarClock className="w-3.5 h-3.5" />
-                  Schedule Publication (IST)
-                </span>
-                <div className="flex flex-wrap items-center gap-2">
-                  <input
-                    type="date"
-                    value={scheduleDateIst}
-                    onChange={(e) => setScheduleDateIst(e.target.value)}
-                    className="min-h-9 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
-                  <input
-                    type="time"
-                    value={scheduleTimeIst}
-                    onChange={(e) => setScheduleTimeIst(e.target.value)}
-                    className="min-h-9 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    disabled={!scheduleDateIst}
-                    onClick={() =>
-                      void handleStatus(editingVideo.id, 'scheduled', {
-                        dateIst: scheduleDateIst,
-                        timeIst: scheduleTimeIst,
-                      })
-                    }
-                  >
-                    Schedule IST
-                  </Button>
+              {canPublish && (
+                <div className="rounded-lg bg-slate-50 dark:bg-slate-800/60 p-3 space-y-2">
+                  <span className="text-xs font-bold text-slate-800 dark:text-slate-200 flex items-center gap-1.5">
+                    <CalendarClock className="w-3.5 h-3.5" />
+                    Schedule Publication (IST)
+                  </span>
+                  <div className="flex flex-wrap items-center gap-2">
+                    <input
+                      type="date"
+                      value={scheduleDateIst}
+                      onChange={(e) => setScheduleDateIst(e.target.value)}
+                      className="min-h-9 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <input
+                      type="time"
+                      value={scheduleTimeIst}
+                      onChange={(e) => setScheduleTimeIst(e.target.value)}
+                      className="min-h-9 px-2.5 rounded border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 text-xs"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={!scheduleDateIst}
+                      onClick={() =>
+                        void handleStatus(editingVideo.id, 'scheduled', {
+                          dateIst: scheduleDateIst,
+                          timeIst: scheduleTimeIst,
+                        })
+                      }
+                    >
+                      Schedule IST
+                    </Button>
+                  </div>
                 </div>
-              </div>
+              )}
             </div>
 
             {/* Metadata + Access Control Form */}
@@ -613,9 +772,11 @@ export function VideoLibraryManager({
               </div>
 
               <div className="flex items-center gap-3">
-                <Button variant="primary" size="sm" onClick={() => void handleSaveMetadata()} disabled={savingEdit}>
-                  {savingEdit ? 'Saving...' : 'Save Metadata & Access'}
-                </Button>
+                {canEdit && (
+                  <Button variant="primary" size="sm" onClick={() => void handleSaveMetadata()} disabled={savingEdit}>
+                    {savingEdit ? 'Saving...' : 'Save Metadata & Access'}
+                  </Button>
+                )}
               </div>
 
               {/* Subtitles / Captions Manager */}
@@ -717,21 +878,25 @@ export function VideoLibraryManager({
                     </Button>
                   </div>
                 </div>
-                <textarea
-                  rows={2}
-                  value={subText}
-                  onChange={(e) => setSubText(e.target.value)}
-                  placeholder="WEBVTT or SRT cue text (e.g. 00:00:01,000 --> 00:00:04,000)..."
-                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]"
-                />
-                <Button
-                  variant="secondary"
-                  size="sm"
-                  disabled={subUploading || !subText.trim()}
-                  onClick={() => void handleUploadSubtitle()}
-                >
-                  {subUploading ? 'Saving Track...' : 'Attach Subtitle Track'}
-                </Button>
+                {canManageSubs && (
+                  <>
+                    <textarea
+                      rows={2}
+                      value={subText}
+                      onChange={(e) => setSubText(e.target.value)}
+                      placeholder="WEBVTT or SRT cue text (e.g. 00:00:01,000 --> 00:00:04,000)..."
+                      className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-950 font-mono text-[11px]"
+                    />
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      disabled={subUploading || !subText.trim()}
+                      onClick={() => void handleUploadSubtitle()}
+                    >
+                      {subUploading ? 'Saving Track...' : 'Attach Subtitle Track'}
+                    </Button>
+                  </>
+                )}
               </div>
             </div>
           </div>
@@ -855,25 +1020,21 @@ export function VideoLibraryManager({
                         <Button
                           variant="secondary"
                           size="sm"
-                          onClick={() => setEditingVideo(v)}
+                          onClick={() => void openInspector(v)}
                         >
                           <Eye className="w-3.5 h-3.5 mr-1" />
                           Manage
                         </Button>
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          onClick={() =>
-                            void deleteAdminVideo(token, v.id).then(() => {
-                              if (editingVideo?.id === v.id) setEditingVideo(null);
-                              onFeedback('Video deleted.');
-                              onRefresh();
-                            })
-                          }
-                          aria-label={`Delete ${v.title}`}
-                        >
-                          <Trash2 className="w-3.5 h-3.5 text-red-600" />
-                        </Button>
+                        {canDelete && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            onClick={() => void openSafeDeleteDialog(v.id)}
+                            aria-label={`Delete ${v.title}`}
+                          >
+                            <Trash2 className="w-3.5 h-3.5 text-red-600" />
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>

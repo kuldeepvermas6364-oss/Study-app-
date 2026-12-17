@@ -2548,7 +2548,10 @@ export function AdminTeamManager({
               <option value="super_admin">Super Admin (Full Control &amp; Team Roles)</option>
               <option value="admin">Admin (Content, Students &amp; Settings)</option>
               <option value="content_manager">Content Manager (Curriculum, Assets &amp; Publish)</option>
+              <option value="video_manager">Video Manager (Videos, Quality, Playlists &amp; Publish)</option>
+              <option value="editor">Editor (Upload, Metadata, Playlists &amp; Subtitles)</option>
               <option value="reviewer">Reviewer (Verify PYQs, Papers &amp; Notes)</option>
+              <option value="viewer">Viewer (Read-Only Analytics &amp; Audit Viewer)</option>
             </select>
           </div>
 
@@ -2613,7 +2616,10 @@ export function AdminTeamManager({
                       <option value="super_admin">super_admin</option>
                       <option value="admin">admin</option>
                       <option value="content_manager">content_manager</option>
+                      <option value="video_manager">video_manager</option>
+                      <option value="editor">editor</option>
                       <option value="reviewer">reviewer</option>
+                      <option value="viewer">viewer</option>
                     </select>
                     <Button
                       variant="secondary"

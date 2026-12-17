@@ -70,7 +70,7 @@ export function StudentVideoHub({
   const [sortBy, setSortBy] = useState<'recommended' | 'popular' | 'newest' | 'duration'>('recommended');
 
   const [activeWatchVideo, setActiveWatchVideo] = useState<
-    (VideoLessonRecord & { playbackStreamUrl?: string }) | null
+    (VideoLessonRecord & { playbackStreamUrl?: string; signedSubtitleUrls?: Record<string, string> }) | null
   >(null);
   const [activeWatchPlaylist, setActiveWatchPlaylist] = useState<VideoPlaylistRecord | null>(null);
   const [relatedVideos, setRelatedVideos] = useState<VideoLessonRecord[]>([]);
@@ -241,8 +241,8 @@ export function StudentVideoHub({
         subjects={subjects}
         chapters={chapters}
         savedVideoIds={savedIds}
-        defaultAutoplayNext={defaultAutoplayNext}
-        playerSettings={catalog.qualityConfig}
+        defaultAutoplayNext={defaultAutoplayNext || catalog.playerSettings.autoplayNextInPlaylist}
+        playerSettings={catalog.playerSettings}
         authToken={authToken}
         guestSessionId={guestSessionId}
         onSelectVideo={(vid, pl) => void openVideo(vid, pl)}

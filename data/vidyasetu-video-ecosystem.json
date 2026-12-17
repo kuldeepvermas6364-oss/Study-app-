@@ -1,104 +1,26 @@
 {
-  "videos": [
+  "videos": [],
+  "playlists": [
     {
-      "id": "vid-lesson-4pyuji",
-      "title": "Chemical Kinetics",
-      "description": "",
-      "teacherName": "VidyaSetu Faculty",
-      "language": "en",
-      "tags": [],
+      "title": "Physics Playlist",
+      "description": "Thermo",
+      "thumbnailUrl": "/thumb.jpg",
       "boardId": "board-cbse",
       "classLevel": 12,
       "streamId": "board-cbse-12-science",
-      "subjectId": "sub-chem",
-      "chapterId": "ch-4",
-      "orderIndex": 1,
-      "playlistIds": [],
-      "storageProvider": "firestore_chunked",
-      "originalAssetId": "ast_vid_03",
-      "fileName": "kinetics.mp4",
-      "mimeType": "video/mp4",
-      "cloudinaryPublicId": "vidyasetu/video/2026/ast_vid_03",
-      "originalPlaybackUrl": "/api/files/ast_vid_03",
-      "renditions": [],
-      "thumbnailUrl": "",
-      "subtitles": [],
-      "technical": {
-        "durationSeconds": 305,
-        "width": 1920,
-        "height": 1080,
-        "resolutionLabel": "1080p Full HD",
-        "fileSizeBytes": 12000000,
-        "aspectRatio": "16:9",
-        "hasAudio": true,
-        "format": "mp4"
-      },
-      "processingState": "failed",
+      "subjectId": "sub-phy",
+      "videoIds": [],
       "status": "draft",
-      "accessLevel": "logged_in_students",
-      "viewCount": 1,
-      "uniqueViewerCount": 1,
-      "totalWatchSeconds": 0,
-      "completionCount": 0,
-      "bufferingEvents": 0,
-      "playbackErrors": 0,
-      "uploadedByUid": "admin-1",
-      "uploadedAt": "2026-12-17T12:29:13.912Z",
-      "updatedAt": "2026-12-17T12:29:13.914Z",
-      "lastError": "Cancelled by administrator."
+      "visibility": "logged_in_students",
+      "createdByUid": "admin-1",
+      "id": "vpl-course-n15gzh",
+      "viewCount": 0,
+      "createdAt": "2026-12-17T12:50:40.318Z",
+      "updatedAt": "2026-12-17T12:50:40.318Z"
     }
   ],
-  "playlists": [],
   "images": [],
-  "jobs": [
-    {
-      "id": "vjob-proc-msoi27",
-      "videoId": "vid-lesson-4pyuji",
-      "videoTitle": "Chemical Kinetics",
-      "state": "failed",
-      "provider": "backend",
-      "startedAt": "2026-12-17T12:29:13.912Z",
-      "sourceUrl": "/api/files/ast_vid_03",
-      "outputRenditions": [],
-      "thumbnailGenerated": false,
-      "retryCount": 0,
-      "stages": [
-        {
-          "stage": "uploaded",
-          "status": "completed",
-          "timestamp": "2026-12-17T12:29:13.913Z"
-        },
-        {
-          "stage": "validating",
-          "status": "pending"
-        },
-        {
-          "stage": "queued",
-          "status": "pending"
-        },
-        {
-          "stage": "processing",
-          "status": "pending"
-        },
-        {
-          "stage": "generating_thumbnail",
-          "status": "pending"
-        },
-        {
-          "stage": "generating_playback_versions",
-          "status": "pending"
-        },
-        {
-          "stage": "ready",
-          "status": "pending"
-        }
-      ],
-      "errorMessage": "Cancelled by administrator.",
-      "completedAt": "2026-12-17T12:29:13.913Z",
-      "webhookVerified": true,
-      "webhookEventAt": "2026-12-17T12:29:13.914Z"
-    }
-  ],
+  "jobs": [],
   "qualityConfig": {
     "defaultQualityPolicy": "auto",
     "adaptiveStreamingEnabled": true,
@@ -122,45 +44,188 @@
     ],
     "retryPolicyMaxAttempts": 3,
     "rememberStudentPreferences": true,
-    "updatedAt": "2026-12-17T12:29:13.892Z",
-    "updatedByUid": "system"
+    "updatedAt": "2026-12-17T12:50:40.318Z",
+    "updatedByUid": "super-1"
   },
-  "watchProgress": [
-    {
-      "id": "stu-1_vid-lesson-4pyuji",
-      "studentId": "stu-1",
-      "videoId": "vid-lesson-4pyuji",
-      "lastPositionSeconds": 145,
-      "totalDurationSeconds": 300,
-      "watchPercentage": 48,
-      "completed": false,
-      "lastQualityUsed": "720p",
-      "playbackSpeedUsed": 1.25,
-      "lastWatchedAt": "2026-12-17T12:29:13.914Z"
-    }
-  ],
-  "analyticsEvents": [
-    {
-      "id": "vev-view-start-ngm4af",
-      "videoId": "vid-lesson-4pyuji",
-      "studentId": "stu-1",
-      "eventType": "view_start",
-      "positionSeconds": 0,
-      "durationSeconds": 300,
-      "createdAt": "2026-12-17T12:29:13.913Z"
+  "systemSettings": {
+    "general": {
+      "videoSystemEnabled": true,
+      "defaultVisibility": "logged_in_students",
+      "defaultAutoplay": false,
+      "defaultQualityPolicy": "auto",
+      "defaultThumbnailMode": "auto_frame",
+      "organizationGrouping": "subject_chapter",
+      "defaultSubtitleBehavior": "off",
+      "deletionPolicy": "archive_first"
     },
+    "upload": {
+      "allowedFormats": [
+        "mp4",
+        "webm",
+        "mov",
+        "m4v",
+        "mkv"
+      ],
+      "maxUploadSizeMb": 100,
+      "allowMultiUpload": true,
+      "maxConcurrentUploadsPerAdmin": 5,
+      "chunkedUploadEnabled": true,
+      "duplicateDetectionEnabled": true,
+      "allowedUploadRoles": [
+        "super_admin",
+        "admin",
+        "content_manager",
+        "content_admin",
+        "video_manager",
+        "editor"
+      ]
+    },
+    "storage": {
+      "primaryProvider": "cloudinary",
+      "cloudinaryFolderPrefix": "vidyasetu",
+      "storageAlertThresholdPercent": 85,
+      "cleanupUnusedMediaOnDelete": true,
+      "videoFolderPattern": "vidyasetu/video/{year}",
+      "imageFolderPattern": "vidyasetu/image/{year}",
+      "preferCloudinaryCdn": true,
+      "fallbackFirestoreChunked": true
+    },
+    "processing": {
+      "autoStartOnUpload": true,
+      "autoGenerateThumbnails": true,
+      "retryMaxAttempts": 3,
+      "alertOnFailureCountThreshold": 3,
+      "targetRenditions": [
+        "144p",
+        "240p",
+        "360p",
+        "480p",
+        "720p",
+        "1080p"
+      ]
+    },
+    "quality": {
+      "defaultQualityPolicy": "auto",
+      "adaptiveStreamingEnabled": true,
+      "allowManualQualitySelection": true,
+      "maxProcessingResolution": "1080p",
+      "mobileQualityCeiling": "720p",
+      "lowBandwidthPolicy": "downgrade_auto",
+      "rememberStudentPreferences": true
+    },
+    "streaming": {
+      "hlsEnabled": true,
+      "dashEnabled": true,
+      "signedStreamTokenTtlSeconds": 900,
+      "requireSignedUrlsForRestricted": true,
+      "httpRangeDeliveryEnabled": true,
+      "preloadMode": "metadata",
+      "retryNetworkAttempts": 3
+    },
+    "player": {
+      "allowedPlaybackSpeeds": [
+        0.5,
+        0.75,
+        1,
+        1.25,
+        1.5,
+        1.75,
+        2
+      ],
+      "enableFullscreen": true,
+      "enablePictureInPicture": true,
+      "enableKeyboardShortcuts": true,
+      "enableTouchGestures": true,
+      "autoHideControlsMs": 3000,
+      "defaultLayout": "standard",
+      "autoplayNextInPlaylist": false
+    },
+    "thumbnails": {
+      "autoGenerateFromFrame": true,
+      "defaultAspectRatio": "16:9",
+      "targetWidthPx": 1280,
+      "targetHeightPx": 720,
+      "cloudinaryAutoOptimize": true,
+      "allowThumbnailReplacement": true
+    },
+    "subtitles": {
+      "subtitlesEnabled": true,
+      "supportedFormats": [
+        "vtt",
+        "srt"
+      ],
+      "availableLanguages": [
+        {
+          "code": "en",
+          "label": "English"
+        },
+        {
+          "code": "hi",
+          "label": "Hindi"
+        }
+      ],
+      "defaultLanguageCode": "en",
+      "enableCaptionsByDefault": false,
+      "allowEditorSubtitleUpload": true
+    },
+    "access": {
+      "allowPublicCatalogBrowsing": true,
+      "enforceStudentOnlyForProtected": true,
+      "enforceClassRestrictions": true,
+      "enforceStreamRestrictions": true,
+      "enforceSubjectRestrictions": true,
+      "defaultNewVideoVisibility": "logged_in_students"
+    },
+    "publishing": {
+      "defaultPublishMode": "instant",
+      "requireReviewBeforePublish": false,
+      "allowScheduledPublishingIst": true,
+      "showUpcomingCountdownToStudents": true,
+      "unpublishBehavior": "hide_from_students"
+    },
+    "analytics": {
+      "viewDedupeWindowMinutes": 30,
+      "watchHeartbeatIntervalSeconds": 10,
+      "completionThresholdPercent": 92,
+      "trackQualityAndBuffering": true,
+      "eventRetentionDays": 180,
+      "csvExportColumns": [
+        "Video ID",
+        "Title",
+        "Class",
+        "Subject ID",
+        "Views",
+        "Unique Viewers",
+        "Total Watch (s)",
+        "Completions"
+      ]
+    },
+    "updatedAt": "2026-12-17T12:50:40.318Z",
+    "updatedByUid": "super-1"
+  },
+  "watchProgress": [],
+  "analyticsEvents": [],
+  "issueReports": [],
+  "auditLogs": [
     {
-      "id": "vev-view-start-g4uvuf",
-      "videoId": "vid-lesson-4pyuji",
-      "studentId": "stu-1",
-      "eventType": "view_start",
-      "positionSeconds": 0,
-      "durationSeconds": 300,
-      "createdAt": "2026-12-17T12:29:13.913Z"
+      "id": "vaud-system-settings-changed-bc85dh",
+      "adminUid": "admin-1",
+      "adminEmail": "admin@example.com",
+      "role": "super_admin",
+      "action": "system_settings_changed",
+      "resourceType": "settings",
+      "resourceId": "storage",
+      "timestamp": "2026-12-17T12:50:40.320Z",
+      "result": "success",
+      "summary": "Updated settings cleanly",
+      "metadata": {
+        "provider": "cloudinary",
+        "maxUploadMb": 100
+      }
     }
   ],
-  "issueReports": [],
-  "recentViewerTimestamps": {
-    "stu-1:vid-lesson-4pyuji": "2026-12-17T12:29:13.913Z"
-  }
+  "uploadSessions": [],
+  "idempotencyVideoMap": {},
+  "recentViewerTimestamps": {},
+  "lastSchedulerTickAt": "2026-12-17T12:51:45.492Z"
 }

@@ -35,7 +35,10 @@ export type AdminRole =
   | 'admin'
   | 'content_manager'
   | 'content_admin'
-  | 'reviewer';
+  | 'video_manager'
+  | 'editor'
+  | 'reviewer'
+  | 'viewer';
 
 export type StudentAccountStatus = 'active' | 'suspended';
 

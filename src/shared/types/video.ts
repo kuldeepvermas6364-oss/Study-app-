@@ -1,11 +1,11 @@
 /**
  * Shared Domain Contracts for VidyaSetu Video & Media Management Ecosystem
- * Covers Admin Video Control Center, Quality/Rendition Management, Playlists,
- * Media Asset Library (with non-destructive crops), Processing Jobs, Subtitles,
- * Access Control, Student Video Player, Watch Progress, and Analytics.
+ * Covers Admin Video Control Center, System Settings (16.1-16.14), Security/RBAC/Audit Logs,
+ * Safe Deletion Impact, Upload Sessions, Student Video Player & Device Compatibility.
  */
 
-import type { ClassLevel } from './academic.ts';
+import type { AdminRole, ClassLevel } from './academic.ts';
+import type { VideoRolePermissionsMatrix } from '../domain/rbac.ts';
 
 export type VideoProcessingState =
   | 'uploaded'
@@ -245,6 +245,242 @@ export interface VideoQualityConfig {
   updatedByUid: string;
 }
 
+/**
+ * Comprehensive Admin Video System Settings (Part 16: Sections 16.1–16.14 + Security 15.5)
+ */
+export interface VideoSystemSettings {
+  general: {
+    videoSystemEnabled: boolean;
+    defaultVisibility: VideoAccessLevel;
+    defaultAutoplay: boolean;
+    defaultQualityPolicy: VideoQualityLabel;
+    defaultThumbnailMode: 'auto_frame' | 'custom_library';
+    organizationGrouping: 'subject_chapter' | 'playlist_first' | 'class_stream';
+    defaultSubtitleBehavior: 'off' | 'default_language' | 'always_on_when_available' | 'auto_preferred';
+    deletionPolicy: 'archive_first' | 'delete_with_cleanup';
+  };
+  upload: {
+    allowedFormats: Array<'mp4' | 'webm' | 'mov' | 'm4v' | 'mkv'>;
+    maxUploadSizeMb: number; // capped against MAX_CONFIGURABLE_UPLOAD_MEGABYTES (100 MB) for fallback consistency
+    allowMultiUpload: boolean;
+    maxConcurrentUploadsPerAdmin: number;
+    chunkedUploadEnabled: boolean;
+    duplicateDetectionEnabled: boolean;
+    allowedUploadRoles: AdminRole[];
+  };
+  storage: {
+    primaryProvider: 'cloudinary' | 'firestore_chunked';
+    cloudinaryFolderPrefix: string;
+    storageAlertThresholdPercent: number;
+    cleanupUnusedMediaOnDelete: boolean;
+    videoFolderPattern: string;
+    imageFolderPattern: string;
+    preferCloudinaryCdn: boolean;
+    fallbackFirestoreChunked: boolean;
+  };
+  processing: {
+    autoStartOnUpload: boolean;
+    autoGenerateThumbnails: boolean;
+    retryMaxAttempts: number;
+    alertOnFailureCountThreshold: number;
+    targetRenditions: Array<Exclude<VideoQualityLabel, 'auto'>>;
+  };
+  quality: {
+    defaultQualityPolicy: VideoQualityLabel;
+    adaptiveStreamingEnabled: boolean;
+    allowManualQualitySelection: boolean;
+    maxProcessingResolution: '720p' | '1080p' | '1440p' | '2160p';
+    mobileQualityCeiling: '360p' | '480p' | '720p' | '1080p';
+    lowBandwidthPolicy: 'downgrade_auto' | 'cap_360p' | 'cap_480p';
+    rememberStudentPreferences: boolean;
+  };
+  streaming: {
+    hlsEnabled: boolean;
+    dashEnabled: boolean;
+    signedStreamTokenTtlSeconds: number;
+    requireSignedUrlsForRestricted: boolean;
+    httpRangeDeliveryEnabled: boolean;
+    preloadMode: 'none' | 'metadata' | 'auto';
+    retryNetworkAttempts: number;
+  };
+  player: {
+    allowedPlaybackSpeeds: PlaybackSpeedOption[];
+    enableFullscreen: boolean;
+    enablePictureInPicture: boolean;
+    enableKeyboardShortcuts: boolean;
+    enableTouchGestures: boolean;
+    autoHideControlsMs: number;
+    defaultLayout: 'standard' | 'compact' | 'theater';
+    autoplayNextInPlaylist: boolean;
+  };
+  thumbnails: {
+    autoGenerateFromFrame: boolean;
+    defaultAspectRatio: '16:9' | '4:3';
+    targetWidthPx: number;
+    targetHeightPx: number;
+    cloudinaryAutoOptimize: boolean;
+    allowThumbnailReplacement: boolean;
+  };
+  subtitles: {
+    subtitlesEnabled: boolean;
+    supportedFormats: Array<'vtt' | 'srt'>;
+    availableLanguages: Array<{ code: string; label: string }>;
+    defaultLanguageCode: string;
+    enableCaptionsByDefault: boolean;
+    allowEditorSubtitleUpload: boolean;
+  };
+  access: {
+    allowPublicCatalogBrowsing: boolean;
+    enforceStudentOnlyForProtected: boolean;
+    enforceClassRestrictions: boolean;
+    enforceStreamRestrictions: boolean;
+    enforceSubjectRestrictions: boolean;
+    defaultNewVideoVisibility: VideoAccessLevel;
+  };
+  publishing: {
+    defaultPublishMode: 'instant' | 'scheduled_ist';
+    requireReviewBeforePublish: boolean;
+    allowScheduledPublishingIst: boolean;
+    showUpcomingCountdownToStudents: boolean;
+    unpublishBehavior: 'hide_from_students' | 'show_unavailable_notice';
+  };
+  analytics: {
+    viewDedupeWindowMinutes: number;
+    watchHeartbeatIntervalSeconds: number;
+    completionThresholdPercent: number;
+    trackQualityAndBuffering: boolean;
+    eventRetentionDays: number;
+    csvExportColumns: string[];
+  };
+  updatedAt: string;
+  updatedByUid: string;
+}
+
+export type VideoAuditAction =
+  | 'video_uploaded'
+  | 'video_upload_signed'
+  | 'video_upload_cancelled'
+  | 'video_edited'
+  | 'video_replaced'
+  | 'video_published'
+  | 'video_unpublished'
+  | 'video_scheduled'
+  | 'video_archived'
+  | 'video_deleted'
+  | 'playlist_modified'
+  | 'playlist_deleted'
+  | 'image_uploaded'
+  | 'image_replaced'
+  | 'image_deleted'
+  | 'subtitle_modified'
+  | 'access_rules_changed'
+  | 'processing_retried'
+  | 'processing_cancelled'
+  | 'quality_settings_changed'
+  | 'storage_settings_changed'
+  | 'system_settings_changed'
+  | 'webhook_received'
+  | 'permission_denied';
+
+export interface VideoAuditLogRecord {
+  id: string;
+  adminUid: string;
+  adminEmail: string;
+  role: AdminRole;
+  action: VideoAuditAction;
+  resourceType: 'video' | 'playlist' | 'image' | 'subtitle' | 'job' | 'settings' | 'upload_session' | 'system';
+  resourceId: string;
+  timestamp: string;
+  result: 'success' | 'rejected' | 'failed';
+  summary: string;
+  metadata?: Record<string, string | number | boolean>;
+}
+
+export interface VideoDeletionImpact {
+  videoId: string;
+  title: string;
+  status: VideoPublishStatus;
+  linkedPlaylistCount: number;
+  linkedPlaylists: Array<{ id: string; title: string }>;
+  linkedImageCount: number;
+  linkedImageIds: string[];
+  watchProgressCount: number;
+  activeProcessingJobsCount: number;
+  viewCount: number;
+  configuredPolicy: 'archive_first' | 'delete_with_cleanup';
+  requiresArchiveFirst: boolean;
+  warnings: string[];
+}
+
+export interface VideoUploadSessionRecord {
+  sessionId: string;
+  idempotencyKey?: string;
+  assetId: string;
+  kind: 'video' | 'image';
+  fileName: string;
+  byteSize: number;
+  adminUid: string;
+  status: 'signed' | 'uploading' | 'registered' | 'cancelled' | 'expired';
+  mode: 'cloudinary' | 'firestore_chunked';
+  videoId?: string;
+  createdAt: string;
+  updatedAt: string;
+  expiresAt: string;
+}
+
+export interface VideoIntegrationHealthItem {
+  id: string;
+  serviceName: string;
+  category: 'storage' | 'processing' | 'captions' | 'scheduler' | 'analytics' | 'security';
+  status: 'healthy' | 'degraded' | 'unconfigured' | 'error';
+  message: string;
+  lastCheckedAt: string;
+  lastSuccessAt?: string;
+  recentError?: string;
+  usageSummary?: string;
+}
+
+export interface VideoSystemHealthSnapshot {
+  checkedAt: string;
+  services: VideoIntegrationHealthItem[];
+  performance: {
+    totalPlaybackErrors: number;
+    totalBufferingEvents: number;
+    processingFailuresCount: number;
+    cancelledOrFailedUploadSessions: number;
+    activeUploadSessions: number;
+    avgJobDurationMs: number | null;
+    deliveryHealthScore: number;
+    recentErrors: Array<{ source: string; message: string; timestamp: string }>;
+  };
+}
+
+export interface StudentVideoPlayerSettings {
+  defaultQualityPolicy: VideoQualityLabel;
+  adaptiveStreamingEnabled: boolean;
+  allowManualQualitySelection: boolean;
+  rememberStudentPreferences: boolean;
+  mobileQualityCeiling: '360p' | '480p' | '720p' | '1080p';
+  lowBandwidthPolicy: 'downgrade_auto' | 'cap_360p' | 'cap_480p';
+  hlsEnabled: boolean;
+  preloadMode?: 'none' | 'metadata' | 'auto';
+  retryNetworkAttempts?: number;
+  allowedPlaybackSpeeds: PlaybackSpeedOption[];
+  enableFullscreen: boolean;
+  enablePictureInPicture: boolean;
+  enableKeyboardShortcuts: boolean;
+  enableTouchGestures: boolean;
+  autoHideControlsMs: number;
+  defaultLayout: 'standard' | 'compact' | 'theater';
+  autoplayNextInPlaylist: boolean;
+  defaultAutoplay: boolean;
+  defaultSubtitleBehavior: 'off' | 'default_language' | 'always_on_when_available' | 'auto_preferred';
+  defaultSubtitleLanguage: string;
+  enableCaptionsByDefault: boolean;
+  completionThresholdPercent: number;
+  watchHeartbeatIntervalSeconds: number;
+}
+
 export interface VideoWatchProgressRecord {
   id: string;
   studentId: string;
@@ -353,4 +589,7 @@ export interface StudentVideoCatalogResponse {
     VideoQualityConfig,
     'defaultQualityPolicy' | 'adaptiveStreamingEnabled' | 'allowManualQualitySelection' | 'rememberStudentPreferences'
   >;
+  playerSettings: StudentVideoPlayerSettings;
 }
+
+export interface AdminOverviewPermissionsPayload extends VideoRolePermissionsMatrix {}

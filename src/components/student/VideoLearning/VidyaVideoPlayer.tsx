@@ -13,9 +13,10 @@ import {
   Settings,
   Volume2,
   VolumeX,
+  WifiOff,
 } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { selectAdaptiveQuality } from '../../../shared/domain/videoEngine.ts';
+import { selectDeviceAwareAdaptiveQuality } from '../../../shared/domain/videoSecurity.ts';
 import type {
   PlaybackSpeedOption,
   VideoLessonRecord,
@@ -29,12 +30,75 @@ import {
   type StudentVideoPlayerSettings,
 } from '../../../services/videoApi.ts';
 
-const SPEED_OPTIONS: PlaybackSpeedOption[] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
+const DEFAULT_SPEED_OPTIONS: PlaybackSpeedOption[] = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 1.75, 2];
 const LS_SPEED_KEY = 'vidyasetu_video_speed';
 const LS_QUALITY_KEY = 'vidyasetu_video_quality';
 
+interface NetworkConnectionLike {
+  downlink?: number;
+  effectiveType?: string;
+  saveData?: boolean;
+  addEventListener?: (type: string, cb: () => void) => void;
+  removeEventListener?: (type: string, cb: () => void) => void;
+}
+
+interface WebkitFullscreenVideoEl extends HTMLVideoElement {
+  webkitSupportsFullscreen?: boolean;
+  webkitEnterFullscreen?: () => void;
+  webkitExitFullscreen?: () => void;
+}
+
+export interface PlayerCapabilities {
+  supportsFullscreen: boolean;
+  supportsWebkitVideoFullscreen: boolean;
+  supportsPiP: boolean;
+  supportsMediaSession: boolean;
+  supportsOrientationLock: boolean;
+  isMobileViewport: boolean;
+  isOnline: boolean;
+  downlinkMbps?: number;
+  effectiveType?: string;
+  saveData?: boolean;
+}
+
+export function detectPlayerCapabilities(videoEl?: HTMLVideoElement | null): PlayerCapabilities {
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    return {
+      supportsFullscreen: false,
+      supportsWebkitVideoFullscreen: false,
+      supportsPiP: false,
+      supportsMediaSession: false,
+      supportsOrientationLock: false,
+      isMobileViewport: false,
+      isOnline: true,
+    };
+  }
+  const nav = navigator as Navigator & { connection?: NetworkConnectionLike };
+  const doc = document as Document & { webkitFullscreenEnabled?: boolean };
+  const webkitVid = videoEl as WebkitFullscreenVideoEl | null | undefined;
+  const supportsStdFullscreen = Boolean(document.fullscreenEnabled || doc.webkitFullscreenEnabled);
+  const supportsWebkitVideoFullscreen = Boolean(webkitVid?.webkitSupportsFullscreen || webkitVid?.webkitEnterFullscreen);
+  const scrOrientation = (screen as Screen & { orientation?: { lock?: unknown } }).orientation;
+
+  return {
+    supportsFullscreen: supportsStdFullscreen || supportsWebkitVideoFullscreen,
+    supportsWebkitVideoFullscreen,
+    supportsPiP: Boolean(document.pictureInPictureEnabled && !videoEl?.disablePictureInPicture),
+    supportsMediaSession: 'mediaSession' in navigator,
+    supportsOrientationLock: Boolean(scrOrientation && typeof scrOrientation.lock === 'function'),
+    isMobileViewport: window.innerWidth < 768,
+    isOnline: navigator.onLine !== false,
+    downlinkMbps: nav.connection?.downlink,
+    effectiveType: nav.connection?.effectiveType,
+    saveData: nav.connection?.saveData,
+  };
+}
+
 interface VidyaVideoPlayerProps {
-  video: VideoLessonRecord & { playbackStreamUrl?: string };
+  video: VideoLessonRecord & {
+    playbackStreamUrl?: string;
+    signedSubtitleUrls?: Record<string, string>;
+  };
   playlistId?: string;
   initialPositionSeconds?: number;
   authToken?: string | null;
@@ -57,6 +121,15 @@ export function VidyaVideoPlayer({
   const containerRef = useRef<HTMLDivElement | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
 
+  const allowedSpeeds = useMemo(
+    () =>
+      playerSettings.allowedPlaybackSpeeds?.length
+        ? playerSettings.allowedPlaybackSpeeds
+        : DEFAULT_SPEED_OPTIONS,
+    [playerSettings.allowedPlaybackSpeeds]
+  );
+
+  const [capabilities, setCapabilities] = useState<PlayerCapabilities>(() => detectPlayerCapabilities());
   const [playerStatus, setPlayerStatus] = useState<VideoPlayerStatus>('loading');
   const [errorText, setErrorText] = useState<string>('');
   const [currentTime, setCurrentTime] = useState<number>(initialPositionSeconds);
@@ -68,18 +141,19 @@ export function VidyaVideoPlayer({
   const [controlsVisible, setControlsVisible] = useState(true);
   const [settingsOpen, setSettingsOpen] = useState<'none' | 'speed' | 'quality' | 'captions'>('none');
   const [seekToast, setSeekToast] = useState<string | null>(null);
+  const [stallTick, setStallTick] = useState(0);
 
   const [speed, setSpeed] = useState<PlaybackSpeedOption>(() => {
     if (!playerSettings.rememberStudentPreferences) return 1;
     try {
       const saved = Number(localStorage.getItem(LS_SPEED_KEY));
-      if (SPEED_OPTIONS.includes(saved as PlaybackSpeedOption)) {
+      if (allowedSpeeds.includes(saved as PlaybackSpeedOption)) {
         return saved as PlaybackSpeedOption;
       }
     } catch {
       // ignore
     }
-    return 1;
+    return allowedSpeeds.includes(1) ? 1 : allowedSpeeds[0];
   });
 
   const [selectedQuality, setSelectedQuality] = useState<VideoQualityLabel>(() => {
@@ -96,19 +170,82 @@ export function VidyaVideoPlayer({
     return playerSettings.defaultQualityPolicy || 'auto';
   });
 
+  const stallCountRef = useRef(0);
+  const hideTimerRef = useRef<number | null>(null);
+  const viewSentRef = useRef(false);
+  const pendingResumeTimeRef = useRef<number | null>(
+    initialPositionSeconds > 3 ? initialPositionSeconds : null
+  );
+  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
+  const heartbeatElapsedRef = useRef(0);
+
+  // Listen to online/offline, viewport resize, network connection change, and OS fullscreen changes
+  useEffect(() => {
+    const refreshCaps = () => setCapabilities(detectPlayerCapabilities(videoRef.current));
+    refreshCaps();
+
+    const handleOnline = () => {
+      refreshCaps();
+      const el = videoRef.current;
+      if (el && playerStatus === 'error') {
+        setErrorText('');
+        setPlayerStatus('recovering');
+        el.load();
+        void el.play().catch(() => {});
+      }
+    };
+    const handleOffline = () => {
+      refreshCaps();
+    };
+    const handleFullscreenChange = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element };
+      setIsFullscreen(Boolean(document.fullscreenElement || doc.webkitFullscreenElement));
+    };
+
+    const nav = navigator as Navigator & { connection?: NetworkConnectionLike };
+    window.addEventListener('online', handleOnline);
+    window.addEventListener('offline', handleOffline);
+    window.addEventListener('resize', refreshCaps);
+    document.addEventListener('fullscreenchange', handleFullscreenChange);
+    document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
+    nav.connection?.addEventListener?.('change', refreshCaps);
+
+    return () => {
+      window.removeEventListener('online', handleOnline);
+      window.removeEventListener('offline', handleOffline);
+      window.removeEventListener('resize', refreshCaps);
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      nav.connection?.removeEventListener?.('change', refreshCaps);
+    };
+  }, [playerStatus]);
+
   const activeAutoQuality = useMemo<VideoQualityLabel>(() => {
     if (selectedQuality !== 'auto') return selectedQuality;
-    const conn = (navigator as Navigator & { connection?: { downlink?: number } })
-      .connection;
-    const chosen = selectAdaptiveQuality({
+    const chosen = selectDeviceAwareAdaptiveQuality({
       renditions: video.renditions,
       preferredQuality: 'auto',
-      downlinkMbps: conn?.downlink,
+      downlinkMbps: capabilities.downlinkMbps,
+      effectiveType: capabilities.effectiveType,
+      saveData: capabilities.saveData,
+      isMobileViewport: capabilities.isMobileViewport,
       screenHeightPx: typeof window !== 'undefined' ? window.screen.height : 1080,
-      bufferStallCount: stallCountRef.current,
+      bufferStallCount: stallTick,
+      mobileQualityCeiling: playerSettings.mobileQualityCeiling,
+      lowBandwidthPolicy: playerSettings.lowBandwidthPolicy,
     });
     return chosen?.quality ?? 'auto';
-  }, [selectedQuality, video.renditions]);
+  }, [
+    capabilities.downlinkMbps,
+    capabilities.effectiveType,
+    capabilities.isMobileViewport,
+    capabilities.saveData,
+    playerSettings.lowBandwidthPolicy,
+    playerSettings.mobileQualityCeiling,
+    selectedQuality,
+    stallTick,
+    video.renditions,
+  ]);
 
   const activeSrc = useMemo(() => {
     const targetQuality = selectedQuality === 'auto' ? activeAutoQuality : selectedQuality;
@@ -120,26 +257,31 @@ export function VidyaVideoPlayer({
     () => video.subtitles.filter((s) => s.enabled),
     [video.subtitles]
   );
-  const [activeSubtitleId, setActiveSubtitleId] = useState<string>('off');
 
-  const hideTimerRef = useRef<number | null>(null);
-  const viewSentRef = useRef(false);
-  const stallCountRef = useRef(0);
-  const pendingResumeTimeRef = useRef<number | null>(
-    initialPositionSeconds > 3 ? initialPositionSeconds : null
-  );
-  const lastTapRef = useRef<{ time: number; side: 'left' | 'right' } | null>(null);
-  const heartbeatElapsedRef = useRef(0);
+  const [activeSubtitleId, setActiveSubtitleId] = useState<string>(() => {
+    if (!playerSettings.enableCaptionsByDefault && playerSettings.defaultSubtitleBehavior === 'off') {
+      return 'off';
+    }
+    const targetLang =
+      playerSettings.defaultSubtitleBehavior === 'auto_preferred'
+        ? video.language || playerSettings.defaultSubtitleLanguage || 'en'
+        : playerSettings.defaultSubtitleLanguage || 'en';
+    const match =
+      video.subtitles.find((s) => s.enabled && s.languageCode === targetLang) ||
+      video.subtitles.find((s) => s.enabled);
+    return match?.id ?? 'off';
+  });
 
+  const autoHideDelayMs = Math.max(1000, playerSettings.autoHideControlsMs || 3000);
   const scheduleAutoHide = useCallback(() => {
     if (hideTimerRef.current) window.clearTimeout(hideTimerRef.current);
     setControlsVisible(true);
     if (videoRef.current && !videoRef.current.paused && settingsOpen === 'none') {
       hideTimerRef.current = window.setTimeout(() => {
         setControlsVisible(false);
-      }, 3000);
+      }, autoHideDelayMs);
     }
-  }, [settingsOpen]);
+  }, [autoHideDelayMs, settingsOpen]);
 
   const persistProgress = useCallback(
     (completedFlag = false) => {
@@ -165,7 +307,6 @@ export function VidyaVideoPlayer({
     [authToken, guestSessionId, onProgressSaved, playlistId, selectedQuality, speed, video.id, video.technical.durationSeconds]
   );
 
-  // Sync speed & initial resume cleanly
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -175,13 +316,49 @@ export function VidyaVideoPlayer({
   useEffect(() => {
     viewSentRef.current = false;
     stallCountRef.current = 0;
+    setStallTick(0);
     pendingResumeTimeRef.current = initialPositionSeconds > 3 ? initialPositionSeconds : null;
     setPlayerStatus('loading');
     setErrorText('');
     setCurrentTime(initialPositionSeconds);
   }, [initialPositionSeconds, video.id]);
 
-  // Persist on unmount
+  // MediaSession integration for mobile lock-screen / OS media controls
+  useEffect(() => {
+    if (!capabilities.supportsMediaSession) return;
+    try {
+      const ms = navigator.mediaSession;
+      if (typeof MediaMetadata !== 'undefined') {
+        ms.metadata = new MediaMetadata({
+          title: video.title,
+          artist: video.teacherName || 'VidyaSetu Faculty',
+          album: `Class ${video.classLevel} · VidyaSetu`,
+          artwork: video.thumbnailUrl ? [{ src: video.thumbnailUrl, sizes: '512x512', type: 'image/jpeg' }] : [],
+        });
+      }
+      ms.setActionHandler('play', () => void videoRef.current?.play().catch(() => {}));
+      ms.setActionHandler('pause', () => videoRef.current?.pause());
+      ms.setActionHandler('seekbackward', () => {
+        if (videoRef.current) videoRef.current.currentTime = Math.max(0, videoRef.current.currentTime - 10);
+      });
+      ms.setActionHandler('seekforward', () => {
+        if (videoRef.current) videoRef.current.currentTime = Math.min(videoRef.current.duration || 0, videoRef.current.currentTime + 10);
+      });
+    } catch {
+      // Unsupported action handler in current browser
+    }
+    return () => {
+      try {
+        navigator.mediaSession.setActionHandler('play', null);
+        navigator.mediaSession.setActionHandler('pause', null);
+        navigator.mediaSession.setActionHandler('seekbackward', null);
+        navigator.mediaSession.setActionHandler('seekforward', null);
+      } catch {
+        // ignore
+      }
+    };
+  }, [capabilities.supportsMediaSession, video.classLevel, video.teacherName, video.thumbnailUrl, video.title]);
+
   useEffect(() => {
     return () => {
       persistProgress(false);
@@ -189,13 +366,13 @@ export function VidyaVideoPlayer({
     };
   }, [persistProgress]);
 
-  // Periodic watch progress + heartbeat while playing
+  const heartbeatCadenceSec = Math.max(5, playerSettings.watchHeartbeatIntervalSeconds || 10);
   useEffect(() => {
     const id = window.setInterval(() => {
       const el = videoRef.current;
       if (!el || el.paused || el.ended) return;
       heartbeatElapsedRef.current += 5;
-      if (heartbeatElapsedRef.current >= 10) {
+      if (heartbeatElapsedRef.current >= heartbeatCadenceSec) {
         persistProgress(false);
         void sendVideoTelemetryEvent(
           video.id,
@@ -214,9 +391,8 @@ export function VidyaVideoPlayer({
       }
     }, 5000);
     return () => window.clearInterval(id);
-  }, [activeAutoQuality, authToken, guestSessionId, persistProgress, playlistId, selectedQuality, video.id]);
+  }, [activeAutoQuality, authToken, guestSessionId, heartbeatCadenceSec, persistProgress, playlistId, selectedQuality, video.id]);
 
-  // Sync <track> visibility manually with browser TextTrackList
   useEffect(() => {
     const el = videoRef.current;
     if (!el) return;
@@ -304,24 +480,52 @@ export function VidyaVideoPlayer({
   };
 
   const toggleFullscreen = useCallback(async () => {
+    if (!playerSettings.enableFullscreen) return;
     const host = containerRef.current;
-    if (!host) return;
+    const vid = videoRef.current as WebkitFullscreenVideoEl | null;
+    if (!host && !vid) return;
+
+    const scrOrientation = (screen as Screen & {
+      orientation?: { lock?: (o: string) => Promise<void>; unlock?: () => void };
+    }).orientation;
+
     try {
       if (!document.fullscreenElement) {
-        await host.requestFullscreen();
-        setIsFullscreen(true);
+        if (host && typeof host.requestFullscreen === 'function') {
+          await host.requestFullscreen();
+          setIsFullscreen(true);
+          if (capabilities.isMobileViewport && scrOrientation?.lock) {
+            void scrOrientation.lock('landscape').catch(() => {});
+          }
+        } else if (vid?.webkitEnterFullscreen) {
+          vid.webkitEnterFullscreen();
+          setIsFullscreen(true);
+        }
       } else {
-        await document.exitFullscreen();
+        if (typeof document.exitFullscreen === 'function') {
+          await document.exitFullscreen();
+        } else if (vid?.webkitExitFullscreen) {
+          vid.webkitExitFullscreen();
+        }
         setIsFullscreen(false);
+        scrOrientation?.unlock?.();
       }
     } catch {
-      // Fullscreen blocked or unsupported
+      if (vid?.webkitEnterFullscreen && !isFullscreen) {
+        try {
+          vid.webkitEnterFullscreen();
+          setIsFullscreen(true);
+        } catch {
+          // Blocked by OS policy
+        }
+      }
     }
-  }, []);
+  }, [capabilities.isMobileViewport, isFullscreen, playerSettings.enableFullscreen]);
 
   const togglePiP = async () => {
+    if (!playerSettings.enablePictureInPicture) return;
     const el = videoRef.current;
-    if (!el || !document.pictureInPictureEnabled) return;
+    if (!el || !capabilities.supportsPiP) return;
     try {
       if (document.pictureInPictureElement) {
         await document.exitPictureInPicture();
@@ -333,8 +537,8 @@ export function VidyaVideoPlayer({
     }
   };
 
-  // Keyboard shortcuts when container focused
   const handleKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
+    if (!playerSettings.enableKeyboardShortcuts) return;
     if (e.target instanceof HTMLInputElement || e.target instanceof HTMLSelectElement) return;
     switch (e.key.toLowerCase()) {
       case ' ':
@@ -367,20 +571,21 @@ export function VidyaVideoPlayer({
   };
 
   const handleVideoSurfaceClick = (e: React.MouseEvent<HTMLDivElement>) => {
-    const rect = e.currentTarget.getBoundingClientRect();
-    const relX = e.clientX - rect.left;
-    const side: 'left' | 'right' = relX < rect.width / 2 ? 'left' : 'right';
-    const now = Date.now();
-    if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 300) {
-      seekBy(side === 'left' ? -10 : 10);
-      lastTapRef.current = null;
-      return;
+    if (playerSettings.enableTouchGestures) {
+      const rect = e.currentTarget.getBoundingClientRect();
+      const relX = e.clientX - rect.left;
+      const side: 'left' | 'right' = relX < rect.width / 2 ? 'left' : 'right';
+      const now = Date.now();
+      if (lastTapRef.current && lastTapRef.current.side === side && now - lastTapRef.current.time < 300) {
+        seekBy(side === 'left' ? -10 : 10);
+        lastTapRef.current = null;
+        return;
+      }
+      lastTapRef.current = { time: now, side };
     }
-    lastTapRef.current = { time: now, side };
     void togglePlay();
   };
 
-  const tokenParam = authToken ? `?authToken=${encodeURIComponent(authToken)}` : '';
   const progressPercent = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   const bufferedPercent = duration > 0 ? Math.min(100, (bufferedEnd / duration) * 100) : 0;
 
@@ -390,6 +595,7 @@ export function VidyaVideoPlayer({
       tabIndex={0}
       onKeyDown={handleKeyDown}
       onMouseMove={scheduleAutoHide}
+      onTouchStart={scheduleAutoHide}
       aria-label={`Video player for ${video.title}`}
       className="relative rounded-xl overflow-hidden bg-slate-950 border border-slate-800 select-none focus:outline-none focus:ring-2 focus:ring-blue-500 aspect-video group"
     >
@@ -399,11 +605,13 @@ export function VidyaVideoPlayer({
         poster={video.thumbnailUrl || undefined}
         playsInline
         preload="metadata"
+        autoPlay={Boolean(playerSettings.defaultAutoplay)}
         crossOrigin="anonymous"
         className="w-full h-full object-contain bg-black"
         onLoadStart={() => setPlayerStatus('loading')}
         onLoadedMetadata={(e) => {
           const el = e.currentTarget;
+          setCapabilities(detectPlayerCapabilities(el));
           setDuration(el.duration || video.technical.durationSeconds || 0);
           el.playbackRate = speed;
           if (pendingResumeTimeRef.current !== null && el.duration > pendingResumeTimeRef.current) {
@@ -440,6 +648,7 @@ export function VidyaVideoPlayer({
         onWaiting={() => {
           setPlayerStatus('buffering');
           stallCountRef.current += 1;
+          setStallTick((n) => n + 1);
           void sendVideoTelemetryEvent(
             video.id,
             {
@@ -485,7 +694,9 @@ export function VidyaVideoPlayer({
         onError={() => {
           const mediaErr = videoRef.current?.error;
           const msg =
-            mediaErr?.message || 'Unable to stream video playback. Check network connection and retry.';
+            !capabilities.isOnline
+              ? 'You appear to be offline. Waiting for connection to resume playback.'
+              : mediaErr?.message || 'Unable to stream video playback. Check network connection and retry.';
           setErrorText(msg);
           setPlayerStatus('error');
           setControlsVisible(true);
@@ -509,17 +720,30 @@ export function VidyaVideoPlayer({
             kind="subtitles"
             srcLang={track.languageCode}
             label={track.label}
-            src={`/api/videos/${encodeURIComponent(video.id)}/subtitles/${encodeURIComponent(track.id)}.vtt${tokenParam}`}
+            src={
+              video.signedSubtitleUrls?.[track.id] ||
+              `/api/videos/${encodeURIComponent(video.id)}/subtitles/${encodeURIComponent(track.id)}.vtt`
+            }
           />
         ))}
       </video>
 
-      {/* Interactive Surface Overlay for Click & Double-Tap Seek */}
+      {/* Interactive Surface Overlay */}
       <div
         onClick={handleVideoSurfaceClick}
         className="absolute inset-0 cursor-pointer"
         aria-hidden="true"
       />
+
+      {/* Offline Banner Overlay */}
+      {!capabilities.isOnline && (
+        <div className="pointer-events-none absolute top-3 inset-x-3 flex justify-center z-20">
+          <span className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-950/90 border border-amber-600 text-amber-200 text-xs font-semibold">
+            <WifiOff className="w-3.5 h-3.5" />
+            Offline — waiting for network recovery
+          </span>
+        </div>
+      )}
 
       {/* Buffering / Loading / Recovering Spinner */}
       {(playerStatus === 'loading' || playerStatus === 'buffering' || playerStatus === 'recovering') && (
@@ -562,7 +786,7 @@ export function VidyaVideoPlayer({
                 void videoRef.current.play().catch(() => {});
               }
             }}
-            className="mt-4 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold"
+            className="mt-4 min-h-10 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-xs font-semibold"
           >
             Retry Playback
           </button>
@@ -577,7 +801,6 @@ export function VidyaVideoPlayer({
             : 'opacity-0 pointer-events-none'
         }`}
       >
-        {/* Scrub Seek Slider */}
         <div className="relative flex items-center mb-2.5 group/bar">
           <div className="w-full h-1.5 rounded-full bg-white/25 overflow-hidden relative">
             <div
@@ -601,17 +824,17 @@ export function VidyaVideoPlayer({
               if (videoRef.current) videoRef.current.currentTime = next;
               setCurrentTime(next);
             }}
-            className="absolute inset-0 w-full opacity-0 cursor-pointer h-5 -top-1.5"
+            className="absolute inset-0 w-full opacity-0 cursor-pointer h-6 -top-2"
           />
         </div>
 
         <div className="flex items-center justify-between gap-2 text-white">
-          <div className="flex items-center gap-1.5 sm:gap-2.5">
+          <div className="flex items-center gap-1 sm:gap-2">
             <button
               type="button"
               onClick={() => void togglePlay()}
               aria-label={playerStatus === 'playing' ? 'Pause' : 'Play'}
-              className="w-9 h-9 rounded-lg hover:bg-white/15 flex items-center justify-center"
+              className="w-10 h-10 sm:w-9 sm:h-9 rounded-lg hover:bg-white/15 flex items-center justify-center"
             >
               {playerStatus === 'playing' ? (
                 <Pause className="w-5 h-5" />
@@ -647,7 +870,7 @@ export function VidyaVideoPlayer({
                   if (videoRef.current) videoRef.current.muted = next;
                 }}
                 aria-label={muted ? 'Unmute' : 'Mute'}
-                className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center"
+                className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center"
               >
                 {muted || volume === 0 ? (
                   <VolumeX className="w-4 h-4" />
@@ -681,22 +904,20 @@ export function VidyaVideoPlayer({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-2 relative">
-            {/* Speed Button */}
             <button
               type="button"
               onClick={() => setSettingsOpen((p) => (p === 'speed' ? 'none' : 'speed'))}
-              className="px-2 py-1 rounded-md hover:bg-white/15 text-xs font-semibold tabular-nums"
+              className="min-h-8 px-2 py-1 rounded-md hover:bg-white/15 text-xs font-semibold tabular-nums"
               aria-label="Playback speed"
             >
               {speed}x
             </button>
 
-            {/* Captions Button (only rendered when subtitle tracks exist) */}
             {enabledSubtitles.length > 0 && (
               <button
                 type="button"
                 onClick={() => setSettingsOpen((p) => (p === 'captions' ? 'none' : 'captions'))}
-                className={`w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center ${
+                className={`w-9 h-9 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center ${
                   activeSubtitleId !== 'off' ? 'text-blue-400' : ''
                 }`}
                 aria-label="Subtitles and captions"
@@ -705,12 +926,11 @@ export function VidyaVideoPlayer({
               </button>
             )}
 
-            {/* Quality Selector Button */}
             {playerSettings.allowManualQualitySelection && (
               <button
                 type="button"
                 onClick={() => setSettingsOpen((p) => (p === 'quality' ? 'none' : 'quality'))}
-                className="px-2 py-1 rounded-md hover:bg-white/15 text-xs font-semibold inline-flex items-center gap-1"
+                className="min-h-8 px-2 py-1 rounded-md hover:bg-white/15 text-xs font-semibold inline-flex items-center gap-1"
                 aria-label="Video quality settings"
               >
                 <Settings className="w-3.5 h-3.5" />
@@ -720,7 +940,7 @@ export function VidyaVideoPlayer({
               </button>
             )}
 
-            {typeof document !== 'undefined' && document.pictureInPictureEnabled && (
+            {playerSettings.enablePictureInPicture && capabilities.supportsPiP && (
               <button
                 type="button"
                 onClick={() => void togglePiP()}
@@ -731,20 +951,22 @@ export function VidyaVideoPlayer({
               </button>
             )}
 
-            <button
-              type="button"
-              onClick={() => void toggleFullscreen()}
-              aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
-              className="w-8 h-8 rounded-lg hover:bg-white/15 flex items-center justify-center"
-            >
-              {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
-            </button>
+            {playerSettings.enableFullscreen && capabilities.supportsFullscreen && (
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                aria-label={isFullscreen ? 'Exit fullscreen' : 'Fullscreen'}
+                className="w-9 h-9 sm:w-8 sm:h-8 rounded-lg hover:bg-white/15 flex items-center justify-center"
+              >
+                {isFullscreen ? <Minimize className="w-4 h-4" /> : <Maximize className="w-4 h-4" />}
+              </button>
+            )}
 
             {/* Popover Menus */}
             {settingsOpen === 'speed' && (
               <div className="absolute right-0 bottom-11 w-36 rounded-xl bg-slate-900/95 border border-slate-700 p-1.5 shadow-xl text-xs">
                 <p className="px-2 py-1 text-[10px] font-bold uppercase text-slate-400">Speed</p>
-                {SPEED_OPTIONS.map((sp) => (
+                {allowedSpeeds.map((sp) => (
                   <button
                     key={sp}
                     type="button"

@@ -612,6 +612,7 @@ export function AdminPanel({
           {activeModule === 'video_media' && (
             <VideoControlCenterHub
               token={activeToken}
+              adminRole={adminProfile.role}
               boards={bundle.boards}
               streams={bundle.streams}
               subjects={bundle.subjects}

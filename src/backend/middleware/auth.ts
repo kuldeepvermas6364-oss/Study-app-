@@ -18,6 +18,14 @@ const GOOGLE_SECURETOKEN_JWKS = createRemoteJWKSet(
   )
 );
 
+let jwksResolverForTests: Parameters<typeof jwtVerify>[1] | null = null;
+
+export function setFirebaseJwksResolverForTests(
+  jwks: Parameters<typeof jwtVerify>[1] | null
+): void {
+  jwksResolverForTests = jwks;
+}
+
 export interface VerifiedTokenIdentity {
   uid: string;
   email: string;
@@ -52,7 +60,7 @@ export async function verifyFirebaseIdToken(
     throw new Error('Firebase project configuration is missing.');
   }
 
-  const keyResolver = jwksOverride ?? GOOGLE_SECURETOKEN_JWKS;
+  const keyResolver = jwksOverride ?? jwksResolverForTests ?? GOOGLE_SECURETOKEN_JWKS;
   const { payload } = await jwtVerify(token, keyResolver as never, {
     issuer: `https://securetoken.google.com/${cfg.projectId}`,
     audience: cfg.projectId,

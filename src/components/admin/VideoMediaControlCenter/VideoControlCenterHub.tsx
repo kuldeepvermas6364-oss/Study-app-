@@ -12,11 +12,13 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import type {
   AcademicStream,
+  AdminRole,
   Chapter,
   EducationBoard,
   Subject,
   Topic,
 } from '../../../shared/types/academic.ts';
+import { getVideoPermissionsForRole } from '../../../shared/domain/rbac.ts';
 import type {
   MediaImageRecord,
   VideoAnalyticsReport,
@@ -41,7 +43,7 @@ import { PlaylistManager } from './PlaylistManager.tsx';
 import { VideoAnalyticsPanel } from './VideoAnalyticsPanel.tsx';
 import { VideoLibraryManager } from './VideoLibraryManager.tsx';
 import { VideoProcessingJobsPanel } from './VideoProcessingJobsPanel.tsx';
-import { VideoQualityAndInfraPanel } from './VideoQualityAndInfraPanel.tsx';
+import { VideoSystemSettingsPanel } from './VideoSystemSettingsPanel.tsx';
 import { VideoUploadStudio } from './VideoUploadStudio.tsx';
 
 type VideoCenterTab =
@@ -56,6 +58,7 @@ type VideoCenterTab =
 
 interface VideoControlCenterHubProps {
   token: string;
+  adminRole?: AdminRole;
   boards: EducationBoard[];
   streams: AcademicStream[];
   subjects: Subject[];
@@ -70,13 +73,14 @@ const TABS: Array<{ id: VideoCenterTab; label: string; icon: typeof LayoutDashbo
   { id: 'upload', label: 'Upload Studio', icon: Upload },
   { id: 'playlists', label: 'Playlists', icon: ListVideo },
   { id: 'images', label: 'Media Images', icon: ImageIcon },
-  { id: 'quality_infra', label: 'Quality & Storage', icon: Settings2 },
+  { id: 'quality_infra', label: 'Settings & Health', icon: Settings2 },
   { id: 'jobs', label: 'Processing Jobs', icon: Cpu },
   { id: 'analytics', label: 'Analytics & Reports', icon: BarChart3 },
 ];
 
 export function VideoControlCenterHub({
   token,
+  adminRole,
   boards,
   streams,
   subjects,
@@ -94,6 +98,8 @@ export function VideoControlCenterHub({
   const [jobs, setJobs] = useState<VideoProcessingJobRecord[]>([]);
   const [analyticsReport, setAnalyticsReport] = useState<VideoAnalyticsReport | null>(null);
   const [issueReports, setIssueReports] = useState<VideoIssueReportRecord[]>([]);
+
+  const permissions = overviewData?.permissions ?? getVideoPermissionsForRole(adminRole ?? 'viewer');
 
   const loadAll = useCallback(async () => {
     if (!token) return;
@@ -128,6 +134,11 @@ export function VideoControlCenterHub({
     void loadAll();
   }, [loadAll]);
 
+  const visibleTabs = TABS.filter((t) => {
+    if (t.id === 'upload' && !permissions.uploadVideos) return false;
+    return true;
+  });
+
   return (
     <div className="space-y-5">
       {/* Header + Sub-nav */}
@@ -135,17 +146,19 @@ export function VideoControlCenterHub({
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-lg font-bold text-slate-900 dark:text-slate-100">
-              VidyaSetu Video & Media Control Center
+              VidyaSetu Video &amp; Media Control Center
             </h2>
             <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
-              Centralized video ingestion, authentic quality renditions, playlists, captions, image assets, and student telemetry.
+              Centralized video ingestion, authentic quality renditions, playlists, captions, security rules, and system health.
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <Button variant="primary" size="sm" onClick={() => setActiveTab('upload')}>
-              <Upload className="w-3.5 h-3.5 mr-1.5" />
-              Upload Video
-            </Button>
+            {permissions.uploadVideos && (
+              <Button variant="primary" size="sm" onClick={() => setActiveTab('upload')}>
+                <Upload className="w-3.5 h-3.5 mr-1.5" />
+                Upload Video
+              </Button>
+            )}
             <Button variant="secondary" size="sm" onClick={() => void loadAll()} disabled={loading}>
               <RefreshCw className={`w-3.5 h-3.5 mr-1.5 ${loading ? 'animate-spin' : ''}`} />
               Refresh
@@ -154,7 +167,7 @@ export function VideoControlCenterHub({
         </div>
 
         <div className="flex flex-wrap gap-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
-          {TABS.map((t) => {
+          {visibleTabs.map((t) => {
             const Icon = t.icon;
             const active = activeTab === t.id;
             return (
@@ -196,6 +209,8 @@ export function VideoControlCenterHub({
                 'Storage CDN',
                 overviewData.infrastructure.connected
                   ? overviewData.infrastructure.cloudName || 'Cloudinary'
+                  : overviewData.infrastructure.configured
+                  ? 'Cloudinary Error'
                   : 'Backup Chunked',
               ],
             ].map(([label, val]) => (
@@ -243,10 +258,10 @@ export function VideoControlCenterHub({
             <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
               <div className="flex items-center justify-between">
                 <h3 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-                  Media Infrastructure Snapshot
+                  Media Infrastructure &amp; Security Snapshot
                 </h3>
                 <Button variant="ghost" size="sm" onClick={() => setActiveTab('quality_infra')}>
-                  Configure
+                  Settings &amp; Health
                 </Button>
               </div>
               <p className="text-xs text-slate-700 dark:text-slate-300">
@@ -255,15 +270,20 @@ export function VideoControlCenterHub({
               <p className="text-xs text-slate-600 dark:text-slate-400">
                 Default Policy: <strong>{overviewData.qualityConfig.defaultQualityPolicy}</strong> ·
                 Max Resolution: <strong>{overviewData.qualityConfig.maxProcessingResolution}</strong> ·
-                Adaptive Streaming:{' '}
-                <strong>{overviewData.qualityConfig.adaptiveStreamingEnabled ? 'On' : 'Off'}</strong>
+                Signed URLs:{' '}
+                <strong>
+                  {overviewData.systemSettings?.streaming.requireSignedUrlsForRestricted ? 'Required' : 'Optional'}
+                </strong>
+                {overviewData.health
+                  ? ` · Health Score: ${overviewData.health.performance.deliveryHealthScore}/100`
+                  : ''}
               </p>
             </div>
           </div>
         </div>
       )}
 
-      {activeTab === 'upload' && (
+      {activeTab === 'upload' && permissions.uploadVideos && (
         <VideoUploadStudio
           token={token}
           boards={boards}
@@ -271,6 +291,8 @@ export function VideoControlCenterHub({
           subjects={subjects}
           chapters={chapters}
           topics={topics}
+          systemSettings={overviewData?.systemSettings}
+          canUpload={permissions.uploadVideos}
           onVideoRegistered={() => void loadAll()}
           onFeedback={onFeedback}
         />
@@ -285,6 +307,7 @@ export function VideoControlCenterHub({
           subjects={subjects}
           chapters={chapters}
           topics={topics}
+          permissions={permissions}
           onRefresh={() => void loadAll()}
           onFeedback={onFeedback}
         />
@@ -314,11 +337,14 @@ export function VideoControlCenterHub({
         />
       )}
 
-      {activeTab === 'quality_infra' && overviewData && (
-        <VideoQualityAndInfraPanel
+      {activeTab === 'quality_infra' && overviewData && overviewData.systemSettings && (
+        <VideoSystemSettingsPanel
           token={token}
+          systemSettings={overviewData.systemSettings}
           qualityConfig={overviewData.qualityConfig}
           infrastructure={overviewData.infrastructure}
+          initialHealth={overviewData.health}
+          permissions={permissions}
           localTrackedBytes={overviewData.overview.localTrackedBytes}
           onRefresh={() => void loadAll()}
           onFeedback={onFeedback}

@@ -282,24 +282,41 @@ export function canStudentAccessVideo(params: {
   isSignedIn: boolean;
   isAdmin?: boolean;
   studentProfile?: Partial<StudentAccountRecord> | null;
+  enrolledSubjectIds?: string[];
+  accessPolicy?: {
+    enforceStudentOnlyForProtected?: boolean;
+    enforceClassRestrictions?: boolean;
+    enforceStreamRestrictions?: boolean;
+    enforceSubjectRestrictions?: boolean;
+  };
 }): { allowed: boolean; reason?: string } {
-  const { video, isSignedIn, isAdmin, studentProfile } = params;
+  const { video, isSignedIn, isAdmin, studentProfile, enrolledSubjectIds, accessPolicy } = params;
   if (isAdmin) return { allowed: true };
 
   if (video.status !== 'published') {
     return { allowed: false, reason: 'This video lesson is not currently published.' };
   }
 
+  const enforceStudentOnly = accessPolicy?.enforceStudentOnlyForProtected !== false;
+  const enforceClass = accessPolicy?.enforceClassRestrictions !== false;
+  const enforceStream = accessPolicy?.enforceStreamRestrictions !== false;
+  const enforceSubject = accessPolicy?.enforceSubjectRestrictions !== false;
+
   switch (video.accessLevel) {
     case 'public_app':
       return { allowed: true };
     case 'logged_in_students':
+      if (!enforceStudentOnly) return { allowed: true };
       return isSignedIn
         ? { allowed: true }
         : { allowed: false, reason: 'Sign in with your student account to watch this lesson.' };
     case 'selected_classes': {
-      if (!isSignedIn || !studentProfile) {
+      if (enforceStudentOnly && (!isSignedIn || !studentProfile)) {
         return { allowed: false, reason: 'Sign in to access class-restricted lessons.' };
+      }
+      if (!enforceClass) return { allowed: true };
+      if (!studentProfile?.classLevel) {
+        return { allowed: false, reason: 'Select your class profile to access class-restricted lessons.' };
       }
       const allowedClasses =
         video.allowedClassLevels && video.allowedClassLevels.length > 0
@@ -310,8 +327,12 @@ export function canStudentAccessVideo(params: {
         : { allowed: false, reason: `Restricted to Class ${allowedClasses.join(' & ')}.` };
     }
     case 'selected_streams': {
-      if (!isSignedIn || !studentProfile?.streamId) {
+      if (enforceStudentOnly && (!isSignedIn || !studentProfile?.streamId)) {
         return { allowed: false, reason: 'Select your stream & sign in to access this lesson.' };
+      }
+      if (!enforceStream) return { allowed: true };
+      if (!studentProfile?.streamId) {
+        return { allowed: false, reason: 'Select your stream to access stream-restricted lessons.' };
       }
       const allowedStreams =
         video.allowedStreamIds && video.allowedStreamIds.length > 0
@@ -322,15 +343,24 @@ export function canStudentAccessVideo(params: {
         : { allowed: false, reason: 'This lesson is restricted to a different academic stream.' };
     }
     case 'selected_subjects': {
-      if (!isSignedIn) {
+      if (enforceStudentOnly && !isSignedIn) {
         return { allowed: false, reason: 'Sign in to access subject-scoped lessons.' };
       }
       if (
+        enforceClass &&
         video.allowedClassLevels?.length &&
         studentProfile?.classLevel &&
         !video.allowedClassLevels.includes(studentProfile.classLevel)
       ) {
         return { allowed: false, reason: 'Restricted to selected student classes.' };
+      }
+      if (
+        enforceSubject &&
+        video.allowedSubjectIds?.length &&
+        enrolledSubjectIds?.length &&
+        !video.allowedSubjectIds.some((sid) => enrolledSubjectIds.includes(sid))
+      ) {
+        return { allowed: false, reason: 'This lesson is restricted to enrolled subject students.' };
       }
       return { allowed: true };
     }
@@ -341,11 +371,16 @@ export function canStudentAccessVideo(params: {
   }
 }
 
-export function shouldCountAsNewView(lastViewedAtIso: string | undefined, nowMs: number): boolean {
+export function shouldCountAsNewView(
+  lastViewedAtIso: string | undefined,
+  nowMs: number,
+  dedupeWindowMinutes = 30
+): boolean {
   if (!lastViewedAtIso) return true;
   const lastMs = new Date(lastViewedAtIso).getTime();
   if (Number.isNaN(lastMs)) return true;
-  return nowMs - lastMs >= VIEW_DEDUPE_WINDOW_MS;
+  const windowMs = Math.max(1, Math.min(1440, dedupeWindowMinutes)) * 60 * 1000;
+  return nowMs - lastMs >= windowMs;
 }
 
 export function recommendLessonsForStudent(params: {

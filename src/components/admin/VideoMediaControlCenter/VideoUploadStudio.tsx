@@ -8,8 +8,13 @@ import type {
   Subject,
   Topic,
 } from '../../../shared/types/academic.ts';
-import type { VideoAccessLevel, VideoLessonRecord } from '../../../shared/types/video.ts';
+import type {
+  VideoAccessLevel,
+  VideoLessonRecord,
+  VideoSystemSettings,
+} from '../../../shared/types/video.ts';
 import {
+  cancelVideoUploadSession,
   checkVideoUploadSignature,
   formatBytesCompact,
   formatDurationClock,
@@ -46,6 +51,8 @@ interface UploadQueueItem {
   telemetry: VideoUploadTelemetry;
   errorMessage?: string;
   registeredVideoId?: string;
+  uploadSessionId?: string;
+  idempotencyKey: string;
 }
 
 interface VideoUploadStudioProps {
@@ -55,6 +62,8 @@ interface VideoUploadStudioProps {
   subjects: Subject[];
   chapters: Chapter[];
   topics: Topic[];
+  systemSettings?: VideoSystemSettings;
+  canUpload?: boolean;
   onVideoRegistered: (video: VideoLessonRecord) => void;
   onFeedback: (msg: string, isError?: boolean) => void;
 }
@@ -141,6 +150,8 @@ export function VideoUploadStudio({
   subjects,
   chapters,
   topics,
+  systemSettings,
+  canUpload = true,
   onVideoRegistered,
   onFeedback,
 }: VideoUploadStudioProps) {
@@ -158,15 +169,22 @@ export function VideoUploadStudio({
 
   const enqueueFiles = useCallback(
     async (fileList: FileList | File[]) => {
+      if (!canUpload) {
+        onFeedback('Your administrator role cannot upload videos.', true);
+        return;
+      }
       const files = Array.from(fileList);
       if (files.length === 0) return;
 
+      const isBatchItem = files.length > 1;
       for (const file of files) {
         const localId = `upq_${Date.now()}_${Math.random().toString(36).slice(2, 7)}`;
+        const idempotencyKey = `videm_${file.name.slice(0, 24)}_${file.size}_${file.lastModified}_${Math.random().toString(36).slice(2, 6)}`;
         const cleanBaseTitle = file.name.replace(/\.[^/.]+$/, '').replace(/[_-]+/g, ' ').trim();
         const probed = await probeLocalVideoMetadata(file);
 
         let duplicateWarning: string | null = null;
+        let uploadSessionId: string | undefined;
         try {
           const check = await checkVideoUploadSignature(token, {
             kind: 'video',
@@ -174,7 +192,10 @@ export function VideoUploadStudio({
             mimeType: file.type || 'video/mp4',
             byteSize: file.size,
             title: cleanBaseTitle,
+            idempotencyKey,
+            isBatchItem,
           });
+          uploadSessionId = check.sessionId;
           if (check.duplicateMatch) {
             duplicateWarning = `Possible duplicate: "${check.duplicateMatch.title}" (${check.duplicateMatch.fileName}) already exists.`;
           }
@@ -200,7 +221,7 @@ export function VideoUploadStudio({
           subjectId: '',
           chapterId: '',
           topicId: '',
-          accessLevel: 'logged_in_students',
+          accessLevel: systemSettings?.access.defaultNewVideoVisibility || 'logged_in_students',
           publishImmediately: false,
           width: probed.width,
           height: probed.height,
@@ -208,6 +229,8 @@ export function VideoUploadStudio({
           localThumbDataUrl: probed.thumbnailDataUrl,
           duplicateWarning,
           status: 'queued',
+          uploadSessionId,
+          idempotencyKey,
           telemetry: {
             percent: 0,
             loadedBytes: 0,
@@ -219,7 +242,7 @@ export function VideoUploadStudio({
         setQueue((prev) => [...prev, item]);
       }
     },
-    [defaultBoardId, defaultClassLevel, defaultStreamId, onFeedback, token]
+    [canUpload, defaultBoardId, defaultClassLevel, defaultStreamId, onFeedback, systemSettings?.access.defaultNewVideoVisibility, token]
   );
 
   const patchItem = useCallback((localId: string, patch: Partial<UploadQueueItem>) => {
@@ -278,6 +301,8 @@ export function VideoUploadStudio({
           `/api/files/${encodeURIComponent(uploadedAsset.assetId)}`;
 
         const regRes = await registerUploadedVideo(token, {
+          idempotencyKey: item.idempotencyKey,
+          uploadSessionId: item.uploadSessionId,
           title: item.title.trim(),
           description: item.description.trim(),
           teacherName: item.teacherName.trim() || 'VidyaSetu Faculty',
@@ -356,6 +381,10 @@ export function VideoUploadStudio({
 
   const handleCancelUpload = (localId: string) => {
     abortControllersRef.current[localId]?.abort();
+    const target = queue.find((q) => q.localId === localId);
+    if (target?.uploadSessionId) {
+      void cancelVideoUploadSession(token, target.uploadSessionId).catch(() => {});
+    }
     patchItem(localId, { status: 'cancelled', errorMessage: 'Upload cancelled by administrator.' });
   };
 
@@ -406,18 +435,18 @@ export function VideoUploadStudio({
           <Upload className="w-6 h-6" />
         </div>
         <h3 className="text-base font-bold text-slate-900 dark:text-slate-100">
-          Drag & drop lesson videos here
+          Drag &amp; drop lesson videos here
         </h3>
         <p className="text-sm text-slate-600 dark:text-slate-400 mt-1 max-w-xl mx-auto">
-          Supports MP4, WebM, MOV, M4V, and MKV. Resolution, duration, aspect ratio, and thumbnail frame are inspected automatically before upload.
+          Allowed: {(systemSettings?.upload.allowedFormats ?? ['mp4', 'webm', 'mov', 'mkv']).map((f) => f.toUpperCase()).join(', ')} · Max {systemSettings?.upload.maxUploadSizeMb ?? 500} MB per upload · Multi-upload: {systemSettings?.upload.allowMultiUpload === false ? 'Single file' : 'Enabled'}.
         </p>
         <div className="mt-4 flex flex-wrap justify-center gap-3">
-          <Button variant="primary" onClick={() => fileInputRef.current?.click()}>
+          <Button variant="primary" disabled={!canUpload} onClick={() => fileInputRef.current?.click()}>
             <FileVideo className="w-4 h-4 mr-2" />
             Select Video Files
           </Button>
           {queue.some((q) => q.status === 'queued' || q.status === 'failed') && (
-            <Button variant="secondary" onClick={() => void handleUploadAllQueued()}>
+            <Button variant="secondary" disabled={!canUpload} onClick={() => void handleUploadAllQueued()}>
               Start All Queued ({queue.filter((q) => q.status === 'queued' || q.status === 'failed').length})
             </Button>
           )}

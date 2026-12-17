@@ -4,14 +4,19 @@
  */
 
 import type {
+  AdminOverviewPermissionsPayload,
   CloudinaryInfrastructureSnapshot,
   ImageCropConfig,
   MediaImageRecord,
   PlaybackSpeedOption,
   StudentVideoCatalogResponse,
+  StudentVideoPlayerSettings,
   VideoAccessLevel,
   VideoAnalyticsEventRecord,
   VideoAnalyticsReport,
+  VideoAuditAction,
+  VideoAuditLogRecord,
+  VideoDeletionImpact,
   VideoIssueReportRecord,
   VideoLessonRecord,
   VideoPlaylistRecord,
@@ -19,9 +24,13 @@ import type {
   VideoQualityConfig,
   VideoQualityLabel,
   VideoSubtitleTrack,
+  VideoSystemHealthSnapshot,
+  VideoSystemSettings,
   VideoWatchProgressRecord,
 } from '../shared/types/video.ts';
 import { uploadAdminAsset, type UploadAssetResponse } from './apiClient.ts';
+
+export type { StudentVideoPlayerSettings };
 
 async function videoJson<T>(url: string, init?: RequestInit): Promise<T> {
   const res = await fetch(url, init);
@@ -73,6 +82,9 @@ export interface AdminVideoOverviewData {
   };
   infrastructure: CloudinaryInfrastructureSnapshot;
   qualityConfig: VideoQualityConfig;
+  systemSettings?: VideoSystemSettings;
+  health?: VideoSystemHealthSnapshot;
+  permissions?: AdminOverviewPermissionsPayload;
 }
 
 export async function fetchAdminVideoOverview(token: string): Promise<AdminVideoOverviewData> {
@@ -115,10 +127,13 @@ export async function checkVideoUploadSignature(
     mimeType: string;
     byteSize: number;
     title?: string;
+    idempotencyKey?: string;
+    isBatchItem?: boolean;
   }
 ): Promise<{
   mode: 'cloudinary' | 'firestore_chunked';
   assetId: string;
+  sessionId?: string;
   sanitizedFileName: string;
   maxAllowedBytes: number;
   duplicateMatch: { id: string; title: string; fileName: string } | null;
@@ -127,6 +142,16 @@ export async function checkVideoUploadSignature(
     method: 'POST',
     headers: bearerHeaders(token),
     body: JSON.stringify(payload),
+  });
+}
+
+export async function cancelVideoUploadSession(
+  token: string,
+  sessionId: string
+): Promise<{ ok: boolean }> {
+  return videoJson(`/api/admin/videos/upload/session/${encodeURIComponent(sessionId)}/cancel`, {
+    method: 'POST',
+    headers: bearerHeaders(token, false),
   });
 }
 
@@ -234,20 +259,39 @@ export async function replaceAdminVideoFile(
 export async function runAdminVideoBulkAction(
   token: string,
   action: 'publish' | 'unpublish' | 'archive' | 'delete',
-  videoIds: string[]
+  videoIds: string[],
+  archiveOnly?: boolean
 ): Promise<{ updatedCount: number; failed: Array<{ id: string; reason: string }> }> {
   return videoJson('/api/admin/videos/bulk', {
     method: 'POST',
     headers: bearerHeaders(token),
-    body: JSON.stringify({ action, videoIds }),
+    body: JSON.stringify({ action, videoIds, archiveOnly }),
+  });
+}
+
+export async function fetchVideoDeletionImpact(
+  token: string,
+  videoId: string
+): Promise<{ impact: VideoDeletionImpact }> {
+  return videoJson(`/api/admin/videos/${encodeURIComponent(videoId)}/delete-impact`, {
+    headers: bearerHeaders(token, false),
+  });
+}
+
+export async function deleteAdminVideoSafe(
+  token: string,
+  videoId: string,
+  options?: { archiveOnly?: boolean }
+): Promise<{ ok: boolean; deletedId: string; archivedOnly?: boolean; impact?: VideoDeletionImpact }> {
+  const qs = options?.archiveOnly ? '?archiveOnly=true' : '';
+  return videoJson(`/api/admin/videos/${encodeURIComponent(videoId)}${qs}`, {
+    method: 'DELETE',
+    headers: bearerHeaders(token, false),
   });
 }
 
 export async function deleteAdminVideo(token: string, videoId: string): Promise<void> {
-  await videoJson(`/api/admin/videos/${encodeURIComponent(videoId)}`, {
-    method: 'DELETE',
-    headers: bearerHeaders(token, false),
-  });
+  await deleteAdminVideoSafe(token, videoId);
 }
 
 // Subtitles
@@ -438,6 +482,73 @@ export async function saveAdminVideoQualityConfig(
   });
 }
 
+export async function fetchAdminVideoSystemSettings(
+  token: string
+): Promise<{
+  systemSettings: VideoSystemSettings;
+  permissions: AdminOverviewPermissionsPayload;
+}> {
+  return videoJson('/api/admin/videos/system-settings', {
+    headers: bearerHeaders(token, false),
+  });
+}
+
+export async function saveAdminVideoSystemSettings(
+  token: string,
+  patch: Partial<VideoSystemSettings>
+): Promise<{ systemSettings: VideoSystemSettings; qualityConfig: VideoQualityConfig }> {
+  return videoJson('/api/admin/videos/system-settings', {
+    method: 'PUT',
+    headers: bearerHeaders(token),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function fetchAdminVideoHealth(
+  token: string
+): Promise<{
+  infrastructure: CloudinaryInfrastructureSnapshot;
+  health: VideoSystemHealthSnapshot;
+}> {
+  return videoJson('/api/admin/videos/performance-health', {
+    headers: bearerHeaders(token, false),
+  });
+}
+
+export async function testAdminVideoHealth(
+  token: string
+): Promise<{
+  infrastructure: CloudinaryInfrastructureSnapshot;
+  health: VideoSystemHealthSnapshot;
+}> {
+  return videoJson('/api/admin/videos/health/test', {
+    method: 'POST',
+    headers: bearerHeaders(token, false),
+  });
+}
+
+export async function fetchAdminVideoAuditLogs(
+  token: string,
+  filters?: {
+    action?: VideoAuditAction;
+    resourceType?: VideoAuditLogRecord['resourceType'];
+    result?: VideoAuditLogRecord['result'];
+    search?: string;
+    limit?: number;
+  }
+): Promise<{ logs: VideoAuditLogRecord[] }> {
+  const qs = new URLSearchParams();
+  if (filters?.action) qs.set('action', filters.action);
+  if (filters?.resourceType) qs.set('resourceType', filters.resourceType);
+  if (filters?.result) qs.set('result', filters.result);
+  if (filters?.search) qs.set('search', filters.search);
+  if (filters?.limit) qs.set('limit', String(filters.limit));
+  const tail = qs.toString() ? `?${qs.toString()}` : '';
+  return videoJson(`/api/admin/videos/audit-logs${tail}`, {
+    headers: bearerHeaders(token, false),
+  });
+}
+
 export async function fetchAdminVideoAnalytics(
   token: string,
   filters?: { videoId?: string; classLevel?: 10 | 12 | ''; subjectId?: string }
@@ -480,13 +591,6 @@ export async function resolveAdminVideoReport(
 // Student Video Learning Experience APIs
 // ---------------------------------------------------------------------------
 
-export interface StudentVideoPlayerSettings {
-  adaptiveStreamingEnabled: boolean;
-  allowManualQualitySelection: boolean;
-  defaultQualityPolicy: VideoQualityConfig['defaultQualityPolicy'];
-  rememberStudentPreferences: boolean;
-}
-
 export type StudentVideoCatalogPayload = StudentVideoCatalogResponse;
 
 export async function fetchStudentVideoCatalog(
@@ -503,9 +607,9 @@ export async function fetchStudentVideoDetail(
   videoId: string,
   token?: string | null
 ): Promise<{
-  video: VideoLessonRecord & { playbackStreamUrl: string };
+  video: VideoLessonRecord & { playbackStreamUrl: string; signedSubtitleUrls?: Record<string, string> };
   progress: VideoWatchProgressRecord | null;
-  relatedVideos: Array<VideoLessonRecord & { playbackStreamUrl: string }>;
+  relatedVideos: Array<VideoLessonRecord & { playbackStreamUrl: string; signedSubtitleUrls?: Record<string, string> }>;
   playerSettings: StudentVideoPlayerSettings;
 }> {
   return videoJson(`/api/videos/${encodeURIComponent(videoId)}`, {

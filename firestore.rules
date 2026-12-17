@@ -72,6 +72,12 @@ service cloud.firestore {
       );
     }
 
+    function isVideoMediaUploader() {
+      return isBootstrappedAdmin() || (
+        isAdmin() && adminDoc().role in ['super_admin', 'admin', 'content_manager', 'content_admin', 'video_manager', 'editor']
+      );
+    }
+
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -99,7 +105,7 @@ service cloud.firestore {
         && isValidId(data.uid)
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 254
         && data.fullName is string && data.fullName.size() >= 1 && data.fullName.size() <= 160
-        && data.role in ['super_admin', 'admin', 'content_manager', 'content_admin', 'reviewer']
+        && data.role in ['super_admin', 'admin', 'content_manager', 'content_admin', 'video_manager', 'editor', 'reviewer', 'viewer']
         && data.status in ['active', 'suspended']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -969,17 +975,17 @@ service cloud.firestore {
     match /uploaded_assets/{assetId} {
       allow get: if isValidId(assetId) && (isAdmin() || existing().status == 'published');
       allow list: if isAdmin() || existing().status == 'published';
-      allow create: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == assetId && incoming().uploadedByUid == request.auth.uid && incoming().createdAt == request.time;
-      allow update: if isValidId(assetId) && isContentEditor() && isValidUploadedAsset(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
-      allow delete: if isValidId(assetId) && isContentEditor();
+      allow create: if isValidId(assetId) && (isContentEditor() || (isVideoMediaUploader() && incoming().kind in ['video', 'image'])) && isValidUploadedAsset(incoming()) && incoming().id == assetId && incoming().uploadedByUid == request.auth.uid && incoming().createdAt == request.time;
+      allow update: if isValidId(assetId) && (isContentEditor() || (isVideoMediaUploader() && existing().kind in ['video', 'image'] && incoming().kind in ['video', 'image'])) && isValidUploadedAsset(incoming()) && incoming().id == existing().id && incoming().createdAt == existing().createdAt;
+      allow delete: if isValidId(assetId) && (isContentEditor() || (isVideoMediaUploader() && existing().kind in ['video', 'image']));
     }
 
     match /uploaded_assets_chunks/{chunkId} {
       allow get: if isValidId(chunkId) && (isAdmin() || existing().status == 'published');
       allow list: if isAdmin() || existing().status == 'published';
-      allow create: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == chunkId;
-      allow update: if isValidId(chunkId) && isContentEditor() && isValidUploadedAssetChunk(incoming()) && incoming().id == existing().id;
-      allow delete: if isValidId(chunkId) && isContentEditor();
+      allow create: if isValidId(chunkId) && isVideoMediaUploader() && isValidUploadedAssetChunk(incoming()) && incoming().id == chunkId;
+      allow update: if isValidId(chunkId) && isVideoMediaUploader() && isValidUploadedAssetChunk(incoming()) && incoming().id == existing().id;
+      allow delete: if isValidId(chunkId) && isVideoMediaUploader();
     }
 
     match /ai_admin_config/{configId} {

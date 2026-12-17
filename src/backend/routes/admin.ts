@@ -46,6 +46,8 @@ import {
   canManageAppSettings,
   canManageStudents,
   canPublishContent,
+  canPublishVideos,
+  canUploadVideos,
   canVerifyContent,
   canWriteCurriculumAndContent,
   normalizeAdminRole,
@@ -156,8 +158,25 @@ import {
 
 const requireContentWrite = requireAdminPermission(
   canWriteCurriculumAndContent,
-  'Reviewers have read and verification permissions only.'
+  'Reviewers and view-only staff cannot modify curriculum or document records.'
 );
+const requireMediaAssetUpload: ReturnType<typeof requireAdminPermission> = (req, res, next) => {
+  const role = req.adminContext?.role;
+  const kind = typeof req.body?.kind === 'string' ? req.body.kind : '';
+  const allowed =
+    Boolean(role) &&
+    (canWriteCurriculumAndContent(role!) ||
+      (canUploadVideos(role!) && (!kind || kind === 'video' || kind === 'image')));
+  if (!allowed) {
+    res.status(403).json({
+      error: 'Insufficient administrator permissions',
+      code: 'ADMIN_ROLE_FORBIDDEN',
+      message: 'Your administrator role is not permitted to upload this media asset type.',
+    });
+    return;
+  }
+  next();
+};
 const requireContentDelete = requireAdminPermission(
   canDeleteRecords,
   'Your administrator role cannot delete records.'
@@ -3149,7 +3168,7 @@ adminRouter.get(
 
 adminRouter.post(
   '/cloudinary/signature',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     if (!isCloudinaryConfigured()) {
       res.status(503).json({
@@ -3202,7 +3221,7 @@ adminRouter.post(
 
 adminRouter.post(
   '/cloudinary/register',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const assetId = typeof req.body?.assetId === 'string' ? req.body.assetId : '';
@@ -3222,14 +3241,17 @@ adminRouter.post(
       typeof req.body?.cloudinaryFormat === 'string' ? req.body.cloudinaryFormat.trim() : '';
     const cloudinarySecureUrl =
       typeof req.body?.cloudinarySecureUrl === 'string' ? req.body.cloudinarySecureUrl.trim() : '';
-    const status = req.body?.status === 'published' ? 'published' : 'draft';
+    const canPublishKind =
+      canPublishContent(ctx.role) ||
+      ((kind === 'video' || kind === 'image') && canPublishVideos(ctx.role));
+    const status = req.body?.status === 'published' && canPublishKind ? 'published' : 'draft';
 
     if (!isValidEntityId(assetId) || !ALLOWED_ASSET_KINDS.includes(kind) || !cloudinaryPublicId) {
       res.status(400).json({ error: 'Valid assetId, kind, and Cloudinary public ID are required.' });
       return;
     }
-    if (status === 'published' && !canPublishContent(ctx.role)) {
-      res.status(403).json({ error: 'Only Content Manager, Admin, or Super Admin can publish assets immediately.' });
+    if (req.body?.status === 'published' && !canPublishKind) {
+      res.status(403).json({ error: 'Insufficient role permissions to publish assets immediately.' });
       return;
     }
 
@@ -3319,7 +3341,7 @@ adminRouter.post(
 
 adminRouter.post(
   '/uploads/chunked/init',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const kind = req.body?.kind as UploadAssetKind;
@@ -3415,7 +3437,7 @@ adminRouter.post(
 
 adminRouter.post(
   '/uploads/chunked/:assetId/chunk',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const assetId = req.params.assetId;
@@ -3427,7 +3449,9 @@ adminRouter.post(
     const chunkIndex = Number(req.body?.chunkIndex);
     const dataBase64 = typeof req.body?.dataBase64 === 'string' ? req.body.dataBase64 : '';
     const requestedStatus =
-      req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
+      req.body?.status === 'published' && (canPublishContent(ctx.role) || canPublishVideos(ctx.role))
+        ? 'published'
+        : 'draft';
 
     if (!Number.isInteger(chunkIndex) || chunkIndex < 0 || chunkIndex >= MAX_FIRESTORE_CHUNKS) {
       res.status(400).json({ error: 'Invalid chunk index.' });
@@ -3476,7 +3500,7 @@ adminRouter.post(
 
 adminRouter.post(
   '/uploads/chunked/:assetId/complete',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const assetId = req.params.assetId;
@@ -3494,9 +3518,20 @@ adminRouter.post(
       res.status(404).json({ error: 'Upload session not found.' });
       return;
     }
+    if (
+      !canWriteCurriculumAndContent(ctx.role) &&
+      current.kind !== 'video' &&
+      current.kind !== 'image'
+    ) {
+      res.status(403).json({ error: 'Your role can only finalize video or image media assets.' });
+      return;
+    }
 
+    const canPublishKind =
+      canPublishContent(ctx.role) ||
+      ((current.kind === 'video' || current.kind === 'image') && canPublishVideos(ctx.role));
     const requestedStatus =
-      req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
+      req.body?.status === 'published' && canPublishKind ? 'published' : 'draft';
 
     let extractedText = '';
     if (current.kind === 'docx' && current.byteSize <= 25 * 1024 * 1024 && current.chunkCount > 0) {
@@ -3561,7 +3596,7 @@ adminRouter.post(
 
 adminRouter.post(
   '/uploads',
-  requireContentWrite,
+  requireMediaAssetUpload,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const kind = req.body?.kind as UploadAssetKind;
@@ -3610,7 +3645,10 @@ adminRouter.post(
     }
 
     const meta = normalizeAssetSyllabusMetadata((req.body ?? {}) as Record<string, unknown>);
-    const requestedStatus = req.body?.status === 'published' && canPublishContent(ctx.role) ? 'published' : 'draft';
+    const canPublishKind =
+      canPublishContent(ctx.role) ||
+      ((kind === 'video' || kind === 'image') && canPublishVideos(ctx.role));
+    const requestedStatus = req.body?.status === 'published' && canPublishKind ? 'published' : 'draft';
     const assetId = createSafeId('ast', kind);
     const storagePath = buildSecureStoragePath(kind, assetId, validation.sanitizedFileName!);
 

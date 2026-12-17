@@ -9,35 +9,45 @@
 import { Router, type NextFunction, type Request, type Response } from 'express';
 import { createSafeId, isValidEntityId } from '../../shared/domain/adminValidation.ts';
 import {
-  canDeleteRecords,
-  canManageAppSettings,
-  canPublishContent,
-  canWriteCurriculumAndContent,
+  canConfigureVideoQuality,
+  canDeleteVideos,
+  canEditVideos,
+  canManageMediaImages,
+  canManagePlaylists,
+  canManageProcessingJobs,
+  canManageStorageConfig,
+  canManageSubtitles,
+  canManageVideoSettings,
+  canPublishVideos,
+  canReplaceVideos,
+  canUploadVideos,
+  canViewVideoAuditLogs,
+  getVideoPermissionsForRole,
 } from '../../shared/domain/rbac.ts';
-import { getMaxAllowedBytesForKind, validateUploadMetadata } from '../../shared/domain/uploadSecurity.ts';
 import {
   buildVideoAnalyticsCsv,
   canStudentAccessVideo,
   computeVideoAnalyticsReport,
   recommendLessonsForStudent,
 } from '../../shared/domain/videoEngine.ts';
-import type { StudentAccountRecord, UploadedAssetRecord } from '../../shared/types/academic.ts';
+import { validateUploadAgainstSystemSettings } from '../../shared/domain/videoSecurity.ts';
+import type { AdminRole, StudentAccountRecord, UploadedAssetRecord } from '../../shared/types/academic.ts';
 import type {
   CloudinaryInfrastructureSnapshot,
   PlaybackSpeedOption,
   StudentVideoCatalogResponse,
   VideoAccessLevel,
   VideoAnalyticsEventRecord,
+  VideoAuditAction,
   VideoIssueReportRecord,
   VideoLessonRecord,
   VideoPlaylistRecord,
-  VideoQualityConfig,
   VideoQualityLabel,
+  VideoSystemSettings,
 } from '../../shared/types/video.ts';
 import {
   extractBearerToken,
   requireAdminAuth,
-  requireAdminPermission,
   resolveAdminRole,
   verifyFirebaseIdToken,
   type AuthenticatedRequest,
@@ -53,9 +63,15 @@ import {
 import { firestoreGetDocument, firestoreListCollection, firestoreQueryPublished } from '../services/firestoreRest.ts';
 import {
   addOrUpdateSubtitleTrack,
+  appendVideoAuditLog,
   applyImageCropNonDestructive,
   assignMediaImageToTarget,
+  buildStudentPlayerSettingsPayload,
   cancelProcessingJob,
+  cancelUploadSession,
+  computeVideoSystemHealth,
+  countActiveUploadSessionsForAdmin,
+  createUploadSession,
   createVideoIssueReport,
   deleteMediaImageRecord,
   deletePlaylistRecord,
@@ -63,9 +79,13 @@ import {
   deleteVideoRecord,
   executeVideoProcessingPipeline,
   findDuplicateVideoByTitleOrFile,
+  findVideoByIdempotencyKey,
   getPlaylistById,
+  getProcessingJobById,
   getVideoById,
+  getVideoDeletionImpactSummary,
   getVideoQualityConfig,
+  getVideoSystemSettings,
   handleCloudinaryWebhookNotification,
   listAllAnalyticsEvents,
   listAllIssueReports,
@@ -74,31 +94,94 @@ import {
   listAllProcessingJobs,
   listAllVideos,
   listAllWatchProgress,
+  listVideoAuditLogs,
   listWatchProgressForStudent,
+  markUploadSessionRegistered,
   recordVideoAnalyticsEvent,
   registerUploadedVideoAndQueueProcessing,
   retryProcessingJob,
+  safeDeleteVideoWithPolicy,
   saveStudentVideoProgress,
   tickScheduledVideosAndPlaylists,
   toggleOrUpdateSubtitleMeta,
   transitionVideoPublishStatus,
   updateVideoMetadata,
   updateVideoQualityConfig,
+  updateVideoSystemSettings,
   upsertMediaImageRecord,
   upsertPlaylistRecord,
 } from '../services/videoStore.ts';
+import { createSignedPlaybackToken, verifySignedPlaybackToken } from '../services/videoStreamTokenService.ts';
 
-const requireContentWrite = requireAdminPermission(
-  canWriteCurriculumAndContent,
-  'Reviewers have read and verification permissions only.'
+function requireVideoPerm(
+  checkFn: (role: AdminRole) => boolean,
+  denialMessage: string
+) {
+  return (req: AuthenticatedRequest, res: Response, next: NextFunction): void => {
+    const ctx = req.adminContext;
+    if (!ctx || !checkFn(ctx.role)) {
+      if (ctx) {
+        appendVideoAuditLog({
+          adminUid: ctx.uid,
+          adminEmail: ctx.email,
+          role: ctx.role,
+          action: 'permission_denied',
+          resourceType: 'system',
+          resourceId: req.path || 'unknown',
+          result: 'rejected',
+          summary: `Role "${ctx.role}" denied access to ${req.method} ${req.path}: ${denialMessage}`,
+        });
+      }
+      res.status(403).json({
+        error: 'Insufficient administrator permissions',
+        code: 'VIDEO_RBAC_FORBIDDEN',
+        message: denialMessage,
+      });
+      return;
+    }
+    next();
+  };
+}
+
+const requireUploadPerm = requireVideoPerm(
+  canUploadVideos,
+  'Your administrator role is not permitted to upload videos.'
 );
-const requireContentDelete = requireAdminPermission(
-  canDeleteRecords,
-  'Your administrator role cannot delete video or media records.'
+const requireEditPerm = requireVideoPerm(
+  canEditVideos,
+  'Your administrator role does not have permission to edit video metadata or status.'
 );
-const requireSettingsManage = requireAdminPermission(
-  canManageAppSettings,
-  'Only Admin or Super Admin can modify global video quality settings.'
+const requireReplacePerm = requireVideoPerm(
+  canReplaceVideos,
+  'Your administrator role does not have permission to replace video binaries.'
+);
+const requireDeletePerm = requireVideoPerm(
+  canDeleteVideos,
+  'Your administrator role cannot permanently delete videos, playlists, or media images.'
+);
+const requirePlaylistPerm = requireVideoPerm(
+  canManagePlaylists,
+  'Your administrator role cannot modify video playlists.'
+);
+const requireImagesPerm = requireVideoPerm(
+  canManageMediaImages,
+  'Your administrator role cannot manage media images.'
+);
+const requireSubtitlesPerm = requireVideoPerm(
+  canManageSubtitles,
+  'Your administrator role cannot manage subtitles.'
+);
+const requireJobsPerm = requireVideoPerm(
+  canManageProcessingJobs,
+  'Your administrator role cannot retry or cancel processing jobs.'
+);
+const requireQualityPerm = requireVideoPerm(
+  canConfigureVideoQuality,
+  'Your administrator role cannot configure video quality or streaming policies.'
+);
+const requireAuditViewPerm = requireVideoPerm(
+  canViewVideoAuditLogs,
+  'Your administrator role does not have access to video audit logs.'
 );
 
 function asyncHandler(fn: (req: AuthenticatedRequest, res: Response) => Promise<void>) {
@@ -122,12 +205,13 @@ interface ResolvedViewerContext {
 }
 
 async function resolveOptionalViewerContext(req: Request): Promise<ResolvedViewerContext> {
-  const queryToken = typeof req.query.authToken === 'string' ? req.query.authToken.trim() : '';
-  const bearer = extractBearerToken(req.headers.authorization) || (queryToken || null);
+  const bearer = extractBearerToken(req.headers.authorization);
   if (!bearer) {
+    const qClass = Number(req.query.classLevel);
     return {
       isLoggedIn: false,
       isAdmin: false,
+      classLevel: qClass === 10 || qClass === 12 ? qClass : undefined,
       enrolledSubjectIds: [],
     };
   }
@@ -137,7 +221,7 @@ async function resolveOptionalViewerContext(req: Request): Promise<ResolvedViewe
     const adminRole = await resolveAdminRole(identity);
     let classLevel: 10 | 12 | undefined;
     let streamId: string | undefined;
-    let enrolledSubjectIds: string[] = [];
+    const enrolledSubjectIds: string[] = [];
 
     try {
       const studentDoc = await firestoreGetDocument<StudentAccountRecord>(
@@ -182,25 +266,26 @@ async function resolveOptionalViewerContext(req: Request): Promise<ResolvedViewe
 
 function buildStudentPlaybackUrls(
   video: VideoLessonRecord,
-  authToken?: string
+  viewerUid: string | undefined,
+  tokenTtlSeconds: number
 ): {
   streamUrl: string;
   renditions: VideoLessonRecord['renditions'];
-  subtitles: Array<{
-    id: string;
-    languageCode: string;
-    label: string;
-    enabled: boolean;
-    vttUrl: string;
-  }>;
+  signedSubtitleUrls: Record<string, string>;
 } {
-  const tokenParam = authToken ? `authToken=${encodeURIComponent(authToken)}` : '';
+  const signedToken = createSignedPlaybackToken({
+    videoId: video.id,
+    viewerUid,
+    accessLevel: video.accessLevel,
+    ttlSeconds: tokenTtlSeconds,
+  });
+  const tokenParam = `st=${encodeURIComponent(signedToken)}`;
+
   const buildStreamPath = (quality?: string) => {
     const parts: string[] = [];
     if (quality) parts.push(`quality=${encodeURIComponent(quality)}`);
-    if (tokenParam) parts.push(tokenParam);
-    const qs = parts.length > 0 ? `?${parts.join('&')}` : '';
-    return `/api/videos/${encodeURIComponent(video.id)}/stream${qs}`;
+    parts.push(tokenParam);
+    return `/api/videos/${encodeURIComponent(video.id)}/stream?${parts.join('&')}`;
   };
 
   const streamUrl = buildStreamPath();
@@ -209,32 +294,33 @@ function buildStudentPlaybackUrls(
     url: buildStreamPath(r.quality),
   }));
 
-  const subtitles = (video.subtitles || [])
-    .filter((s) => s.enabled)
-    .map((s) => ({
-      id: s.id,
-      languageCode: s.languageCode,
-      label: s.label,
-      enabled: s.enabled,
-      vttUrl: `/api/videos/${encodeURIComponent(video.id)}/subtitles/${encodeURIComponent(s.id)}.vtt${
-        tokenParam ? `?${tokenParam}` : ''
-      }`,
-    }));
+  const signedSubtitleUrls: Record<string, string> = {};
+  for (const s of video.subtitles || []) {
+    if (s.enabled) {
+      signedSubtitleUrls[s.id] = `/api/videos/${encodeURIComponent(video.id)}/subtitles/${encodeURIComponent(s.id)}.vtt?${tokenParam}`;
+    }
+  }
 
-  return { streamUrl, renditions, subtitles };
+  return { streamUrl, renditions, signedSubtitleUrls };
 }
 
 function sanitizeVideoForStudent(
   video: VideoLessonRecord,
-  authToken?: string
-): VideoLessonRecord & { playbackStreamUrl: string } {
-  const { streamUrl, renditions } = buildStudentPlaybackUrls(video, authToken);
+  viewerUid: string | undefined,
+  tokenTtlSeconds: number
+): VideoLessonRecord & { playbackStreamUrl: string; signedSubtitleUrls: Record<string, string> } {
+  const { streamUrl, renditions, signedSubtitleUrls } = buildStudentPlaybackUrls(
+    video,
+    viewerUid,
+    tokenTtlSeconds
+  );
   return {
     ...video,
     originalPlaybackUrl: streamUrl,
     renditions,
     subtitles: video.subtitles.filter((s) => s.enabled),
     playbackStreamUrl: streamUrl,
+    signedSubtitleUrls,
   };
 }
 
@@ -263,11 +349,33 @@ adminVideosRouter.post(
     const rawBody = JSON.stringify(req.body ?? {});
 
     if (!verifyCloudinaryWebhookSignature(rawBody, timestampHeader, signatureHeader)) {
+      appendVideoAuditLog({
+        adminUid: 'cloudinary_webhook',
+        adminEmail: 'webhook@cloudinary.com',
+        role: 'super_admin',
+        action: 'webhook_received',
+        resourceType: 'system',
+        resourceId: 'cloudinary',
+        result: 'rejected',
+        summary: 'Rejected Cloudinary webhook with invalid or missing SHA-1 signature.',
+      });
       res.status(401).json({ error: 'Invalid or missing Cloudinary webhook signature.' });
       return;
     }
 
     const result = handleCloudinaryWebhookNotification((req.body ?? {}) as Record<string, unknown>);
+    appendVideoAuditLog({
+      adminUid: 'cloudinary_webhook',
+      adminEmail: 'webhook@cloudinary.com',
+      role: 'super_admin',
+      action: 'webhook_received',
+      resourceType: 'job',
+      resourceId: result.jobId || 'unmatched',
+      result: 'success',
+      summary: result.matched
+        ? `Processed verified Cloudinary webhook for job ${result.jobId}.`
+        : 'Verified Cloudinary webhook received (no matching pending job).',
+    });
     res.json({ ok: true, ...result });
   })
 );
@@ -276,7 +384,8 @@ adminVideosRouter.use(requireAdminAuth);
 
 adminVideosRouter.get(
   '/overview',
-  asyncHandler(async (_req, res) => {
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     tickScheduledVideosAndPlaylists();
     const videos = listAllVideos();
     const playlists = listAllPlaylists();
@@ -284,6 +393,7 @@ adminVideosRouter.get(
     const jobs = listAllProcessingJobs();
     const reports = listAllIssueReports();
     const qualityConfig = getVideoQualityConfig();
+    const systemSettings = getVideoSystemSettings();
     const cloudInfo = await inspectCloudinaryInfrastructure();
 
     const totalWatchSeconds = videos.reduce((acc, v) => acc + v.totalWatchSeconds, 0);
@@ -309,6 +419,8 @@ adminVideosRouter.get(
       checkedAt: new Date().toISOString(),
     };
 
+    const health = computeVideoSystemHealth(infrastructure);
+
     res.json({
       overview: {
         totalVideos: videos.length,
@@ -320,11 +432,7 @@ adminVideosRouter.get(
         totalPlaylists: playlists.length,
         publishedPlaylists: playlists.filter((p) => p.status === 'published').length,
         totalImages: images.length,
-        activeJobsCount: jobs.filter(
-          (j) =>
-            j.state !== 'ready' &&
-            j.state !== 'failed'
-        ).length,
+        activeJobsCount: jobs.filter((j) => j.state !== 'ready' && j.state !== 'failed').length,
         failedJobsCount: jobs.filter((j) => j.state === 'failed').length,
         totalViews,
         totalWatchHours: Number((totalWatchSeconds / 3600).toFixed(2)),
@@ -333,6 +441,9 @@ adminVideosRouter.get(
       },
       infrastructure,
       qualityConfig,
+      systemSettings,
+      health,
+      permissions: getVideoPermissionsForRole(ctx.role),
     });
   })
 );
@@ -376,38 +487,83 @@ adminVideosRouter.get(
 
 adminVideosRouter.post(
   '/upload/sign',
-  requireContentWrite,
+  requireUploadPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
     const kind: 'video' | 'image' = req.body?.kind === 'image' ? 'image' : 'video';
     const fileName = typeof req.body?.fileName === 'string' ? req.body.fileName : '';
     const mimeType = typeof req.body?.mimeType === 'string' ? req.body.mimeType : '';
     const byteSize = Number(req.body?.byteSize ?? 0);
     const title = typeof req.body?.title === 'string' ? req.body.title : fileName;
+    const idempotencyKey =
+      typeof req.body?.idempotencyKey === 'string' ? req.body.idempotencyKey.trim() : undefined;
+    const isBatchItem = Boolean(req.body?.isBatchItem);
 
-    const cloudinaryReady = isCloudinaryConfigured();
-    const maxAllowedBytes = getMaxAllowedBytesForKind(kind, cloudinaryReady, 500);
-    const validation = validateUploadMetadata({
+    const cloudinaryReady = isCloudinaryConfigured() && sysSettings.storage.primaryProvider === 'cloudinary';
+    const activeSessions = countActiveUploadSessionsForAdmin(ctx.uid);
+
+    const validation = validateUploadAgainstSystemSettings({
       kind,
       fileName,
       mimeType,
       byteSize,
-      maxBytesOverride: maxAllowedBytes,
+      adminRole: ctx.role,
+      cloudinaryEnabled: cloudinaryReady,
+      settings: sysSettings,
+      activeUploadSessionsForAdmin: activeSessions,
+      isBatchItem,
     });
 
     if (!validation.valid) {
-      res.status(400).json({ error: validation.reason });
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'video_upload_signed',
+        resourceType: kind === 'image' ? 'image' : 'video',
+        resourceId: fileName || 'unknown',
+        result: 'rejected',
+        summary: `Rejected upload sign for ${fileName}: ${validation.reason}`,
+        metadata: { byteSize, mimeType, kind },
+      });
+      res.status(400).json({ error: validation.reason, maxAllowedBytes: validation.maxAllowedBytes });
       return;
     }
 
     const duplicate = kind === 'video' ? findDuplicateVideoByTitleOrFile(title, fileName) : null;
     const assetId = createSafeId('ast', kind);
+    const mode: 'cloudinary' | 'firestore_chunked' = cloudinaryReady ? 'cloudinary' : 'firestore_chunked';
+
+    const session = createUploadSession({
+      assetId,
+      kind,
+      fileName: validation.sanitizedFileName || fileName,
+      byteSize,
+      adminUid: ctx.uid,
+      mode,
+      idempotencyKey,
+    });
+
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'video_upload_signed',
+      resourceType: kind === 'image' ? 'image' : 'video',
+      resourceId: session.sessionId,
+      result: 'success',
+      summary: `Signed ${kind} upload session (${mode}) for ${validation.sanitizedFileName || fileName}.`,
+      metadata: { assetId, byteSize, mode },
+    });
 
     if (!cloudinaryReady) {
       res.json({
         mode: 'firestore_chunked',
         assetId,
+        sessionId: session.sessionId,
         sanitizedFileName: validation.sanitizedFileName,
-        maxAllowedBytes,
+        maxAllowedBytes: validation.maxAllowedBytes,
         duplicateMatch: duplicate
           ? { id: duplicate.id, title: duplicate.title, fileName: duplicate.fileName }
           : null,
@@ -424,8 +580,9 @@ adminVideosRouter.post(
     res.json({
       mode: 'cloudinary',
       assetId,
+      sessionId: session.sessionId,
       sanitizedFileName: validation.sanitizedFileName,
-      maxAllowedBytes,
+      maxAllowedBytes: validation.maxAllowedBytes,
       duplicateMatch: duplicate
         ? { id: duplicate.id, title: duplicate.title, fileName: duplicate.fileName }
         : null,
@@ -435,16 +592,63 @@ adminVideosRouter.post(
 );
 
 adminVideosRouter.post(
-  '/upload/register',
-  requireContentWrite,
+  '/upload/session/:sessionId/cancel',
+  requireUploadPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
+    const cancelled = cancelUploadSession(req.params.sessionId, ctx.uid);
+    if (!cancelled) {
+      res.status(404).json({ error: 'Upload session not found.' });
+      return;
+    }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'video_upload_cancelled',
+      resourceType: 'video',
+      resourceId: cancelled.sessionId,
+      result: 'success',
+      summary: `Cancelled upload session ${cancelled.sessionId} (${cancelled.fileName}).`,
+    });
+    res.json({ ok: true, session: cancelled });
+  })
+);
+
+adminVideosRouter.post(
+  '/upload/register',
+  requireUploadPerm,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
     const body = (req.body ?? {}) as Record<string, unknown>;
+    const idempotencyKey =
+      typeof body.idempotencyKey === 'string' && body.idempotencyKey.trim()
+        ? body.idempotencyKey.trim()
+        : undefined;
+    const uploadSessionId =
+      typeof body.uploadSessionId === 'string' && body.uploadSessionId.trim()
+        ? body.uploadSessionId.trim()
+        : undefined;
+
+    if (idempotencyKey) {
+      const existingByIdem = findVideoByIdempotencyKey(idempotencyKey);
+      if (existingByIdem) {
+        const job = getProcessingJobById(
+          listAllProcessingJobs().find((j) => j.videoId === existingByIdem.id)?.id || ''
+        );
+        res.status(200).json({ video: existingByIdem, job, deduplicated: true });
+        return;
+      }
+    }
+
     const title = typeof body.title === 'string' ? body.title.trim() : '';
     const fileName = typeof body.fileName === 'string' ? body.fileName.trim() : '';
     const originalAssetId = typeof body.originalAssetId === 'string' ? body.originalAssetId.trim() : '';
     const originalPlaybackUrl =
       typeof body.originalPlaybackUrl === 'string' ? body.originalPlaybackUrl.trim() : '';
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType : 'video/mp4';
+    const fileSizeBytes = typeof body.fileSizeBytes === 'number' ? body.fileSizeBytes : 1024;
 
     if (!title || !fileName || !originalAssetId || !originalPlaybackUrl) {
       res.status(400).json({
@@ -455,9 +659,25 @@ adminVideosRouter.post(
 
     const storageProvider: 'cloudinary' | 'firestore_chunked' =
       body.storageProvider === 'cloudinary' ? 'cloudinary' : 'firestore_chunked';
+
+    const validation = validateUploadAgainstSystemSettings({
+      kind: 'video',
+      fileName,
+      mimeType,
+      byteSize: fileSizeBytes,
+      adminRole: ctx.role,
+      cloudinaryEnabled: storageProvider === 'cloudinary' || isCloudinaryConfigured(),
+      settings: sysSettings,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.reason });
+      return;
+    }
+
     const classLevel: 10 | 12 = Number(body.classLevel) === 10 ? 10 : 12;
 
-    const { video, job } = registerUploadedVideoAndQueueProcessing({
+    const { video, job, deduplicated } = registerUploadedVideoAndQueueProcessing({
+      idempotencyKey,
       title,
       description: typeof body.description === 'string' ? body.description : '',
       teacherName: typeof body.teacherName === 'string' ? body.teacherName : undefined,
@@ -479,7 +699,7 @@ adminVideosRouter.post(
       storageProvider,
       originalAssetId,
       fileName,
-      mimeType: typeof body.mimeType === 'string' ? body.mimeType : 'video/mp4',
+      mimeType,
       cloudinaryPublicId:
         typeof body.cloudinaryPublicId === 'string' && body.cloudinaryPublicId
           ? body.cloudinaryPublicId
@@ -488,13 +708,15 @@ adminVideosRouter.post(
       width: typeof body.width === 'number' ? body.width : undefined,
       height: typeof body.height === 'number' ? body.height : undefined,
       durationSeconds: typeof body.durationSeconds === 'number' ? body.durationSeconds : undefined,
-      fileSizeBytes: typeof body.fileSizeBytes === 'number' ? body.fileSizeBytes : 1024,
+      fileSizeBytes,
       hasAudio: typeof body.hasAudio === 'boolean' ? body.hasAudio : true,
       frameRate: typeof body.frameRate === 'number' ? body.frameRate : undefined,
       codec: typeof body.codec === 'string' ? body.codec : undefined,
       bitrateKbps: typeof body.bitrateKbps === 'number' ? body.bitrateKbps : undefined,
       uploadedByUid: ctx.uid,
     });
+
+    markUploadSessionRegistered(uploadSessionId, video.id);
 
     if (typeof body.accessLevel === 'string') {
       updateVideoMetadata(video.id, {
@@ -509,24 +731,41 @@ adminVideosRouter.post(
       });
     }
 
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'video_uploaded',
+      resourceType: 'video',
+      resourceId: video.id,
+      result: 'success',
+      summary: `Registered video "${video.title}" (${storageProvider}) and queued processing job ${job.id}.`,
+      metadata: { storageProvider, fileSizeBytes, deduplicated: Boolean(deduplicated) },
+    });
+
     if (body.awaitProcessing === true) {
       const doneJob = await executeVideoProcessingPipeline({ videoId: video.id, jobId: job.id });
-      res.status(201).json({
+      res.status(deduplicated ? 200 : 201).json({
         video: getVideoById(video.id),
         job: doneJob ?? job,
+        deduplicated: Boolean(deduplicated),
       });
       return;
     }
 
-    void executeVideoProcessingPipeline({ videoId: video.id, jobId: job.id });
-    res.status(201).json({ video, job });
+    if (sysSettings.processing.autoStartOnUpload) {
+      void executeVideoProcessingPipeline({ videoId: video.id, jobId: job.id });
+    }
+    res.status(deduplicated ? 200 : 201).json({ video, job, deduplicated: Boolean(deduplicated) });
   })
 );
 
 adminVideosRouter.patch(
   '/:id',
-  requireContentWrite,
+  requireEditPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
     const videoId = req.params.id;
     if (!isValidEntityId(videoId)) {
       res.status(400).json({ error: 'Invalid video ID.' });
@@ -539,6 +778,24 @@ adminVideosRouter.patch(
     }
 
     const body = (req.body ?? {}) as Record<string, unknown>;
+    if (
+      typeof body.thumbnailUrl === 'string' &&
+      existing.thumbnailUrl &&
+      body.thumbnailUrl.trim() !== existing.thumbnailUrl &&
+      !sysSettings.thumbnails.allowThumbnailReplacement
+    ) {
+      res.status(403).json({
+        error: 'Thumbnail replacement is currently disabled in Admin Video Settings.',
+      });
+      return;
+    }
+
+    const accessChanged =
+      (typeof body.accessLevel === 'string' && body.accessLevel !== existing.accessLevel) ||
+      Array.isArray(body.allowedClassLevels) ||
+      Array.isArray(body.allowedStreamIds) ||
+      Array.isArray(body.allowedSubjectIds);
+
     const updated = updateVideoMetadata(videoId, {
       title: typeof body.title === 'string' ? body.title.trim().slice(0, 220) : undefined,
       description:
@@ -570,13 +827,27 @@ adminVideosRouter.patch(
         : undefined,
     });
 
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: accessChanged ? 'access_rules_changed' : 'video_edited',
+      resourceType: 'video',
+      resourceId: videoId,
+      result: 'success',
+      summary: accessChanged
+        ? `Updated access visibility rules on "${updated?.title || videoId}".`
+        : `Edited metadata on "${updated?.title || videoId}".`,
+      metadata: { accessLevel: updated?.accessLevel },
+    });
+
     res.json({ video: updated });
   })
 );
 
 adminVideosRouter.post(
   '/:id/status',
-  requireContentWrite,
+  requireEditPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const videoId = req.params.id;
@@ -594,9 +865,19 @@ adminVideosRouter.post(
       return;
     }
 
-    if ((targetStatus === 'published' || targetStatus === 'scheduled') && !canPublishContent(ctx.role)) {
+    if ((targetStatus === 'published' || targetStatus === 'scheduled') && !canPublishVideos(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'video',
+        resourceId: videoId,
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied video publish/schedule action.`,
+      });
       res.status(403).json({
-        error: 'Only Content Manager, Admin, or Super Admin can publish or schedule videos.',
+        error: 'Only Video Manager, Content Manager, Admin, or Super Admin can publish or schedule videos.',
       });
       return;
     }
@@ -628,20 +909,46 @@ adminVideosRouter.post(
       targetStatus,
       scheduledForUtc,
       scheduledIstLabel,
+      reviewApproved: Boolean(req.body?.reviewApproved),
     });
 
     if (!result.ok) {
       res.status(400).json({ error: result.error, reasons: result.reasons ?? [] });
       return;
     }
+
+    const actionMap: Record<VideoLessonRecord['status'], VideoAuditAction> = {
+      published: 'video_published',
+      unpublished: 'video_unpublished',
+      scheduled: 'video_scheduled',
+      archived: 'video_archived',
+      draft: 'video_edited',
+      ready_for_review: 'video_edited',
+      processing: 'video_edited',
+      failed: 'video_edited',
+    };
+
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: actionMap[targetStatus],
+      resourceType: 'video',
+      resourceId: videoId,
+      result: 'success',
+      summary: `Transitioned "${result.video?.title || videoId}" to status "${targetStatus}".`,
+    });
+
     res.json({ video: result.video });
   })
 );
 
 adminVideosRouter.post(
   '/:id/replace',
-  requireContentWrite,
+  requireReplacePerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
     const videoId = req.params.id;
     const existing = getVideoById(videoId);
     if (!existing) {
@@ -653,9 +960,26 @@ adminVideosRouter.post(
     const originalPlaybackUrl =
       typeof body.originalPlaybackUrl === 'string' ? body.originalPlaybackUrl : '';
     const fileName = typeof body.fileName === 'string' ? body.fileName : existing.fileName;
+    const mimeType = typeof body.mimeType === 'string' ? body.mimeType : existing.mimeType;
+    const fileSizeBytes =
+      typeof body.fileSizeBytes === 'number' ? body.fileSizeBytes : existing.technical.fileSizeBytes;
 
     if (!originalAssetId || !originalPlaybackUrl) {
       res.status(400).json({ error: 'New file originalAssetId and originalPlaybackUrl are required.' });
+      return;
+    }
+
+    const validation = validateUploadAgainstSystemSettings({
+      kind: 'video',
+      fileName,
+      mimeType,
+      byteSize: fileSizeBytes,
+      adminRole: ctx.role,
+      cloudinaryEnabled: body.storageProvider === 'cloudinary' || isCloudinaryConfigured(),
+      settings: sysSettings,
+    });
+    if (!validation.valid) {
+      res.status(400).json({ error: validation.reason });
       return;
     }
 
@@ -695,7 +1019,7 @@ adminVideosRouter.post(
       storageProvider: existing.storageProvider,
       originalAssetId,
       fileName,
-      mimeType: typeof body.mimeType === 'string' ? body.mimeType : existing.mimeType,
+      mimeType,
       cloudinaryPublicId: existing.cloudinaryPublicId,
       originalPlaybackUrl,
       width: typeof body.width === 'number' ? body.width : existing.technical.width,
@@ -704,14 +1028,10 @@ adminVideosRouter.post(
         typeof body.durationSeconds === 'number'
           ? body.durationSeconds
           : existing.technical.durationSeconds,
-      fileSizeBytes:
-        typeof body.fileSizeBytes === 'number'
-          ? body.fileSizeBytes
-          : existing.technical.fileSizeBytes,
-      uploadedByUid: req.adminContext!.uid,
+      fileSizeBytes,
+      uploadedByUid: ctx.uid,
     });
 
-    // Preserve historical analytics metrics from original record cleanly
     deleteVideoRecord(existing.id);
     const updated = updateVideoMetadata(replaced.video.id, {});
     if (updated) {
@@ -721,22 +1041,50 @@ adminVideosRouter.post(
       updated.completionCount = existing.completionCount;
       updated.subtitles = existing.subtitles;
       updated.playlistIds = existing.playlistIds;
+      updated.accessLevel = existing.accessLevel;
     }
 
-    void executeVideoProcessingPipeline({
-      videoId: replaced.video.id,
-      jobId: replaced.job.id,
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'video_replaced',
+      resourceType: 'video',
+      resourceId: replaced.video.id,
+      result: 'success',
+      summary: `Replaced binary video source for "${existing.title}" with "${fileName}".`,
     });
+
+    if (sysSettings.processing.autoStartOnUpload) {
+      void executeVideoProcessingPipeline({
+        videoId: replaced.video.id,
+        jobId: replaced.job.id,
+      });
+    }
     res.json({ video: getVideoById(replaced.video.id), job: replaced.job });
+  })
+);
+
+adminVideosRouter.get(
+  '/:id/delete-impact',
+  requireEditPerm,
+  asyncHandler(async (req, res) => {
+    const impact = getVideoDeletionImpactSummary(req.params.id);
+    if (!impact) {
+      res.status(404).json({ error: 'Video lesson not found.' });
+      return;
+    }
+    res.json({ impact });
   })
 );
 
 adminVideosRouter.post(
   '/bulk',
-  requireContentWrite,
+  requireEditPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const action = req.body?.action as 'publish' | 'unpublish' | 'archive' | 'delete';
+    const archiveOnly = Boolean(req.body?.archiveOnly);
     const videoIds = Array.isArray(req.body?.videoIds)
       ? req.body.videoIds.filter((id: unknown): id is string => typeof id === 'string')
       : [];
@@ -745,11 +1093,31 @@ adminVideosRouter.post(
       res.status(400).json({ error: 'Valid bulk action and videoIds array are required.' });
       return;
     }
-    if (action === 'publish' && !canPublishContent(ctx.role)) {
+    if (action === 'publish' && !canPublishVideos(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'video',
+        resourceId: 'bulk',
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied bulk publish.`,
+      });
       res.status(403).json({ error: 'Insufficient permission to bulk-publish videos.' });
       return;
     }
-    if (action === 'delete' && !canDeleteRecords(ctx.role)) {
+    if (action === 'delete' && !canDeleteVideos(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'video',
+        resourceId: 'bulk',
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied bulk delete.`,
+      });
       res.status(403).json({ error: 'Insufficient permission to bulk-delete videos.' });
       return;
     }
@@ -760,14 +1128,18 @@ adminVideosRouter.post(
     for (const vid of videoIds) {
       if (action === 'delete') {
         const target = getVideoById(vid);
-        if (target?.storageProvider === 'cloudinary' && target.cloudinaryPublicId) {
+        const delResult = safeDeleteVideoWithPolicy(vid, { archiveOnly });
+        if (!delResult.ok) {
+          failed.push({ id: vid, reason: delResult.error || 'Deletion blocked by safe deletion policy.' });
+          continue;
+        }
+        if (!delResult.archivedOnly && target?.storageProvider === 'cloudinary' && target.cloudinaryPublicId) {
           await deleteFromCloudinary({
             publicId: target.cloudinaryPublicId,
             resourceType: 'video',
           }).catch(() => {});
         }
-        if (deleteVideoRecord(vid)) updatedCount += 1;
-        else failed.push({ id: vid, reason: 'Video not found.' });
+        updatedCount += 1;
       } else {
         const targetStatus =
           action === 'publish'
@@ -781,28 +1153,82 @@ adminVideosRouter.post(
       }
     }
 
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action:
+        action === 'delete'
+          ? 'video_deleted'
+          : action === 'publish'
+          ? 'video_published'
+          : action === 'unpublish'
+          ? 'video_unpublished'
+          : 'video_archived',
+      resourceType: 'video',
+      resourceId: videoIds.slice(0, 5).join(','),
+      result: updatedCount > 0 ? 'success' : 'failed',
+      summary: `Bulk "${action}" affected ${updatedCount}/${videoIds.length} video(s).`,
+      metadata: { updatedCount, failedCount: failed.length },
+    });
+
     res.json({ updatedCount, failed });
   })
 );
 
 adminVideosRouter.delete(
   '/:id',
-  requireContentDelete,
+  requireDeletePerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const videoId = req.params.id;
     const existing = getVideoById(videoId);
     if (!existing) {
       res.status(404).json({ error: 'Video lesson not found.' });
       return;
     }
-    if (existing.storageProvider === 'cloudinary' && existing.cloudinaryPublicId) {
+
+    const archiveOnly =
+      req.query.archiveOnly === 'true' || Boolean(req.body?.archiveOnly);
+    const delResult = safeDeleteVideoWithPolicy(videoId, { archiveOnly });
+    if (!delResult.ok) {
+      res.status(409).json({
+        error: delResult.error,
+        impact: delResult.impact,
+      });
+      return;
+    }
+
+    if (!delResult.archivedOnly && existing.storageProvider === 'cloudinary' && existing.cloudinaryPublicId) {
       await deleteFromCloudinary({
         publicId: existing.cloudinaryPublicId,
         resourceType: 'video',
       }).catch(() => {});
     }
-    deleteVideoRecord(videoId);
-    res.json({ ok: true, deletedId: videoId });
+
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: delResult.archivedOnly ? 'video_archived' : 'video_deleted',
+      resourceType: 'video',
+      resourceId: videoId,
+      result: 'success',
+      summary: delResult.archivedOnly
+        ? `Archived "${existing.title}" via safe deletion policy.`
+        : `Permanently deleted "${existing.title}" with playlist/progress/job cleanup.`,
+      metadata: {
+        linkedPlaylistCount: delResult.impact?.linkedPlaylistCount ?? 0,
+        watchProgressCount: delResult.impact?.watchProgressCount ?? 0,
+      },
+    });
+
+    res.json({
+      ok: true,
+      deletedId: videoId,
+      archivedOnly: Boolean(delResult.archivedOnly),
+      impact: delResult.impact,
+    });
   })
 );
 
@@ -812,13 +1238,32 @@ adminVideosRouter.delete(
 
 adminVideosRouter.post(
   '/:id/subtitles',
-  requireContentWrite,
+  requireSubtitlesPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
+    if (ctx.role === 'editor' && !sysSettings.subtitles.allowEditorSubtitleUpload) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'subtitle',
+        resourceId: req.params.id,
+        result: 'rejected',
+        summary: 'Editor subtitle upload denied by Subtitle Settings policy.',
+      });
+      res.status(403).json({
+        error: 'Editor subtitle upload is disabled in Admin Video Settings.',
+      });
+      return;
+    }
+
     const videoId = req.params.id;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const result = addOrUpdateSubtitleTrack(videoId, {
       trackId: typeof body.trackId === 'string' ? body.trackId : undefined,
-      languageCode: typeof body.languageCode === 'string' ? body.languageCode : 'en',
+      languageCode: typeof body.languageCode === 'string' ? body.languageCode : sysSettings.subtitles.defaultLanguageCode || 'en',
       label: typeof body.label === 'string' ? body.label : 'English',
       fileName: typeof body.fileName === 'string' ? body.fileName : 'subtitles.vtt',
       rawContent: typeof body.rawContent === 'string' ? body.rawContent : '',
@@ -830,14 +1275,26 @@ adminVideosRouter.post(
       res.status(400).json({ error: result.error });
       return;
     }
+
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'subtitle_modified',
+      resourceType: 'subtitle',
+      resourceId: `${videoId}:${result.track?.id}`,
+      result: 'success',
+      summary: `Attached subtitle track "${result.track?.label}" (${result.track?.languageCode}) to video ${videoId}.`,
+    });
     res.status(201).json({ track: result.track, video: getVideoById(videoId) });
   })
 );
 
 adminVideosRouter.patch(
   '/:id/subtitles/:trackId',
-  requireContentWrite,
+  requireSubtitlesPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const updated = toggleOrUpdateSubtitleMeta(req.params.id, req.params.trackId, {
       enabled: typeof body.enabled === 'boolean' ? body.enabled : undefined,
@@ -849,19 +1306,40 @@ adminVideosRouter.patch(
       res.status(404).json({ error: 'Subtitle track or video not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'subtitle_modified',
+      resourceType: 'subtitle',
+      resourceId: `${req.params.id}:${req.params.trackId}`,
+      result: 'success',
+      summary: `Updated subtitle track "${updated.label}" (enabled=${updated.enabled}).`,
+    });
     res.json({ track: updated, video: getVideoById(req.params.id) });
   })
 );
 
 adminVideosRouter.delete(
   '/:id/subtitles/:trackId',
-  requireContentWrite,
+  requireSubtitlesPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const deleted = deleteSubtitleTrack(req.params.id, req.params.trackId);
     if (!deleted) {
       res.status(404).json({ error: 'Subtitle track or video not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'subtitle_modified',
+      resourceType: 'subtitle',
+      resourceId: `${req.params.id}:${req.params.trackId}`,
+      result: 'success',
+      summary: `Deleted subtitle track ${req.params.trackId} from video ${req.params.id}.`,
+    });
     res.json({ ok: true, video: getVideoById(req.params.id) });
   })
 );
@@ -880,7 +1358,7 @@ adminVideosRouter.get(
 
 adminVideosRouter.post(
   '/playlists',
-  requireContentWrite,
+  requirePlaylistPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -890,7 +1368,17 @@ adminVideosRouter.post(
       return;
     }
     const status = (typeof body.status === 'string' ? body.status : 'draft') as VideoPlaylistRecord['status'];
-    if ((status === 'published' || status === 'scheduled') && !canPublishContent(ctx.role)) {
+    if ((status === 'published' || status === 'scheduled') && !canPublishVideos(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'playlist',
+        resourceId: typeof body.id === 'string' ? body.id : 'new',
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied playlist publish.`,
+      });
       res.status(403).json({ error: 'Insufficient permission to publish or schedule playlists.' });
       return;
     }
@@ -924,14 +1412,25 @@ adminVideosRouter.post(
       scheduledIstLabel: typeof body.scheduledIstLabel === 'string' ? body.scheduledIstLabel : undefined,
       createdByUid: ctx.uid,
     });
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'playlist_modified',
+      resourceType: 'playlist',
+      resourceId: saved.id,
+      result: 'success',
+      summary: `Saved playlist "${saved.title}" (${saved.videoIds.length} video(s)).`,
+    });
     res.status(201).json({ playlist: saved });
   })
 );
 
 adminVideosRouter.patch(
   '/playlists/:playlistId',
-  requireContentWrite,
+  requirePlaylistPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const existing = getPlaylistById(req.params.playlistId);
     if (!existing) {
       res.status(404).json({ error: 'Playlist not found.' });
@@ -964,13 +1463,23 @@ adminVideosRouter.patch(
           ? (body.accessLevel as VideoAccessLevel)
           : existing.visibility,
     });
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'playlist_modified',
+      resourceType: 'playlist',
+      resourceId: updated.id,
+      result: 'success',
+      summary: `Updated playlist "${updated.title}".`,
+    });
     res.json({ playlist: updated });
   })
 );
 
 adminVideosRouter.post(
   '/playlists/:playlistId/status',
-  requireContentWrite,
+  requirePlaylistPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const existing = getPlaylistById(req.params.playlistId);
@@ -983,7 +1492,17 @@ adminVideosRouter.post(
       res.status(400).json({ error: 'Invalid playlist status.' });
       return;
     }
-    if ((targetStatus === 'published' || targetStatus === 'scheduled') && !canPublishContent(ctx.role)) {
+    if ((targetStatus === 'published' || targetStatus === 'scheduled') && !canPublishVideos(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'playlist',
+        resourceId: existing.id,
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied playlist publish.`,
+      });
       res.status(403).json({ error: 'Insufficient permission to publish playlists.' });
       return;
     }
@@ -1011,19 +1530,40 @@ adminVideosRouter.post(
       scheduledForUtc: targetStatus === 'scheduled' ? scheduledForUtc : undefined,
       scheduledIstLabel: targetStatus === 'scheduled' ? scheduledIstLabel : undefined,
     });
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'playlist_modified',
+      resourceType: 'playlist',
+      resourceId: updated.id,
+      result: 'success',
+      summary: `Playlist "${updated.title}" status changed to "${targetStatus}".`,
+    });
     res.json({ playlist: updated });
   })
 );
 
 adminVideosRouter.delete(
   '/playlists/:playlistId',
-  requireContentDelete,
+  requireDeletePerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const deleted = deletePlaylistRecord(req.params.playlistId);
     if (!deleted) {
       res.status(404).json({ error: 'Playlist not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'playlist_deleted',
+      resourceType: 'playlist',
+      resourceId: req.params.playlistId,
+      result: 'success',
+      summary: `Deleted playlist ${req.params.playlistId}.`,
+    });
     res.json({ ok: true, deletedId: req.params.playlistId });
   })
 );
@@ -1041,7 +1581,7 @@ adminVideosRouter.get(
 
 adminVideosRouter.post(
   '/images',
-  requireContentWrite,
+  requireImagesPerm,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
     const body = (req.body ?? {}) as Record<string, unknown>;
@@ -1088,14 +1628,25 @@ adminVideosRouter.post(
           : 1024,
       uploadedByUid: ctx.uid,
     });
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'image_uploaded',
+      resourceType: 'image',
+      resourceId: saved.id,
+      result: 'success',
+      summary: `Registered media image "${saved.name}" in folder "${saved.folder}".`,
+    });
     res.status(201).json({ image: saved });
   })
 );
 
 adminVideosRouter.post(
   '/images/:imageId/crop',
-  requireContentWrite,
+  requireImagesPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const updated = applyImageCropNonDestructive(req.params.imageId, {
       xPercent: Math.max(0, Math.min(95, Number(body.xPercent ?? 0))),
@@ -1112,14 +1663,25 @@ adminVideosRouter.post(
       res.status(404).json({ error: 'Image asset not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'image_replaced',
+      resourceType: 'image',
+      resourceId: updated.id,
+      result: 'success',
+      summary: `Applied non-destructive crop on image "${updated.name}".`,
+    });
     res.json({ image: updated });
   })
 );
 
 adminVideosRouter.post(
   '/images/:imageId/assign',
-  requireContentWrite,
+  requireImagesPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const targetType = req.body?.targetType === 'playlist' ? 'playlist' : 'video';
     const targetId = typeof req.body?.targetId === 'string' ? req.body.targetId : '';
     if (!targetId) {
@@ -1132,28 +1694,49 @@ adminVideosRouter.post(
       targetId,
     });
     if (!result.ok) {
-      res.status(404).json({ error: result.error });
+      res.status(result.error?.includes('not found') ? 404 : 400).json({ error: result.error });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'image_replaced',
+      resourceType: 'image',
+      resourceId: req.params.imageId,
+      result: 'success',
+      summary: `Assigned image ${req.params.imageId} as ${targetType} thumbnail (${targetId}).`,
+    });
     res.json({ ok: true, thumbnailUrl: result.url });
   })
 );
 
 adminVideosRouter.delete(
   '/images/:imageId',
-  requireContentDelete,
+  requireDeletePerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const ok = deleteMediaImageRecord(req.params.imageId);
     if (!ok) {
       res.status(404).json({ error: 'Image asset not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'image_deleted',
+      resourceType: 'image',
+      resourceId: req.params.imageId,
+      result: 'success',
+      summary: `Deleted media image asset ${req.params.imageId}.`,
+    });
     res.json({ ok: true, deletedId: req.params.imageId });
   })
 );
 
 // ---------------------------------------------------------------------------
-// Jobs, Quality Settings, Analytics & Scheduler Tick
+// Jobs, System Settings (16.1-16.14), Audit Logs, Health & Analytics
 // ---------------------------------------------------------------------------
 
 adminVideosRouter.get(
@@ -1165,26 +1748,57 @@ adminVideosRouter.get(
 
 adminVideosRouter.post(
   '/jobs/:jobId/retry',
-  requireContentWrite,
+  requireJobsPerm,
   asyncHandler(async (req, res) => {
-    const job = await retryProcessingJob(req.params.jobId);
-    if (!job) {
+    const ctx = req.adminContext!;
+    const sysSettings = getVideoSystemSettings();
+    const existing = getProcessingJobById(req.params.jobId);
+    if (!existing) {
       res.status(404).json({ error: 'Processing job not found.' });
       return;
     }
-    res.json({ job, video: getVideoById(job.videoId) });
+    if (!req.body?.force && existing.retryCount >= sysSettings.processing.retryMaxAttempts) {
+      res.status(400).json({
+        error: `Retry limit (${sysSettings.processing.retryMaxAttempts}) reached under Processing Settings.`,
+      });
+      return;
+    }
+
+    const job = await retryProcessingJob(req.params.jobId);
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'processing_retried',
+      resourceType: 'job',
+      resourceId: req.params.jobId,
+      result: job?.state === 'ready' ? 'success' : 'failed',
+      summary: `Retried processing job ${req.params.jobId} (attempt ${job?.retryCount ?? 1}).`,
+    });
+    res.json({ job, video: job ? getVideoById(job.videoId) : null });
   })
 );
 
 adminVideosRouter.post(
   '/jobs/:jobId/cancel',
-  requireContentWrite,
+  requireJobsPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const job = cancelProcessingJob(req.params.jobId);
     if (!job) {
       res.status(404).json({ error: 'Processing job not found.' });
       return;
     }
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'processing_cancelled',
+      resourceType: 'job',
+      resourceId: job.id,
+      result: 'success',
+      summary: `Cancelled processing job ${job.id} (${job.videoTitle}).`,
+    });
     res.json({ job, video: getVideoById(job.videoId) });
   })
 );
@@ -1198,14 +1812,209 @@ adminVideosRouter.get(
 
 adminVideosRouter.put(
   '/quality-config',
-  requireSettingsManage,
+  requireQualityPerm,
   asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
     const body = (req.body ?? {}) as Record<string, unknown>;
     const updated = updateVideoQualityConfig(
       body as Parameters<typeof updateVideoQualityConfig>[0],
-      req.adminContext!.uid
+      ctx.uid
     );
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'quality_settings_changed',
+      resourceType: 'settings',
+      resourceId: 'quality_config',
+      result: 'success',
+      summary: `Updated quality policy (${updated.defaultQualityPolicy}, max ${updated.maxProcessingResolution}).`,
+    });
     res.json({ qualityConfig: updated });
+  })
+);
+
+adminVideosRouter.get(
+  '/system-settings',
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    res.json({
+      systemSettings: getVideoSystemSettings(),
+      permissions: getVideoPermissionsForRole(ctx.role),
+    });
+  })
+);
+
+adminVideosRouter.put(
+  '/system-settings',
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const patch = (req.body ?? {}) as Partial<VideoSystemSettings>;
+    const touchedKeys = Object.keys(patch).filter(
+      (k) => k !== 'updatedAt' && k !== 'updatedByUid'
+    );
+
+    const sensitiveGlobalKeys = new Set([
+      'general',
+      'upload',
+      'storage',
+      'streaming',
+      'access',
+      'publishing',
+      'analytics',
+    ]);
+    const touchesGlobal = touchedKeys.some((k) => sensitiveGlobalKeys.has(k));
+    const touchesStorage = touchedKeys.includes('storage');
+
+    if (touchesStorage && !canManageStorageConfig(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'settings',
+        resourceId: 'storage',
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied storage settings modification.`,
+      });
+      res.status(403).json({
+        error: 'Only Admin or Super Admin can modify Storage settings.',
+      });
+      return;
+    }
+
+    if (touchesGlobal && !canManageVideoSettings(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'settings',
+        resourceId: touchedKeys.join(','),
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied global video settings modification.`,
+      });
+      res.status(403).json({
+        error: 'Only Admin or Super Admin can modify global video system settings.',
+      });
+      return;
+    }
+
+    if (!touchesGlobal && !canConfigureVideoQuality(ctx.role) && !canManageVideoSettings(ctx.role)) {
+      appendVideoAuditLog({
+        adminUid: ctx.uid,
+        adminEmail: ctx.email,
+        role: ctx.role,
+        action: 'permission_denied',
+        resourceType: 'settings',
+        resourceId: touchedKeys.join(',') || 'video_settings',
+        result: 'rejected',
+        summary: `Role "${ctx.role}" denied video quality/player settings modification.`,
+      });
+      res.status(403).json({
+        error: 'Your administrator role cannot modify video system settings.',
+      });
+      return;
+    }
+
+    const updated = updateVideoSystemSettings(patch, ctx.uid);
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: touchesStorage ? 'storage_settings_changed' : 'system_settings_changed',
+      resourceType: 'settings',
+      resourceId: touchedKeys.join(',') || 'all',
+      result: 'success',
+      summary: `Updated Video System Settings sections: ${touchedKeys.join(', ') || 'global'}.`,
+    });
+
+    res.json({
+      systemSettings: updated,
+      qualityConfig: getVideoQualityConfig(),
+    });
+  })
+);
+
+adminVideosRouter.get(
+  '/audit-logs',
+  requireAuditViewPerm,
+  asyncHandler(async (req, res) => {
+    const action = typeof req.query.action === 'string' && req.query.action ? (req.query.action as VideoAuditAction) : undefined;
+    const resourceType =
+      typeof req.query.resourceType === 'string' && req.query.resourceType
+        ? (req.query.resourceType as 'video' | 'playlist' | 'image' | 'subtitle' | 'job' | 'settings' | 'system')
+        : undefined;
+    const result =
+      req.query.result === 'success' || req.query.result === 'rejected' || req.query.result === 'failed'
+        ? req.query.result
+        : undefined;
+    const search = typeof req.query.search === 'string' ? req.query.search : undefined;
+    const limit = typeof req.query.limit === 'string' ? Number(req.query.limit) : undefined;
+
+    const logs = listVideoAuditLogs({
+      action,
+      resourceType,
+      result,
+      search,
+      limit: Number.isFinite(limit) ? limit : 150,
+    });
+    res.json({ logs });
+  })
+);
+
+async function buildLiveHealthResponse() {
+  const cloudInfo = await inspectCloudinaryInfrastructure();
+  const videos = listAllVideos();
+  const images = listAllMediaImages();
+  const localTrackedBytes =
+    videos.reduce((acc, v) => acc + (v.technical.fileSizeBytes || 0), 0) +
+    images.reduce((acc, i) => acc + (i.byteSize || 0), 0);
+
+  const infrastructure: CloudinaryInfrastructureSnapshot = {
+    configured: cloudInfo.configured,
+    connected: cloudInfo.connected,
+    cloudName: cloudInfo.cloudName,
+    planName: cloudInfo.planName,
+    message: cloudInfo.message,
+    storageUsedBytes: cloudInfo.storageUsedBytes ?? localTrackedBytes,
+    storageLimitBytes: cloudInfo.storageLimitBytes,
+    bandwidthUsedBytes: cloudInfo.bandwidthUsedBytes,
+    bandwidthLimitBytes: cloudInfo.bandwidthLimitBytes,
+    creditsUsed: cloudInfo.creditsUsed,
+    creditsLimit: cloudInfo.creditsLimit,
+    adaptiveStreamingSupported: cloudInfo.adaptiveStreamingSupported,
+    webhookConfigured: cloudInfo.configured,
+    checkedAt: new Date().toISOString(),
+  };
+
+  const health = computeVideoSystemHealth(infrastructure);
+  return { infrastructure, health };
+}
+
+adminVideosRouter.get(
+  '/performance-health',
+  asyncHandler(async (_req, res) => {
+    res.json(await buildLiveHealthResponse());
+  })
+);
+
+adminVideosRouter.post(
+  '/health/test',
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const payload = await buildLiveHealthResponse();
+    appendVideoAuditLog({
+      adminUid: ctx.uid,
+      adminEmail: ctx.email,
+      role: ctx.role,
+      action: 'system_settings_changed',
+      resourceType: 'system',
+      resourceId: 'integration_health_check',
+      result: 'success',
+      summary: `Executed live integration health test (Cloudinary: ${payload.infrastructure.connected ? 'connected' : payload.infrastructure.configured ? 'error' : 'unconfigured'}).`,
+    });
+    res.json(payload);
   })
 );
 
@@ -1254,7 +2063,7 @@ adminVideosRouter.get(
 
 adminVideosRouter.post(
   '/reports/:reportId/resolve',
-  requireContentWrite,
+  requireEditPerm,
   asyncHandler(async (req, res) => {
     const reports = listAllIssueReports();
     const target = reports.find((r) => r.id === req.params.reportId);
@@ -1286,14 +2095,26 @@ videosRouter.get(
   '/catalog',
   asyncHandler(async (req, res) => {
     tickScheduledVideosAndPlaylists();
+    const sysSettings = getVideoSystemSettings();
     const viewer = await resolveOptionalViewerContext(req);
+
+    if (!sysSettings.access.allowPublicCatalogBrowsing && !viewer.isLoggedIn && !viewer.isAdmin) {
+      res.status(401).json({ error: 'Sign in required to browse VidyaSetu video lessons.' });
+      return;
+    }
+
     const allVideos = listAllVideos();
     const allPlaylists = listAllPlaylists();
     const qCfg = getVideoQualityConfig();
+    const ttlSeconds = sysSettings.streaming.signedStreamTokenTtlSeconds;
 
     const studentProfile =
-      viewer.classLevel || viewer.streamId
-        ? { classLevel: viewer.classLevel, streamId: viewer.streamId }
+      viewer.classLevel || viewer.streamId || viewer.enrolledSubjectIds.length > 0
+        ? {
+            classLevel: viewer.classLevel,
+            streamId: viewer.streamId,
+            enrolledSubjectIds: viewer.enrolledSubjectIds,
+          }
         : null;
 
     const accessibleVideos = allVideos.filter(
@@ -1303,6 +2124,7 @@ videosRouter.get(
           isSignedIn: viewer.isLoggedIn,
           isAdmin: viewer.isAdmin,
           studentProfile,
+          accessPolicy: sysSettings.access,
         }).allowed
     );
 
@@ -1314,7 +2136,8 @@ videosRouter.get(
           pl.visibility === 'public_app' ||
           viewer.isAdmin ||
           (viewer.isLoggedIn &&
-            (pl.visibility !== 'selected_classes' ||
+            (!sysSettings.access.enforceClassRestrictions ||
+              pl.visibility !== 'selected_classes' ||
               !viewer.classLevel ||
               pl.classLevel === viewer.classLevel))
       )
@@ -1334,7 +2157,7 @@ videosRouter.get(
     }
 
     const sanitizedVideos = accessibleVideos.map((v) =>
-      sanitizeVideoForStudent(v, viewer.bearerToken)
+      sanitizeVideoForStudent(v, viewer.studentUid, ttlSeconds)
     );
 
     const recs = recommendLessonsForStudent({
@@ -1360,6 +2183,7 @@ videosRouter.get(
         defaultQualityPolicy: qCfg.defaultQualityPolicy,
         rememberStudentPreferences: qCfg.rememberStudentPreferences,
       },
+      playerSettings: buildStudentPlayerSettingsPayload(),
     };
 
     res.json(payload);
@@ -1370,6 +2194,7 @@ videosRouter.get(
   '/:id',
   asyncHandler(async (req, res) => {
     tickScheduledVideosAndPlaylists();
+    const sysSettings = getVideoSystemSettings();
     const video = getVideoById(req.params.id);
     if (!video) {
       res.status(404).json({ error: 'Video lesson not found.' });
@@ -1378,14 +2203,19 @@ videosRouter.get(
 
     const viewer = await resolveOptionalViewerContext(req);
     const studentProfile =
-      viewer.classLevel || viewer.streamId
-        ? { classLevel: viewer.classLevel, streamId: viewer.streamId }
+      viewer.classLevel || viewer.streamId || viewer.enrolledSubjectIds.length > 0
+        ? {
+            classLevel: viewer.classLevel,
+            streamId: viewer.streamId,
+            enrolledSubjectIds: viewer.enrolledSubjectIds,
+          }
         : null;
     const access = canStudentAccessVideo({
       video,
       isSignedIn: viewer.isLoggedIn,
       isAdmin: viewer.isAdmin,
       studentProfile,
+      accessPolicy: sysSettings.access,
     });
 
     if (!access.allowed) {
@@ -1399,6 +2229,7 @@ videosRouter.get(
       return;
     }
 
+    const ttlSeconds = sysSettings.streaming.signedStreamTokenTtlSeconds;
     const progress = viewer.studentUid
       ? listWatchProgressForStudent(viewer.studentUid).find((p) => p.videoId === video.id) ?? null
       : null;
@@ -1412,6 +2243,7 @@ videosRouter.get(
             isSignedIn: viewer.isLoggedIn,
             isAdmin: viewer.isAdmin,
             studentProfile,
+            accessPolicy: sysSettings.access,
           }).allowed
       )
       .sort((a, b) => {
@@ -1420,18 +2252,13 @@ videosRouter.get(
         return bScore - aScore;
       })
       .slice(0, 8)
-      .map((v) => sanitizeVideoForStudent(v, viewer.bearerToken));
+      .map((v) => sanitizeVideoForStudent(v, viewer.studentUid, ttlSeconds));
 
     res.json({
-      video: sanitizeVideoForStudent(video, viewer.bearerToken),
+      video: sanitizeVideoForStudent(video, viewer.studentUid, ttlSeconds),
       progress,
       relatedVideos,
-      playerSettings: {
-        adaptiveStreamingEnabled: getVideoQualityConfig().adaptiveStreamingEnabled,
-        allowManualQualitySelection: getVideoQualityConfig().allowManualQualitySelection,
-        defaultQualityPolicy: getVideoQualityConfig().defaultQualityPolicy,
-        rememberStudentPreferences: getVideoQualityConfig().rememberStudentPreferences,
-      },
+      playerSettings: buildStudentPlayerSettingsPayload(),
     });
   })
 );
@@ -1439,33 +2266,62 @@ videosRouter.get(
 videosRouter.get(
   '/:id/subtitles/:trackId.vtt',
   asyncHandler(async (req, res) => {
+    const sysSettings = getVideoSystemSettings();
     const video = getVideoById(req.params.id);
     if (!video) {
       res.status(404).send('Subtitle not found');
       return;
     }
+
+    const stParam = typeof req.query.st === 'string' ? req.query.st.trim() : '';
     const viewer = await resolveOptionalViewerContext(req);
-    const studentProfile =
-      viewer.classLevel || viewer.streamId
-        ? { classLevel: viewer.classLevel, streamId: viewer.streamId }
-        : null;
-    const access = canStudentAccessVideo({
-      video,
-      isSignedIn: viewer.isLoggedIn,
-      isAdmin: viewer.isAdmin,
-      studentProfile,
-    });
-    if (!access.allowed) {
-      res.status(403).send('Forbidden');
+    let signedAccessOk = false;
+
+    if (stParam) {
+      const check = verifySignedPlaybackToken({
+        token: stParam,
+        expectedVideoId: video.id,
+      });
+      if (!check.valid) {
+        res.status(401).send(check.reason || 'Invalid or expired signed subtitle URL.');
+        return;
+      }
+      signedAccessOk = video.status === 'published' || viewer.isAdmin;
+    } else {
+      if (sysSettings.streaming.requireSignedUrlsForRestricted && video.accessLevel !== 'public_app' && !viewer.isAdmin) {
+        res.status(401).send('Signed playback token required.');
+        return;
+      }
+      const studentProfile =
+        viewer.classLevel || viewer.streamId || viewer.enrolledSubjectIds.length > 0
+          ? {
+              classLevel: viewer.classLevel,
+              streamId: viewer.streamId,
+              enrolledSubjectIds: viewer.enrolledSubjectIds,
+            }
+          : null;
+      const access = canStudentAccessVideo({
+        video,
+        isSignedIn: viewer.isLoggedIn,
+        isAdmin: viewer.isAdmin,
+        studentProfile,
+        accessPolicy: sysSettings.access,
+      });
+      signedAccessOk = access.allowed;
+    }
+
+    if (!signedAccessOk) {
+      res.status(viewer.isLoggedIn ? 403 : 401).send('Forbidden');
       return;
     }
+
     const track = video.subtitles.find((s) => s.id === req.params.trackId && (s.enabled || viewer.isAdmin));
     if (!track) {
       res.status(404).send('Track not found');
       return;
     }
     res.setHeader('Content-Type', 'text/vtt; charset=utf-8');
-    res.setHeader('Cache-Control', 'public, max-age=300');
+    res.setHeader('Cache-Control', 'private, max-age=300');
     res.send(track.contentVtt);
   })
 );
@@ -1473,30 +2329,63 @@ videosRouter.get(
 videosRouter.get(
   '/:id/stream',
   asyncHandler(async (req, res) => {
+    const sysSettings = getVideoSystemSettings();
     const video = getVideoById(req.params.id);
     if (!video) {
       res.status(404).json({ error: 'Video lesson not found.' });
       return;
     }
 
+    const stParam = typeof req.query.st === 'string' ? req.query.st.trim() : '';
     const viewer = await resolveOptionalViewerContext(req);
-    const studentProfile =
-      viewer.classLevel || viewer.streamId
-        ? { classLevel: viewer.classLevel, streamId: viewer.streamId }
-        : null;
-    const access = canStudentAccessVideo({
-      video,
-      isSignedIn: viewer.isLoggedIn,
-      isAdmin: viewer.isAdmin,
-      studentProfile,
-    });
-    if (!access.allowed) {
-      res.status(viewer.isLoggedIn ? 403 : 401).json({
-        error:
-          access.reason ||
-          (viewer.isLoggedIn ? 'Access denied.' : 'Sign in required to stream this video.'),
+    let streamAllowed = false;
+
+    if (stParam) {
+      const check = verifySignedPlaybackToken({
+        token: stParam,
+        expectedVideoId: video.id,
       });
-      return;
+      if (!check.valid) {
+        res.status(401).json({ error: check.reason || 'Invalid or expired signed playback URL.' });
+        return;
+      }
+      streamAllowed = video.status === 'published' || viewer.isAdmin;
+      if (!streamAllowed) {
+        res.status(403).json({ error: 'This video is not published for playback.' });
+        return;
+      }
+    } else {
+      if (
+        sysSettings.streaming.requireSignedUrlsForRestricted &&
+        video.accessLevel !== 'public_app' &&
+        !viewer.isAdmin
+      ) {
+        res.status(401).json({ error: 'Signed playback token (?st=...) is required for this video.' });
+        return;
+      }
+      const studentProfile =
+        viewer.classLevel || viewer.streamId || viewer.enrolledSubjectIds.length > 0
+          ? {
+              classLevel: viewer.classLevel,
+              streamId: viewer.streamId,
+              enrolledSubjectIds: viewer.enrolledSubjectIds,
+            }
+          : null;
+      const access = canStudentAccessVideo({
+        video,
+        isSignedIn: viewer.isLoggedIn,
+        isAdmin: viewer.isAdmin,
+        studentProfile,
+        accessPolicy: sysSettings.access,
+      });
+      if (!access.allowed) {
+        res.status(viewer.isLoggedIn ? 403 : 401).json({
+          error:
+            access.reason ||
+            (viewer.isLoggedIn ? 'Access denied.' : 'Sign in required to stream this video.'),
+        });
+        return;
+      }
     }
 
     const requestedQuality = typeof req.query.quality === 'string' ? req.query.quality : undefined;
