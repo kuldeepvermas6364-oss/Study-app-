@@ -7,7 +7,7 @@
  * backend tools with 3-mode governance, and never leaks secrets or student PII.
  */
 
-import { GoogleGenAI, ThinkingLevel } from '@google/genai';
+import { GoogleGenAI } from '@google/genai';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
 import type {
   AiAdminChatMessage,
@@ -83,6 +83,12 @@ import {
   getActiveAdminJarvisModel,
   type GroqTokenUsage,
 } from './groqAiService.ts';
+import {
+  classifyGeminiError,
+  getGeminiLlmCircuitStatus,
+  isGeminiLlmCircuitOpen,
+  tripGeminiLlmCircuit,
+} from './jarvisGeminiTts.ts';
 
 interface SecondaryToolCall {
   toolName: AiAdminToolName;
@@ -243,6 +249,31 @@ export function deterministicPlanAdminInstruction(
     return { toolName: 'export_student_pii', arguments: {} };
   }
 
+  // Natural conversational greetings & capability checks (instant human-like JARVIS Hinglish!)
+  const trimmedClean = lower.replace(/[!?.।,]+/g, '').trim();
+  if (
+    /^(hi|hello|hey|namaste|namaskar|salam|jarvis|vidya|vidya ai|hey jarvis|hello jarvis|hi jarvis|ok jarvis|sunno|suno|good morning|good afternoon|good evening|shubh prabhat|kaise ho|kya haal hai|kya chal raha hai|how are you|who are you|tum kaun ho|aap kaun ho|kya kar sakte ho|what can you do|help|madad)$/.test(
+      trimmedClean
+    ) ||
+    /\b(kaise ho|kya haal|what can you do|kya kar sakte ho|tum kaun ho|who are you|introduce yourself)\b/i.test(
+      lower
+    )
+  ) {
+    const isCapabilities = /\b(what can you do|kya kar sakte ho|help|madad|who are you|tum kaun ho|aap kaun ho)\b/i.test(lower);
+    const isHowAreYou = /\b(kaise ho|kya haal|how are you)\b/i.test(lower);
+    const greetingText = isCapabilities
+      ? 'Ji Sir, main VIDYA AI hoon — VidyaSetu ka operational assistant. Main voice ya text se Video & Media Control Center, Notes, PDFs, PYQs, Audio Lessons, Practice Tests, Alerts, App Settings, Student summaries aur Team roster control kar sakta hoon, aur seedha screen switch bhi kar deta hoon. Boliye, kahan se shuru karein?'
+      : isHowAreYou
+      ? 'Main bilkul fit aur online hoon Sir! Aapke saare admin controls ready hain. Boliye aaj kya kaam karna hai — Video Center check karein, Notes publish karein, ya Daily Report nikalun?'
+      : 'Ji Sir, main ready hoon! Boliye kya kaam karna hai? Chahe Video & Media kholna ho, Notes ya PYQs dekhne ho, Test banana ho, ya koi alert schedule karna ho — main turant kar dunga.';
+    return {
+      toolName: 'none',
+      arguments: {},
+      replyText: greetingText,
+      spokenText: greetingText,
+    };
+  }
+
   // Undo / Rollback last change
   if (/\b(undo|rollback|revert last|wapas karo|pichla badlav|last change undo)\b/i.test(lower)) {
     return { toolName: 'undo_last_action', arguments: {} };
@@ -329,6 +360,29 @@ export function deterministicPlanAdminInstruction(
   }
 
   // Real UI / App Navigation commands (English / Hindi / Hinglish)
+  if (
+    /\b(open|navigate|go to|switch to|kholo|kholein|chalo|le jao|le chalo|par jao|dikhao|dikhaiye)\b/i.test(lower) &&
+    !/\b(create|draft|notification|schedule|revenue|adsterra|report|summary|health|failed|count|kitne|pending)\b/i.test(lower) &&
+    /\b(dashboard|overview|home|boards?|classes|streams?|subjects?|chapters?|topics?|notes?|pdf|pdfs|ocr|pyq|pyqs|paper|papers|repeated|audio|video|media|tests?|quiz|alert|alerts|announcement|storage|assets|files|publish|students?|team|roles?|settings?|logs?|activity|integrations?|revenue|monetization|student view|app home)\b/i.test(lower)
+  ) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower)
+      ? 10
+      : /\b12\b|\b12th\b/i.test(lower)
+      ? 12
+      : undefined;
+    const subjectMatch = lower.match(
+      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+    );
+    return {
+      toolName: 'navigate_app',
+      arguments: {
+        destination: instruction,
+        filterClassLevel: classLevel,
+        filterSubject: subjectMatch?.[1],
+      },
+    };
+  }
+
   if (
     /\b(open|navigate|go to|switch to|kholo|kholein|chalo|le jao|le chalo)\b/i.test(lower) &&
     !/\b(create|draft|notification|schedule|revenue|adsterra|report)\b/i.test(lower)
@@ -642,6 +696,71 @@ export function deterministicPlanAdminInstruction(
 
   // Default dashboard overview
   return { toolName: 'get_admin_dashboard', arguments: {} };
+}
+
+function buildAutoNavigationIntent(
+  toolName: AiAdminToolName,
+  args: Record<string, unknown>,
+  existing?: AiNavigationIntent
+): AiNavigationIntent | undefined {
+  if (existing) return existing;
+  switch (toolName) {
+    case 'manage_videos':
+      return { targetArea: 'admin_module', moduleId: 'video_media', label: 'Video & Media' };
+    case 'manage_audio_lessons':
+      return { targetArea: 'admin_module', moduleId: 'audio', label: 'Audio Lessons' };
+    case 'manage_tests':
+      return { targetArea: 'admin_module', moduleId: 'tests', label: 'Practice Tests' };
+    case 'manage_app_settings':
+      return { targetArea: 'admin_module', moduleId: 'settings', label: 'App Settings' };
+    case 'manage_students_safe':
+    case 'inspect_students_summary':
+      return { targetArea: 'admin_module', moduleId: 'students', label: 'Students' };
+    case 'manage_team_safe':
+      return { targetArea: 'admin_module', moduleId: 'team', label: 'Admin Roles' };
+    case 'create_notification_draft':
+      return { targetArea: 'admin_module', moduleId: 'announcements', label: 'Alerts & Exam Dates' };
+    case 'query_integrations':
+    case 'manage_integration_policy':
+      return { targetArea: 'admin_module', moduleId: 'integrations', label: 'Integration Center' };
+    case 'query_adsterra_revenue':
+      return { targetArea: 'admin_module', moduleId: 'adsterra_revenue', label: 'Monetization · Adsterra' };
+    case 'create_material_draft':
+    case 'organize_material':
+    case 'bulk_schedule_notes':
+      return { targetArea: 'admin_module', moduleId: 'notes', label: 'Notes & PDF/DOCX' };
+    case 'manage_content_lifecycle': {
+      const rt = typeof args.resourceType === 'string' ? args.resourceType : 'note';
+      if (rt === 'pdf_document') return { targetArea: 'admin_module', moduleId: 'pdf_docs', label: 'PDF Library & OCR' };
+      if (rt === 'pyq') return { targetArea: 'admin_module', moduleId: 'pyqs', label: 'PYQ Bank' };
+      if (rt === 'question_paper') return { targetArea: 'admin_module', moduleId: 'papers', label: 'Question Papers' };
+      if (rt === 'repeated_question') return { targetArea: 'admin_module', moduleId: 'repeated', label: 'Repeated Qs' };
+      if (rt === 'test') return { targetArea: 'admin_module', moduleId: 'tests', label: 'Practice Tests' };
+      return { targetArea: 'admin_module', moduleId: 'notes', label: 'Notes & PDF/DOCX' };
+    }
+    case 'manage_curriculum': {
+      const entity = typeof args.entity === 'string' ? args.entity : 'subject';
+      const map: Record<string, { id: string; label: string }> = {
+        board: { id: 'boards', label: 'Boards' },
+        class: { id: 'classes', label: 'Classes (10 & 12)' },
+        stream: { id: 'streams', label: 'Streams' },
+        subject: { id: 'subjects', label: 'Subjects' },
+        chapter: { id: 'chapters', label: 'Chapters' },
+        topic: { id: 'topics', label: 'Topics' },
+      };
+      const hit = map[entity] ?? map.subject;
+      return { targetArea: 'admin_module', moduleId: hit.id, label: hit.label };
+    }
+    case 'search_study_materials': {
+      const rt = typeof args.resourceType === 'string' ? args.resourceType : 'note';
+      if (rt === 'pyq') return { targetArea: 'admin_module', moduleId: 'pyqs', label: 'PYQ Bank' };
+      if (rt === 'pdf_document') return { targetArea: 'admin_module', moduleId: 'pdf_docs', label: 'PDF Library & OCR' };
+      if (rt === 'test') return { targetArea: 'admin_module', moduleId: 'tests', label: 'Practice Tests' };
+      return { targetArea: 'admin_module', moduleId: 'notes', label: 'Notes & PDF/DOCX' };
+    }
+    default:
+      return undefined;
+  }
 }
 
 async function executeSinglePlannedTool(params: {
@@ -1360,40 +1479,92 @@ export async function processAdminAiChatCommand(params: {
     } catch (err: unknown) {
       providerError = err instanceof Error ? err.message : 'Groq AI request failed.';
     }
-  } else if (!params.disableLiveLlm && isGeminiConfigured()) {
+  } else if (!params.disableLiveLlm && isGeminiConfigured() && !isGeminiLlmCircuitOpen()) {
     try {
       const ai = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY!.trim(),
+        apiVersion: 'v1beta',
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
-      const resp = await ai.models.generateContent({
-        model: 'gemini-4-hydrogen',
-        contents: cleanInstruction,
-        config: {
-          systemInstruction: buildAdminAgentSystemPrompt(config, memory),
-          responseMimeType: 'application/json',
-          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-        },
+      const gemStart = Date.now();
+      const interaction = await (ai as any).interactions.create({
+        model: 'gemini-helium',
+        input: cleanInstruction,
+        system_instruction: buildAdminAgentSystemPrompt(config, memory),
+        response_format: { type: 'text', mime_type: 'application/json' },
+        generation_config: { thinking_level: 'minimal' },
+        store: false,
       });
-      const parsed = extractJsonObjectFromText((resp.text ?? '').trim()) as Record<string, unknown> | null;
+      const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
+      const rawText = outputs
+        .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
+        .map((o: any) => o.text)
+        .join('')
+        .trim();
+      const parsed = extractJsonObjectFromText(rawText) as Record<string, unknown> | null;
       if (parsed && typeof parsed.toolName === 'string') {
+        const secRaw =
+          parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
+            ? (parsed.secondaryTool as Record<string, unknown>)
+            : null;
+        const followUpsRaw = Array.isArray(parsed.followUpTools) ? parsed.followUpTools : [];
+        const followUpTools: SecondaryToolCall[] = followUpsRaw
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(
+                item &&
+                  typeof item === 'object' &&
+                  typeof (item as Record<string, unknown>).toolName === 'string' &&
+                  (item as Record<string, unknown>).toolName !== 'none'
+              )
+          )
+          .slice(0, 3)
+          .map((item) => ({
+            toolName: item.toolName as AiAdminToolName,
+            arguments:
+              item.arguments && typeof item.arguments === 'object'
+                ? (item.arguments as Record<string, unknown>)
+                : {},
+          }));
         planned = {
           toolName: parsed.toolName as AiAdminToolName | 'none',
           arguments:
             parsed.arguments && typeof parsed.arguments === 'object'
               ? (parsed.arguments as Record<string, unknown>)
               : {},
+          secondaryTool:
+            secRaw && typeof secRaw.toolName === 'string' && secRaw.toolName !== 'none'
+              ? {
+                  toolName: secRaw.toolName as AiAdminToolName,
+                  arguments:
+                    secRaw.arguments && typeof secRaw.arguments === 'object'
+                      ? (secRaw.arguments as Record<string, unknown>)
+                      : {},
+                }
+              : undefined,
+          followUpTools: followUpTools.length > 0 ? followUpTools : undefined,
+          planSteps: Array.isArray(parsed.planSteps)
+            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 6)
+            : undefined,
           replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
+          spokenText: typeof parsed.spokenText === 'string' ? parsed.spokenText : undefined,
           missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
             ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
             : undefined,
         };
         providerUsed = 'gemini';
-        modelUsed = 'gemini-4-hydrogen';
+        modelUsed = 'gemini-helium';
+        latencyMs = Math.max(1, Date.now() - gemStart);
       }
     } catch (err: unknown) {
-      providerError = err instanceof Error ? err.message : 'Gemini fallback error.';
+      const classified = classifyGeminiError(err);
+      if (classified.shouldTripCircuit) {
+        tripGeminiLlmCircuit(classified.code, classified.reason);
+      }
+      providerError = classified.reason;
     }
+  } else if (!params.disableLiveLlm && isGeminiConfigured() && isGeminiLlmCircuitOpen()) {
+    providerError = getGeminiLlmCircuitStatus().reason || 'Gemini API cooling down; using instant local planner.';
   }
 
   if (!planned) {
@@ -1440,7 +1611,11 @@ export async function processAdminAiChatCommand(params: {
     taskCreated = primaryRes.taskCreated;
     structuredData = primaryRes.structuredData;
     missingFieldsPrompt = primaryRes.missingFieldsPrompt ?? missingFieldsPrompt;
-    navigationIntent = primaryRes.navigationIntent;
+    navigationIntent = buildAutoNavigationIntent(
+      planned.toolName,
+      planned.arguments || {},
+      primaryRes.navigationIntent
+    );
     revisionId = primaryRes.revisionId;
 
     const primaryStepStatus: AiExecutionStep['status'] = approvalCard
@@ -1518,9 +1693,7 @@ export async function processAdminAiChatCommand(params: {
     ? sanitizeSpokenText(planned.spokenText)
     : buildAutoSpokenText(reply, config.personalityMode);
 
-  if (providerError && providerUsed === 'deterministic') {
-    reply = `${reply}\n\n[Provider Notice: Live LLM returned "${providerError}", so Vidya AI safely routed via deterministic local planner without fabricating any data.]`;
-  }
+  // Keep user-facing JARVIS reply crisp & human-like (raw providerError stays in structured metadata for Diagnostics)
 
   const assistantMsg: AiAdminChatMessage = {
     id: createSafeId('aichat', 'a'),

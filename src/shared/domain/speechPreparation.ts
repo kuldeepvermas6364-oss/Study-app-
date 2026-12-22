@@ -409,9 +409,66 @@ export function prepareOcrPagesSpeechSegments(
   return [];
 }
 
+function scoreVoiceQuality(
+  voice: { name: string; lang: string },
+  requestedLang: 'en-IN' | 'hi-IN'
+): number {
+  const nameLower = voice.name.toLowerCase();
+  const langLower = voice.lang.toLowerCase();
+  const reqLower = requestedLang.toLowerCase();
+  const baseLang = reqLower.slice(0, 2);
+
+  let score = 0;
+
+  // Locale match
+  if (langLower === reqLower) score += 100;
+  else if (langLower.startsWith(baseLang)) score += 70;
+  else if (langLower === 'en-in') score += 55;
+  else if (langLower === 'hi-in') score += 50;
+  else if (langLower === 'en-gb') score += 35;
+  else if (langLower.startsWith('en')) score += 25;
+
+  // Prefer Neural / Online / Natural / Google / Apple enhanced voices
+  if (nameLower.includes('natural')) score += 45;
+  if (nameLower.includes('neural')) score += 40;
+  if (nameLower.includes('online')) score += 35;
+  if (nameLower.includes('google')) score += 30;
+  if (nameLower.includes('premium') || nameLower.includes('enhanced')) score += 28;
+  if (
+    nameLower.includes('swara') ||
+    nameLower.includes('madhur') ||
+    nameLower.includes('neerja') ||
+    nameLower.includes('prabhat') ||
+    nameLower.includes('kavya') ||
+    nameLower.includes('rishi') ||
+    nameLower.includes('veena') ||
+    nameLower.includes('lekha') ||
+    nameLower.includes('हिन्दी')
+  ) {
+    score += 32;
+  }
+
+  // Penalize robotic legacy synthesizers
+  if (
+    nameLower.includes('espeak') ||
+    nameLower.includes('festival') ||
+    nameLower.includes('mbrola') ||
+    nameLower.includes('flite') ||
+    nameLower.includes('compact')
+  ) {
+    score -= 60;
+  }
+  if (nameLower.includes('microsoft david') || nameLower.includes('microsoft zira') || nameLower.includes('microsoft ravi')) {
+    score -= 18;
+  }
+
+  return score;
+}
+
 /**
  * Selects the best installed SpeechSynthesis voice with explicit graceful fallback
  * so missing Hindi/regional voices never crash or stay silent without explanation.
+ * Prioritizes Natural/Neural/Online/Google Indian voices over robotic legacy voices.
  */
 export function selectBestSpeechVoice(
   voices: Array<{ name: string; lang: string }>,
@@ -444,28 +501,36 @@ export function selectBestSpeechVoice(
   const reqLower = requestedLang.toLowerCase();
   const baseLang = reqLower.slice(0, 2);
 
-  const exactLocale = voices.find((v) => v.lang.toLowerCase() === reqLower);
-  if (exactLocale) {
+  const exactLocales = voices
+    .filter((v) => v.lang.toLowerCase() === reqLower)
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+  if (exactLocales.length > 0) {
+    const best = exactLocales[0];
     return {
-      selectedVoiceName: exactLocale.name,
-      selectedLang: exactLocale.lang,
+      selectedVoiceName: best.name,
+      selectedLang: best.lang,
       fallbackUsed: false,
-      notice: `Using device voice: ${exactLocale.name} (${exactLocale.lang}).`,
+      notice: `Using device voice: ${best.name} (${best.lang}).`,
     };
   }
 
-  const baseMatch = voices.find((v) => v.lang.toLowerCase().startsWith(baseLang));
-  if (baseMatch) {
+  const baseMatches = voices
+    .filter((v) => v.lang.toLowerCase().startsWith(baseLang))
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+  if (baseMatches.length > 0) {
+    const best = baseMatches[0];
     return {
-      selectedVoiceName: baseMatch.name,
-      selectedLang: baseMatch.lang,
+      selectedVoiceName: best.name,
+      selectedLang: best.lang,
       fallbackUsed: true,
-      notice: `Exact ${requestedLang} voice unavailable; using closest ${baseMatch.lang} voice (${baseMatch.name}).`,
+      notice: `Exact ${requestedLang} voice unavailable; using closest ${best.lang} voice (${best.name}).`,
     };
   }
 
-  const englishFallback = voices.find((v) => v.lang.toLowerCase().startsWith('en'));
-  const chosen = englishFallback ?? voices[0];
+  const englishFallbacks = voices
+    .filter((v) => v.lang.toLowerCase().startsWith('en'))
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+  const chosen = englishFallbacks[0] ?? voices[0];
   return {
     selectedVoiceName: chosen.name,
     selectedLang: chosen.lang,

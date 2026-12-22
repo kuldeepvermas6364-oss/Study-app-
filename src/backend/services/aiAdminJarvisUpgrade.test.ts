@@ -27,6 +27,16 @@ import {
   registerUploadedVideoAndQueueProcessing,
   transitionVideoPublishStatus,
 } from './videoStore.ts';
+import {
+  __resetGeminiCircuitsForTests,
+  classifyGeminiError,
+  isGeminiLlmCircuitOpen,
+  isGeminiTtsCircuitOpen,
+  synthesizeSpeechWithGeminiTts,
+  tripGeminiLlmCircuit,
+  tripGeminiTtsCircuit,
+} from './jarvisGeminiTts.ts';
+import { selectBestSpeechVoice } from '../../shared/domain/speechPreparation.ts';
 
 const ORIGINAL_GROQ_KEY = process.env.GROQ_API_KEY;
 
@@ -100,6 +110,7 @@ describe('VIDYA AI JARVIS Upgrade', () => {
     __resetAiAdminStoreForTests();
     __resetVideoStoreForTests();
     __resetGroqTelemetryForTests();
+    __resetGeminiCircuitsForTests();
   });
 
   afterEach(() => {
@@ -332,5 +343,73 @@ describe('VIDYA AI JARVIS Upgrade', () => {
     assert.equal(videoRes.jarvisState, 'COMPLETED');
     assert.ok(videoRes.spokenText && videoRes.spokenText.length > 0);
     assert.equal(containsDevanagariScript(videoRes.spokenText ?? ''), false);
+    assert.equal(videoRes.navigationIntent?.moduleId, 'video_media');
+    assert.equal(videoRes.reply.includes('[Provider Notice:'), false);
+  });
+
+  it('uses generation_config.speech_config for Gemini TTS and trips circuit breakers on 403/billing', async () => {
+    let capturedPayload: Record<string, unknown> | null = null;
+    const fakeMp3 = Buffer.alloc(180, 0xaa).toString('base64');
+
+    const okOut = await synthesizeSpeechWithGeminiTts({
+      text: 'Ji Sir, Video Center open ho gaya hai.',
+      voice: 'troy',
+      languageHint: 'hinglish',
+      clientOverride: {
+        interactions: {
+          async create(payload) {
+            capturedPayload = payload;
+            return {
+              outputs: [{ type: 'audio', mime_type: 'audio/mp3', data: fakeMp3 }],
+            };
+          },
+        },
+      },
+    });
+
+    assert.equal(okOut.ok, true);
+    assert.ok(capturedPayload);
+    const genCfg = (capturedPayload as Record<string, unknown>).generation_config as Record<string, unknown>;
+    assert.ok(Array.isArray(genCfg?.speech_config));
+    assert.equal((capturedPayload as Record<string, unknown>).speech_config, undefined);
+
+    const classified = classifyGeminiError(
+      new Error('403 The Gemini API free tier is not available for this project. Please set up billing.')
+    );
+    assert.equal(classified.code, 'AI_BILLING_REQUIRED');
+    assert.equal(classified.shouldTripCircuit, true);
+
+    tripGeminiTtsCircuit(classified.code, classified.reason);
+    tripGeminiLlmCircuit(classified.code, classified.reason);
+    assert.equal(isGeminiTtsCircuitOpen(), true);
+    assert.equal(isGeminiLlmCircuitOpen(), true);
+  });
+
+  it('responds warmly to Hindi/Hinglish greetings and prioritizes Natural/Neural voices over robotic ones', async () => {
+    const greetRes = await processAdminAiChatCommand({
+      instruction: 'Namaste Jarvis, kaise ho?',
+      disableLiveLlm: true,
+      ctx: CTX,
+    });
+    assert.equal(greetRes.jarvisState, 'COMPLETED');
+    assert.ok(greetRes.reply.toLowerCase().includes('sir'));
+    assert.equal(greetRes.navigationIntent, undefined);
+
+    const mixedVoices = [
+      { name: 'eSpeak Hindi Legacy', lang: 'hi-IN' },
+      { name: 'Microsoft Swara Online (Natural) - Hindi (India)', lang: 'hi-IN' },
+      { name: 'Microsoft Ravi - English (India)', lang: 'en-IN' },
+    ];
+    const bestHi = selectBestSpeechVoice(mixedVoices, 'hi-IN');
+    assert.equal(bestHi.selectedVoiceName, 'Microsoft Swara Online (Natural) - Hindi (India)');
+
+    const bestEnIn = selectBestSpeechVoice(
+      [
+        { name: 'Microsoft Ravi - English (India)', lang: 'en-IN' },
+        { name: 'Microsoft Prabhat Online (Natural) - English (India)', lang: 'en-IN' },
+      ],
+      'en-IN'
+    );
+    assert.equal(bestEnIn.selectedVoiceName, 'Microsoft Prabhat Online (Natural) - English (India)');
   });
 });

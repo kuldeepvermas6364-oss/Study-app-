@@ -16,6 +16,7 @@ import {
   MessageSquarePlus,
   Mic,
   MicOff,
+  Navigation,
   Radio,
   RefreshCw,
   Send,
@@ -75,6 +76,7 @@ import {
 import type { VoiceOptionSummary } from '../../services/audioPlaybackController.ts';
 import {
   getAvailableJarvisVoices,
+  resetJarvisCloudTtsBackoff,
   speakJarvisResponse,
   startJarvisVoiceCapture,
   stopAllJarvisListening,
@@ -186,6 +188,8 @@ export function PersonalAdminAiAgent({
   );
   const [handsFreeActive, setHandsFreeActive] = useState(false);
   const [activeTtsBadge, setActiveTtsBadge] = useState<string>('');
+  const [autoNavigateEnabled, setAutoNavigateEnabled] = useState(true);
+  const [voiceNoticeCode, setVoiceNoticeCode] = useState<string>('');
 
   const [instruction, setInstruction] = useState('');
   const [webQuery, setWebQuery] = useState('');
@@ -205,6 +209,13 @@ export function PersonalAdminAiAgent({
   handsFreeRef.current = handsFreeActive;
   const mountedRef = useRef(true);
   const restartHandsFreeFnRef = useRef<(() => void) | null>(null);
+  const chatScrollEndRef = useRef<HTMLDivElement | null>(null);
+  const autoNavRef = useRef(true);
+  autoNavRef.current = autoNavigateEnabled;
+
+  useEffect(() => {
+    chatScrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [chatMessages.length, busy]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -272,19 +283,30 @@ export function PersonalAdminAiAgent({
     (
       text: string,
       fallbackState: AiJarvisState = 'COMPLETED',
-      options?: { autoContinueHandsFree?: boolean }
+      options?: { autoContinueHandsFree?: boolean; forceRetryCloud?: boolean }
     ) => {
       void speakJarvisResponse({
         text,
         token,
         voiceSettings: effectiveVoiceSettings,
         direction: 'professional',
+        forceRetryCloud: options?.forceRetryCloud,
         onStart: (providerUsed) => {
           setJarvisState('SPEAKING');
-          setActiveTtsBadge(providerUsed === 'groq_orpheus' ? 'Groq Orpheus' : 'Indian Voice');
+          setActiveTtsBadge(
+            providerUsed === 'gemini_tts'
+              ? 'Gemini Studio Voice'
+              : providerUsed === 'groq_orpheus'
+              ? 'Groq Orpheus'
+              : 'Device Neural Voice'
+          );
+          if (providerUsed !== 'browser') {
+            setVoiceNoticeCode('');
+          }
         },
-        onFallbackNotice: (reason) => {
+        onFallbackNotice: (reason, code) => {
           setVoiceBanner(reason);
+          setVoiceNoticeCode(code || '');
         },
         onEnd: () => {
           setActiveTtsBadge('');
@@ -319,8 +341,21 @@ export function PersonalAdminAiAgent({
     stopJarvisSpeaking();
     setBusy(true);
     setJarvisState('THINKING');
+
+    // Immediately render optimistic user message for zero-lag responsiveness
+    const optimisticUserMsg: AiAdminChatMessage = {
+      id: `optimistic-${Date.now()}`,
+      role: 'admin',
+      text: q,
+      createdAt: new Date().toISOString(),
+      istTimestamp: 'Just now',
+    };
+    setChatMessages((prev) => [...prev, optimisticUserMsg]);
+
     try {
-      const planningTimer = setTimeout(() => setJarvisState('PLANNING'), 180);
+      const planningTimer = setTimeout(() => {
+        if (mountedRef.current) setJarvisState('PLANNING');
+      }, 220);
       const res = await sendAiAdminChatCommand(
         token,
         q,
@@ -334,12 +369,6 @@ export function PersonalAdminAiAgent({
       const finalState = res.jarvisState || 'COMPLETED';
       setJarvisState(finalState);
 
-      if (res.navigationIntent && onNavigateIntent) {
-        onFeedback(
-          `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" to jump straight there.`
-        );
-      }
-
       const speechLine = res.spokenText || res.reply;
       if (effectiveVoiceSettings.ttsEnabled && effectiveVoiceSettings.autoSpeakResponses) {
         speakTextWithState(speechLine, finalState, {
@@ -352,8 +381,26 @@ export function PersonalAdminAiAgent({
           }
         }, 450);
       }
-      await loadOverview(res.conversationId);
+
+      // Actually execute screen navigation automatically (floating HUD keeps VIDYA AI live!)
+      if (res.navigationIntent && onNavigateIntent && autoNavRef.current) {
+        onFeedback(`VIDYA AI opening ${res.navigationIntent.label}...`);
+        const navTarget = res.navigationIntent;
+        setTimeout(() => {
+          if (mountedRef.current) {
+            onNavigateIntent(navTarget);
+          }
+        }, 420);
+      } else if (res.navigationIntent && onNavigateIntent) {
+        onFeedback(
+          `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" to jump straight there.`
+        );
+      }
+
+      // Non-blocking background refresh so replies never stall waiting for Firestore overview
+      void loadOverview(res.conversationId);
     } catch (err) {
+      setChatMessages((prev) => prev.filter((m) => m.id !== optimisticUserMsg.id));
       setJarvisState('ERROR');
       onFeedback(err instanceof Error ? err.message : 'AI Admin command failed.', true);
     } finally {
@@ -728,6 +775,7 @@ export function PersonalAdminAiAgent({
           <JarvisCoreVisual
             state={jarvisState}
             activeModel={config?.providerSettings?.preferredModel || telemetry?.activeModel}
+            voiceLabel={activeTtsBadge || undefined}
           />
 
           <div className="flex flex-wrap items-center gap-2">
@@ -815,6 +863,19 @@ export function PersonalAdminAiAgent({
               </span>
             )}
 
+            <Button
+              type="button"
+              variant="secondary"
+              aria-pressed={autoNavigateEnabled}
+              onClick={() => setAutoNavigateEnabled((v) => !v)}
+            >
+              <Navigation
+                className={`w-3.5 h-3.5 ${autoNavigateEnabled ? 'text-sky-600 dark:text-sky-400' : 'text-slate-400'}`}
+                aria-hidden="true"
+              />
+              <span>{autoNavigateEnabled ? 'Auto-Nav On' : 'Auto-Nav Off'}</span>
+            </Button>
+
             <Button variant="secondary" disabled={busy} onClick={() => void handleRefreshAll()}>
               <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
               <span>Sync</span>
@@ -823,15 +884,36 @@ export function PersonalAdminAiAgent({
         </div>
 
         {voiceBanner && (
-          <div className="px-3 py-2 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-slate-800 dark:text-slate-200 flex items-center justify-between gap-2">
+          <div className="px-3 py-2 rounded-lg border border-sky-300 dark:border-sky-800 bg-sky-50/70 dark:bg-sky-950/30 text-xs text-slate-800 dark:text-slate-200 flex flex-wrap items-center justify-between gap-2">
             <span>{voiceBanner}</span>
-            <button
-              type="button"
-              onClick={() => setVoiceBanner('')}
-              className="text-[11px] font-semibold underline cursor-pointer shrink-0"
-            >
-              Dismiss
-            </button>
+            <div className="flex items-center gap-2 shrink-0">
+              {(voiceNoticeCode === 'AI_BILLING_REQUIRED' ||
+                voiceNoticeCode === 'AI_CONFIG_MISSING' ||
+                voiceNoticeCode === 'AI_KEY_INVALID') && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    resetJarvisCloudTtsBackoff();
+                    setVoiceBanner('Retrying studio voice...');
+                    speakTextWithState(
+                      'Ji Sir, main Vidya AI hoon. Studio voice check complete.',
+                      'IDLE',
+                      { forceRetryCloud: true }
+                    );
+                  }}
+                  className="text-[11px] font-semibold underline text-sky-700 dark:text-sky-300 cursor-pointer"
+                >
+                  Retry Studio Voice
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => setVoiceBanner('')}
+                className="text-[11px] font-semibold underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
           </div>
         )}
 
@@ -984,7 +1066,7 @@ export function PersonalAdminAiAgent({
                 chatMessages.map((msg) => (
                   <div
                     key={msg.id}
-                    className={`flex ${msg.role === 'admin' ? 'justify-end' : 'justify-start'}`}
+                    className={`flex vidya-msg-enter ${msg.role === 'admin' ? 'justify-end' : 'justify-start'}`}
                   >
                     <div
                       className={`max-w-[92%] rounded-lg p-3 text-xs space-y-2 border ${
@@ -1113,6 +1195,25 @@ export function PersonalAdminAiAgent({
                   </div>
                 ))
               )}
+              {busy && (jarvisState === 'THINKING' || jarvisState === 'PLANNING' || jarvisState === 'EXECUTING') && (
+                <div className="flex justify-start vidya-msg-enter" aria-live="polite">
+                  <div className="rounded-lg px-3 py-2.5 border border-sky-200 dark:border-sky-800 bg-sky-50/80 dark:bg-sky-950/35 flex items-center gap-2.5 text-xs text-slate-800 dark:text-slate-100">
+                    <span className="inline-flex items-center gap-1" aria-hidden="true">
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 vidya-typing-dot" />
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 vidya-typing-dot" style={{ animationDelay: '0.18s' }} />
+                      <span className="w-1.5 h-1.5 rounded-full bg-sky-500 vidya-typing-dot" style={{ animationDelay: '0.36s' }} />
+                    </span>
+                    <span className="font-medium">
+                      {jarvisState === 'PLANNING'
+                        ? 'VIDYA AI action plan bana raha hai...'
+                        : jarvisState === 'EXECUTING'
+                        ? 'VIDYA AI screen par execute kar raha hai...'
+                        : 'VIDYA AI samajh raha hai...'}
+                    </span>
+                  </div>
+                </div>
+              )}
+              <div ref={chatScrollEndRef} />
             </div>
 
             <form
@@ -1269,7 +1370,8 @@ export function PersonalAdminAiAgent({
               draftVoice?.language === 'hi-IN'
                 ? 'Namaste Sir, main Vidya AI hoon. Sabhi admin controls bilkul ready hain.'
                 : 'At your service, Sir. Vidya AI voice and full admin controls are online.',
-              'IDLE'
+              'IDLE',
+              { forceRetryCloud: true }
             )
           }
         />

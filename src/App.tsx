@@ -1222,23 +1222,25 @@ export default function App() {
         </>
       )}
 
-      {/* FLOATING CARTOON AI ASSISTANT (VIDYABOT) */}
-      <FloatingAiAssistant
-        highContrast={prefs.highContrastBorders}
-        prefs={prefs}
-        audioState={audioState}
-        boardId={selectedBoardId}
-        classLevel={selectedClass}
-        streamId={selectedStreamId}
-        language={prefs.speechLanguage === 'hi-IN' ? 'hi' : 'en'}
-        onAnnounce={announce}
-        onStartAudio={(id, title, text, _audioUrl, sourceType) =>
-          handleStartTrack(id, title, text, undefined, sourceType ?? 'explanation')
-        }
-        onPauseAudio={handlePauseAudio}
-        onResumeAudio={handleResumeAudio}
-        onStopAudio={handleStopAudio}
-      />
+      {/* FLOATING CARTOON AI ASSISTANT (STUDENT VIEWS ONLY — avoids overlap with Admin JARVIS HUD) */}
+      {currentView !== 'admin' && currentView !== 'admin-login' && (
+        <FloatingAiAssistant
+          highContrast={prefs.highContrastBorders}
+          prefs={prefs}
+          audioState={audioState}
+          boardId={selectedBoardId}
+          classLevel={selectedClass}
+          streamId={selectedStreamId}
+          language={prefs.speechLanguage === 'hi-IN' ? 'hi' : 'en'}
+          onAnnounce={announce}
+          onStartAudio={(id, title, text, _audioUrl, sourceType) =>
+            handleStartTrack(id, title, text, undefined, sourceType ?? 'explanation')
+          }
+          onPauseAudio={handlePauseAudio}
+          onResumeAudio={handleResumeAudio}
+          onStopAudio={handleStopAudio}
+        />
+      )}
     </div>
     </AdManagerProvider>
   );

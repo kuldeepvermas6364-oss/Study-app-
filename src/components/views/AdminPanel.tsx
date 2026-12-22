@@ -101,6 +101,7 @@ import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
 import { AdsterraDashboardHub } from '../admin/AdsterraDashboardHub.tsx';
 import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
+import { JarvisFloatingHud } from '../admin/JarvisFloatingHud.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
 import { VideoControlCenterHub } from '../admin/VideoMediaControlCenter/VideoControlCenterHub.tsx';
 import { PWAInstallButton } from '../pwa/PWAInstallAndOffline.tsx';
@@ -255,6 +256,7 @@ export function AdminPanel({
   const [initializingDefaults, setInitializingDefaults] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [activeToken, setActiveToken] = useState<string>('');
+  const [moduleFlash, setModuleFlash] = useState(false);
 
   const handleFeedback = useCallback(
     (msg: string, isError = false) => {
@@ -493,7 +495,11 @@ export function AdminPanel({
           </nav>
         </aside>
 
-        <section className="md:col-span-9 min-w-0">
+        <section
+          className={`md:col-span-9 min-w-0 rounded-xl transition-shadow ${
+            moduleFlash ? 'jarvis-module-flash' : ''
+          }`}
+        >
           {activeModule === 'overview' && (
             <AdminOverviewSection
               highContrast={highContrast}
@@ -716,7 +722,9 @@ export function AdminPanel({
                   const found = visibleNavItems.find((n) => n.id === intent.moduleId);
                   if (found) {
                     selectModule(found.id);
-                    handleFeedback(`Navigated to ${found.label}.`);
+                    setModuleFlash(true);
+                    setTimeout(() => setModuleFlash(false), 1150);
+                    handleFeedback(`VIDYA AI switched screen to ${found.label}.`);
                   } else {
                     handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
                   }
@@ -761,6 +769,39 @@ export function AdminPanel({
           {activeModule === 'logs' && <AuditLogsManager highContrast={highContrast} logs={logs} />}
         </section>
       </div>
+
+      {/* Persistent Cross-Screen JARVIS Floating Mini-HUD (active on every module except full console) */}
+      {activeToken && activeModule !== 'personal_ai' && (
+        <JarvisFloatingHud
+          token={activeToken}
+          activeModuleLabel={
+            visibleNavItems.find((n) => n.id === activeModule)?.label || 'Dashboard'
+          }
+          onExpandFullConsole={() => selectModule('personal_ai')}
+          onFeedback={handleFeedback}
+          onNavigateIntent={(intent: AiNavigationIntent) => {
+            if (intent.targetArea === 'admin_module' && intent.moduleId) {
+              const found = visibleNavItems.find((n) => n.id === intent.moduleId);
+              if (found) {
+                selectModule(found.id);
+                setModuleFlash(true);
+                setTimeout(() => setModuleFlash(false), 1150);
+                handleFeedback(`VIDYA AI switched screen to ${found.label}.`);
+              } else {
+                handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
+              }
+            } else if (onOpenStudentWorkspace) {
+              onOpenStudentWorkspace({
+                view: intent.studentView || 'normal',
+                section: intent.studentSection,
+                filterClassLevel: intent.filterClassLevel,
+              });
+            } else {
+              onReturnStudent?.();
+            }
+          }}
+        />
+      )}
 
       {/* Mobile App-Like Bottom Tab Bar (Compact h-16 <= 15% Viewport Height) */}
       <nav

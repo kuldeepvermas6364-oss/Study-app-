@@ -2763,11 +2763,12 @@ export async function synthesizeJarvisSpeechApi(
   payload: {
     text: string;
     voice?: string;
+    language?: 'hi-IN' | 'en-IN' | 'hinglish';
     direction?: 'calm' | 'cheerful' | 'excited' | 'professional';
   }
 ): Promise<
   | { ok: true; audioBlob: Blob; provider: string; voice: string; latencyMs: number }
-  | { ok: false; fallback: 'browser'; reason: string }
+  | { ok: false; fallback: 'browser'; reason: string; code?: string; circuitOpen?: boolean }
 > {
   const res = await fetch('/api/admin/ai-manager/voice/speak', {
     method: 'POST',
@@ -2788,11 +2789,17 @@ export async function synthesizeJarvisSpeechApi(
       latencyMs: Number(res.headers.get('x-tts-latency-ms') || 0) || 0,
     };
   }
-  const errBody = (await res.json().catch(() => ({}))) as { reason?: string };
+  const errBody = (await res.json().catch(() => ({}))) as {
+    reason?: string;
+    code?: string;
+    circuitOpen?: boolean;
+  };
   return {
     ok: false,
     fallback: 'browser',
     reason: errBody.reason || `TTS returned HTTP ${res.status}`,
+    code: errBody.code,
+    circuitOpen: Boolean(errBody.circuitOpen),
   };
 }
 

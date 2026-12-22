@@ -74,6 +74,10 @@ import {
   testGroqConnection,
   transcribeAudioWithGroqWhisper,
 } from '../services/groqAiService.ts';
+import {
+  getGeminiTtsCircuitStatus,
+  synthesizeSpeechWithGeminiTts,
+} from '../services/jarvisGeminiTts.ts';
 import { listAllAnnouncementsForAdmin } from '../services/notificationsStore.ts';
 
 export const adminAiManagerRouter = Router();
@@ -287,34 +291,91 @@ adminAiManagerRouter.post('/voice/speak', async (req: AuthenticatedRequest, res)
     req.body?.direction === 'professional'
       ? req.body.direction
       : 'professional';
+  const languageHint =
+    req.body?.language === 'hi-IN' || req.body?.language === 'en-IN' || req.body?.language === 'hinglish'
+      ? req.body.language
+      : config.voiceSettings?.language || 'hinglish';
+  const ttsProvider = config.voiceSettings?.ttsProvider || 'auto_groq';
 
   if (!text) {
     res.status(400).json({ ok: false, fallback: 'browser', reason: 'Text is required.' });
     return;
   }
 
-  const out = await synthesizeSpeechWithGroqOrpheus({
-    text,
-    voice,
-    direction,
-  });
-
-  if (!out.ok) {
+  // Respect explicit browser-only preference immediately
+  if (ttsProvider === 'browser') {
     res.json({
       ok: false,
       fallback: 'browser',
-      code: out.code,
-      reason: out.reason,
+      code: 'TTS_BROWSER_SELECTED',
+      reason: 'Browser neural voice selected.',
+      circuitOpen: false,
     });
     return;
   }
 
-  res.setHeader('Content-Type', out.mimeType || 'audio/wav');
-  res.setHeader('X-TTS-Provider', 'groq_orpheus');
-  res.setHeader('X-TTS-Voice', out.voice);
-  res.setHeader('X-TTS-Model', out.model);
-  res.setHeader('X-TTS-Latency-Ms', String(out.latencyMs));
-  res.send(out.audioBuffer);
+  const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
+  const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
+  const geminiCircuit = getGeminiTtsCircuitStatus();
+
+  // Order providers: Gemini 3.8 Flash Lite TTS gives superior native Hindi/Hinglish/English human voice;
+  // Groq Orpheus excels for crisp free-tier English/Romanized Hinglish when configured.
+  let lastFail: { code: string; reason: string; circuitOpen?: boolean } = {
+    code: 'AI_CONFIG_MISSING',
+    reason: 'Add free GROQ_API_KEY or enable billing on GEMINI_API_KEY in Settings > Secrets for studio human voice.',
+    circuitOpen: true,
+  };
+
+  if (ttsProvider !== 'groq_orpheus' && hasGemini && !geminiCircuit.open) {
+    const gemOut = await synthesizeSpeechWithGeminiTts({
+      text,
+      voice,
+      languageHint,
+    });
+    if (gemOut.ok) {
+      res.setHeader('Content-Type', gemOut.mimeType || 'audio/mp3');
+      res.setHeader('X-TTS-Provider', 'gemini_tts');
+      res.setHeader('X-TTS-Voice', gemOut.voice);
+      res.setHeader('X-TTS-Model', gemOut.model);
+      res.setHeader('X-TTS-Latency-Ms', String(gemOut.latencyMs));
+      res.send(gemOut.audioBuffer);
+      return;
+    }
+    lastFail = { code: gemOut.code, reason: gemOut.reason, circuitOpen: gemOut.circuitOpen };
+  } else if (hasGemini && geminiCircuit.open) {
+    lastFail = {
+      code: geminiCircuit.code || 'AI_BILLING_REQUIRED',
+      reason: geminiCircuit.reason || 'Gemini API billing required for studio voice.',
+      circuitOpen: true,
+    };
+  }
+
+  if (hasGroq) {
+    const out = await synthesizeSpeechWithGroqOrpheus({
+      text,
+      voice,
+      direction,
+    });
+
+    if (out.ok) {
+      res.setHeader('Content-Type', out.mimeType || 'audio/wav');
+      res.setHeader('X-TTS-Provider', 'groq_orpheus');
+      res.setHeader('X-TTS-Voice', out.voice);
+      res.setHeader('X-TTS-Model', out.model);
+      res.setHeader('X-TTS-Latency-Ms', String(out.latencyMs));
+      res.send(out.audioBuffer);
+      return;
+    }
+    lastFail = { code: out.code, reason: out.reason, circuitOpen: out.code === 'AI_KEY_INVALID' || out.code === 'AI_CONFIG_MISSING' };
+  }
+
+  res.json({
+    ok: false,
+    fallback: 'browser',
+    code: lastFail.code,
+    reason: lastFail.reason,
+    circuitOpen: Boolean(lastFail.circuitOpen || (!hasGroq && (!hasGemini || geminiCircuit.open))),
+  });
 });
 
 adminAiManagerRouter.get('/diagnostics', async (req: AuthenticatedRequest, res) => {

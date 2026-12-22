@@ -132,19 +132,54 @@ function containsDevanagari(text: string): boolean {
   return /[\u0900-\u097F]/.test(text);
 }
 
+export type JarvisVoiceProviderUsed = 'gemini_tts' | 'groq_orpheus' | 'browser';
+
+let cloudTtsBackoffUntilMs = 0;
+let lastCloudTtsFallbackReason = '';
+let lastCloudTtsFallbackCode = '';
+let lastVoiceProviderUsed: JarvisVoiceProviderUsed | '' = '';
+
+export function getJarvisVoiceEngineStatus(): {
+  cloudBackoffActive: boolean;
+  fallbackCode: string;
+  fallbackReason: string;
+  lastProviderUsed: JarvisVoiceProviderUsed | '';
+} {
+  const active = cloudTtsBackoffUntilMs > Date.now();
+  return {
+    cloudBackoffActive: active,
+    fallbackCode: active ? lastCloudTtsFallbackCode : '',
+    fallbackReason: active ? lastCloudTtsFallbackReason : '',
+    lastProviderUsed: lastVoiceProviderUsed,
+  };
+}
+
+export function resetJarvisCloudTtsBackoff(): void {
+  cloudTtsBackoffUntilMs = 0;
+  lastCloudTtsFallbackReason = '';
+  lastCloudTtsFallbackCode = '';
+}
+
 function speakWithBrowserFallback(params: {
   text: string;
   voiceSettings: AiVoiceSettings;
   seqId: number;
   onStart?: () => void;
-  onEnd?: (providerUsed: 'browser') => void;
+  onEnd?: (providerUsed: JarvisVoiceProviderUsed) => void;
   onError?: (err: string) => void;
 }): void {
   if (params.seqId !== activeSpeakSequenceId) return;
+  lastVoiceProviderUsed = 'browser';
   params.onStart?.();
+  const preferredLang =
+    containsDevanagari(params.text)
+      ? 'hi-IN'
+      : params.voiceSettings.language === 'hi-IN'
+      ? 'hi-IN'
+      : 'en-IN';
   coordinatedSpeechBridge.speak({
     text: params.text,
-    lang: resolveSpeechLangTag(params.voiceSettings.language),
+    lang: preferredLang,
     rate: toNearestPlaybackSpeed(params.voiceSettings.speechRate),
     volume: 100,
     voiceName: params.voiceSettings.preferredVoiceName || undefined,
@@ -166,9 +201,10 @@ export async function speakJarvisResponse(params: {
   token?: string;
   voiceSettings: AiVoiceSettings;
   direction?: 'calm' | 'cheerful' | 'excited' | 'professional';
-  onStart?: (providerUsed: 'groq_orpheus' | 'browser') => void;
-  onEnd?: (providerUsed: 'groq_orpheus' | 'browser') => void;
-  onFallbackNotice?: (reason: string) => void;
+  forceRetryCloud?: boolean;
+  onStart?: (providerUsed: JarvisVoiceProviderUsed) => void;
+  onEnd?: (providerUsed: JarvisVoiceProviderUsed) => void;
+  onFallbackNotice?: (reason: string, code?: string) => void;
   onError?: (err: string) => void;
 }): Promise<void> {
   if (!params.voiceSettings.ttsEnabled) return;
@@ -178,22 +214,32 @@ export async function speakJarvisResponse(params: {
   stopJarvisSpeaking();
   const seqId = activeSpeakSequenceId;
 
-  const ttsProvider = params.voiceSettings.ttsProvider || 'auto_groq';
-  const tryGroq =
-    Boolean(params.token) &&
-    (ttsProvider === 'auto_groq' || ttsProvider === 'groq_orpheus') &&
-    !containsDevanagari(cleanText);
+  if (params.forceRetryCloud) {
+    resetJarvisCloudTtsBackoff();
+  }
 
-  if (tryGroq && params.token) {
+  const ttsProvider = params.voiceSettings.ttsProvider || 'auto_groq';
+  const backoffActive = cloudTtsBackoffUntilMs > Date.now();
+  const tryCloudTts =
+    Boolean(params.token) &&
+    ttsProvider !== 'browser' &&
+    !backoffActive;
+
+  if (tryCloudTts && params.token) {
     try {
       const ttsRes = await synthesizeJarvisSpeechApi(params.token, {
         text: cleanText,
         voice: params.voiceSettings.groqTtsVoice || 'troy',
+        language: params.voiceSettings.language,
         direction: params.direction || 'professional',
       });
       if (seqId !== activeSpeakSequenceId) return;
 
       if (ttsRes.ok) {
+        resetJarvisCloudTtsBackoff();
+        const providerUsed: JarvisVoiceProviderUsed =
+          ttsRes.provider === 'gemini_tts' ? 'gemini_tts' : 'groq_orpheus';
+        lastVoiceProviderUsed = providerUsed;
         const url = URL.createObjectURL(ttsRes.audioBlob);
         activeAudioObjectUrl = url;
         const audio = new Audio(url);
@@ -202,12 +248,12 @@ export async function speakJarvisResponse(params: {
 
         await new Promise<void>((resolve) => {
           audio.onplay = () => {
-            if (seqId === activeSpeakSequenceId) params.onStart?.('groq_orpheus');
+            if (seqId === activeSpeakSequenceId) params.onStart?.(providerUsed);
           };
           audio.onended = () => {
             if (seqId === activeSpeakSequenceId) {
               stopJarvisSpeaking();
-              params.onEnd?.('groq_orpheus');
+              params.onEnd?.(providerUsed);
             }
             resolve();
           };
@@ -243,13 +289,23 @@ export async function speakJarvisResponse(params: {
         return;
       }
 
-      if (ttsRes.reason) {
-        params.onFallbackNotice?.(ttsRes.reason);
+      if (ttsRes.circuitOpen) {
+        cloudTtsBackoffUntilMs = Date.now() + 2 * 60_000;
+        lastCloudTtsFallbackCode = ttsRes.code || 'AI_CONFIG_MISSING';
+        lastCloudTtsFallbackReason = ttsRes.reason;
+      }
+      if (ttsRes.reason && ttsRes.code !== 'TTS_BROWSER_SELECTED') {
+        params.onFallbackNotice?.(ttsRes.reason, ttsRes.code);
       }
     } catch {
       if (seqId !== activeSpeakSequenceId) return;
-      params.onFallbackNotice?.('Groq TTS temporarily unavailable — switched to Indian browser voice.');
+      cloudTtsBackoffUntilMs = Date.now() + 60_000;
+      lastCloudTtsFallbackCode = 'TTS_NETWORK_ERROR';
+      lastCloudTtsFallbackReason = 'Cloud voice temporarily unavailable — switched to device neural voice.';
+      params.onFallbackNotice?.(lastCloudTtsFallbackReason, lastCloudTtsFallbackCode);
     }
+  } else if (backoffActive && lastCloudTtsFallbackReason) {
+    params.onFallbackNotice?.(lastCloudTtsFallbackReason, lastCloudTtsFallbackCode);
   }
 
   speakWithBrowserFallback({
