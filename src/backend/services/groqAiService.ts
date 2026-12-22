@@ -6,6 +6,11 @@
  */
 
 import crypto from 'node:crypto';
+import {
+  DEFAULT_JARVIS_VOICE_PROFILE_ID,
+  JARVIS_VOICE_PROFILES,
+  resolveJarvisVoiceProfile,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
 import type { AiErrorLogEntry, AiProviderTelemetrySnapshot } from '../../shared/types/aiAdmin.ts';
 
 export const DEFAULT_GROQ_TEXT_MODEL = 'llama-3.3-70b-versatile';
@@ -14,16 +19,12 @@ export const FREE_FALLBACK_TEXT_MODEL = 'llama-3.1-8b-instant';
 export const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 export const DEFAULT_GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
 export const DEFAULT_GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english';
-export const DEFAULT_GROQ_TTS_VOICE = 'troy';
+export const DEFAULT_GROQ_TTS_VOICE = DEFAULT_JARVIS_VOICE_PROFILE_ID;
 
-export const SUPPORTED_GROQ_TTS_VOICES = [
-  { id: 'troy', label: 'Troy (Calm Executive · JARVIS Style)' },
-  { id: 'daniel', label: 'Daniel (Clear Mentor)' },
-  { id: 'austin', label: 'Austin (Warm Conversational)' },
-  { id: 'diana', label: 'Diana (Crisp Assistant)' },
-  { id: 'autumn', label: 'Autumn (Calm Studio)' },
-  { id: 'hannah', label: 'Hannah (Friendly Academic)' },
-] as const;
+export const SUPPORTED_GROQ_TTS_VOICES = JARVIS_VOICE_PROFILES.map((p) => ({
+  id: p.id,
+  label: p.label,
+}));
 
 export function containsDevanagariScript(text: string): boolean {
   return /[\u0900-\u097F]/.test(text);
@@ -955,10 +956,7 @@ export async function synthesizeSpeechWithGroqOrpheus(params: {
     };
   }
 
-  const requestedVoice = (params.voice || DEFAULT_GROQ_TTS_VOICE).trim().toLowerCase();
-  const safeVoice = SUPPORTED_GROQ_TTS_VOICES.some((v) => v.id === requestedVoice)
-    ? requestedVoice
-    : DEFAULT_GROQ_TTS_VOICE;
+  const safeVoice = resolveJarvisVoiceProfile(params.voice || DEFAULT_GROQ_TTS_VOICE).groqVoice;
   const targetModel =
     params.model && params.model.includes('orpheus') ? params.model.trim() : DEFAULT_GROQ_TTS_MODEL;
 

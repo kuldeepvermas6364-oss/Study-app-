@@ -37,6 +37,11 @@ import {
   tripGeminiTtsCircuit,
 } from './jarvisGeminiTts.ts';
 import { selectBestSpeechVoice } from '../../shared/domain/speechPreparation.ts';
+import {
+  convertHinglishToSpokenHindi,
+  hasRomanizedHinglishCues,
+  resolveJarvisVoiceProfile,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
 
 const ORIGINAL_GROQ_KEY = process.env.GROQ_API_KEY;
 
@@ -411,5 +416,76 @@ describe('VIDYA AI JARVIS Upgrade', () => {
       'en-IN'
     );
     assert.equal(bestEnIn.selectedVoiceName, 'Microsoft Prabhat Online (Natural) - English (India)');
+  });
+
+  it('maps Male/Female Hindi voice personas cleanly, converts Hinglish to Devanagari, and respects genderPreference', async () => {
+    assert.equal(resolveJarvisVoiceProfile('hindi_female_swara').geminiVoice, 'Kore');
+    assert.equal(resolveJarvisVoiceProfile('smart_female_aoede').geminiVoice, 'Aoede');
+    assert.equal(resolveJarvisVoiceProfile('hindi_male_charon').geminiVoice, 'Charon');
+    assert.equal(resolveJarvisVoiceProfile('jarvis_male_orus').geminiVoice, 'Orus');
+    assert.equal(resolveJarvisVoiceProfile('troy').id, 'jarvis_male_orus');
+    assert.equal(resolveJarvisVoiceProfile('diana').id, 'hindi_female_swara');
+
+    assert.equal(hasRomanizedHinglishCues('Ji Sir, main ready hoon!'), true);
+    assert.equal(hasRomanizedHinglishCues('Open the Video Library dashboard.'), false);
+
+    const hindiSpoken = convertHinglishToSpokenHindi('Ji Sir, Video Center khol diya hai!');
+    assert.ok(containsDevanagariScript(hindiSpoken));
+    assert.ok(hindiSpoken.includes('Video'));
+    assert.ok(hindiSpoken.includes('जी सर'));
+
+    const pureEn = convertHinglishToSpokenHindi('All Video systems are online.');
+    assert.equal(containsDevanagariScript(pureEn), false);
+
+    const hindiVoices = [
+      { name: 'Microsoft Madhur Online (Natural) - Hindi (India)', lang: 'hi-IN' },
+      { name: 'Microsoft Swara Online (Natural) - Hindi (India)', lang: 'hi-IN' },
+    ];
+    assert.equal(
+      selectBestSpeechVoice(hindiVoices, 'hi-IN', undefined, { genderPreference: 'female' }).selectedVoiceName,
+      'Microsoft Swara Online (Natural) - Hindi (India)'
+    );
+    assert.equal(
+      selectBestSpeechVoice(hindiVoices, 'hi-IN', undefined, { genderPreference: 'male' }).selectedVoiceName,
+      'Microsoft Madhur Online (Natural) - Hindi (India)'
+    );
+
+    // Gemini TTS receives Kore + hi-IN + Devanagari input for default smart Hindi female persona
+    const geminiCapture: { payload: Record<string, unknown> | null } = { payload: null };
+    const fakeMp3 = Buffer.alloc(160, 0xbb).toString('base64');
+    const ttsOut = await synthesizeSpeechWithGeminiTts({
+      text: 'Ji Sir, Notes khol diya hai.',
+      voice: 'hindi_female_swara',
+      languageHint: 'hinglish',
+      clientOverride: {
+        interactions: {
+          async create(payload) {
+            geminiCapture.payload = payload;
+            return { outputs: [{ type: 'audio', mime_type: 'audio/mp3', data: fakeMp3 }] };
+          },
+        },
+      },
+    });
+    assert.equal(ttsOut.ok, true);
+    const sc = (geminiCapture.payload?.generation_config as Record<string, unknown> | undefined)
+      ?.speech_config as Array<{ voice: string; language: string }>;
+    assert.equal(sc[0]?.voice, 'Kore');
+    assert.equal(sc[0]?.language, 'hi-IN');
+    assert.ok(containsDevanagariScript(String(geminiCapture.payload?.input ?? '')));
+
+    // Groq Orpheus maps new profile IDs cleanly to supported Orpheus voice IDs
+    process.env.GROQ_API_KEY = 'gsk_map_test';
+    const groqCapture: { body: Record<string, unknown> | null } = { body: null };
+    const fakeWav = Buffer.concat([Buffer.from('RIFF0000WAVEfmt '), Buffer.alloc(128, 2)]);
+    const groqOut = await synthesizeSpeechWithGroqOrpheus({
+      text: 'Ready Sir.',
+      voice: 'hindi_female_swara',
+      fetchImpl: async (_url, init) => {
+        groqCapture.body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        return new Response(fakeWav, { status: 200, headers: { 'Content-Type': 'audio/wav' } });
+      },
+    });
+    assert.equal(groqOut.ok, true);
+    assert.equal(groqCapture.body?.voice, 'diana');
   });
 });

@@ -23,6 +23,14 @@ import type {
 } from '../../shared/types/aiAdmin.ts';
 import { sendAiAdminChatCommand } from '../../services/apiClient.ts';
 import {
+  DEFAULT_JARVIS_VOICE_PROFILE_ID,
+  JARVIS_VOICE_PROFILES,
+  getSavedVoiceProfileId,
+  resolveJarvisVoiceProfile,
+  saveVoiceProfileId,
+  subscribeVoiceProfileChanges,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
+import {
   speakJarvisResponse,
   startJarvisVoiceCapture,
   stopAllJarvisListening,
@@ -46,7 +54,7 @@ const HUD_DEFAULT_VOICE: AiVoiceSettings = {
   preferredVoiceName: '',
   sttMode: 'groq_whisper',
   ttsProvider: 'auto_groq',
-  groqTtsVoice: 'troy',
+  groqTtsVoice: DEFAULT_JARVIS_VOICE_PROFILE_ID,
   handsFreeLoopEnabled: false,
   silenceTimeoutMs: 1600,
 };
@@ -68,6 +76,9 @@ export function JarvisFloatingHud({
   const [voiceLabel, setVoiceLabel] = useState('');
   const [busy, setBusy] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
+  const [voiceProfileId, setVoiceProfileId] = useState<string>(() =>
+    resolveJarvisVoiceProfile(getSavedVoiceProfileId() ?? DEFAULT_JARVIS_VOICE_PROFILE_ID).id
+  );
 
   const mountedRef = useRef(true);
   const handsFreeRef = useRef(false);
@@ -77,13 +88,22 @@ export function JarvisFloatingHud({
 
   useEffect(() => {
     mountedRef.current = true;
+    const unsubProfile = subscribeVoiceProfileChanges((pid) => {
+      setVoiceProfileId(pid);
+    });
     return () => {
       mountedRef.current = false;
       handsFreeRef.current = false;
+      unsubProfile();
       stopAllJarvisListening();
       stopJarvisSpeaking();
     };
   }, []);
+
+  const activeVoiceSettings: AiVoiceSettings = {
+    ...HUD_DEFAULT_VOICE,
+    groqTtsVoice: voiceProfileId,
+  };
 
   const executeHudCommand = useCallback(
     async (rawText: string) => {
@@ -116,7 +136,7 @@ export function JarvisFloatingHud({
         void speakJarvisResponse({
           text: speechLine,
           token,
-          voiceSettings: HUD_DEFAULT_VOICE,
+          voiceSettings: activeVoiceSettings,
           direction: 'professional',
           onStart: (providerUsed) => {
             if (!mountedRef.current) return;
@@ -156,7 +176,7 @@ export function JarvisFloatingHud({
         if (mountedRef.current) setBusy(false);
       }
     },
-    [busy, onFeedback, onNavigateIntent, token]
+    [activeVoiceSettings, busy, onFeedback, onNavigateIntent, token]
   );
 
   const startCapture = useCallback(
@@ -169,7 +189,7 @@ export function JarvisFloatingHud({
 
       await startJarvisVoiceCapture({
         token,
-        voiceSettings: HUD_DEFAULT_VOICE,
+        voiceSettings: activeVoiceSettings,
         handsFreeAutoStop: autoStop,
         onStatusChange: (msg) => {
           if (mountedRef.current) setStatusHint(msg);
@@ -195,7 +215,7 @@ export function JarvisFloatingHud({
         },
       });
     },
-    [executeHudCommand, token]
+    [activeVoiceSettings, executeHudCommand, token]
   );
 
   restartLoopRef.current = () => {
@@ -346,6 +366,41 @@ export function JarvisFloatingHud({
             <Square className="w-3.5 h-3.5" aria-hidden="true" />
           </button>
         )}
+      </div>
+
+      <div className="flex items-center gap-2">
+        <label htmlFor="hud-voice-select" className="text-[11px] font-semibold text-slate-600 dark:text-slate-400 shrink-0">
+          Voice:
+        </label>
+        <select
+          id="hud-voice-select"
+          aria-label="Switch VIDYA AI voice"
+          value={voiceProfileId}
+          onChange={(e) => {
+            const profile = resolveJarvisVoiceProfile(e.target.value);
+            setVoiceProfileId(profile.id);
+            saveVoiceProfileId(profile.id);
+            void speakJarvisResponse({
+              text: profile.sampleHindi,
+              token,
+              voiceSettings: {
+                ...HUD_DEFAULT_VOICE,
+                groqTtsVoice: profile.id,
+              },
+              direction: 'professional',
+              onStart: () => setJarvisState('SPEAKING'),
+              onEnd: () => setJarvisState('IDLE'),
+              onError: () => setJarvisState('IDLE'),
+            });
+          }}
+          className="flex-1 min-w-0 px-2 py-1 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-[11px] cursor-pointer"
+        >
+          {JARVIS_VOICE_PROFILES.map((vp) => (
+            <option key={vp.id} value={vp.id}>
+              {vp.shortLabel}
+            </option>
+          ))}
+        </select>
       </div>
 
       <form onSubmit={handleSubmit} className="flex gap-1.5">

@@ -409,9 +409,60 @@ export function prepareOcrPagesSpeechSegments(
   return [];
 }
 
+function detectVoiceGenderHint(nameLower: string): 'male' | 'female' | 'unknown' {
+  if (
+    nameLower.includes('swara') ||
+    nameLower.includes('neerja') ||
+    nameLower.includes('kavya') ||
+    nameLower.includes('veena') ||
+    nameLower.includes('lekha') ||
+    nameLower.includes('heera') ||
+    nameLower.includes('kalpana') ||
+    nameLower.includes('priya') ||
+    nameLower.includes('ananya') ||
+    nameLower.includes('aditi') ||
+    nameLower.includes('kajal') ||
+    nameLower.includes('raveena') ||
+    nameLower.includes('zira') ||
+    nameLower.includes('aria') ||
+    nameLower.includes('jenny') ||
+    nameLower.includes('sonia') ||
+    nameLower.includes('libby') ||
+    nameLower.includes('samantha') ||
+    nameLower.includes('victoria') ||
+    nameLower.includes('karen') ||
+    nameLower.includes('tessa') ||
+    nameLower.includes('moira') ||
+    nameLower.includes('uk english female') ||
+    nameLower.includes('female')
+  ) {
+    return 'female';
+  }
+  if (
+    nameLower.includes('madhur') ||
+    nameLower.includes('prabhat') ||
+    nameLower.includes('rishi') ||
+    nameLower.includes('hemant') ||
+    nameLower.includes('arjun') ||
+    nameLower.includes('ravi') ||
+    nameLower.includes('daniel') ||
+    nameLower.includes('david') ||
+    nameLower.includes('george') ||
+    nameLower.includes('oliver') ||
+    nameLower.includes('guy') ||
+    nameLower.includes('ryan') ||
+    nameLower.includes('uk english male') ||
+    nameLower.includes('male')
+  ) {
+    return 'male';
+  }
+  return 'unknown';
+}
+
 function scoreVoiceQuality(
   voice: { name: string; lang: string },
-  requestedLang: 'en-IN' | 'hi-IN'
+  requestedLang: 'en-IN' | 'hi-IN',
+  genderPreference?: 'male' | 'female' | 'auto'
 ): number {
   const nameLower = voice.name.toLowerCase();
   const langLower = voice.lang.toLowerCase();
@@ -448,6 +499,13 @@ function scoreVoiceQuality(
     score += 32;
   }
 
+  // Respect optional male/female preference strongly inside the matching locale
+  if (genderPreference === 'male' || genderPreference === 'female') {
+    const detected = detectVoiceGenderHint(nameLower);
+    if (detected === genderPreference) score += 42;
+    else if (detected !== 'unknown') score -= 36;
+  }
+
   // Penalize robotic legacy synthesizers
   if (
     nameLower.includes('espeak') ||
@@ -473,8 +531,11 @@ function scoreVoiceQuality(
 export function selectBestSpeechVoice(
   voices: Array<{ name: string; lang: string }>,
   requestedLang: 'en-IN' | 'hi-IN',
-  preferredVoiceLabel?: string
+  preferredVoiceLabel?: string,
+  options?: { genderPreference?: 'male' | 'female' | 'auto' }
 ): VoiceResolutionResult {
+  const genderPref = options?.genderPreference;
+
   if (voices.length === 0) {
     return {
       selectedLang: requestedLang,
@@ -503,7 +564,7 @@ export function selectBestSpeechVoice(
 
   const exactLocales = voices
     .filter((v) => v.lang.toLowerCase() === reqLower)
-    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang, genderPref) - scoreVoiceQuality(a, requestedLang, genderPref));
   if (exactLocales.length > 0) {
     const best = exactLocales[0];
     return {
@@ -516,7 +577,7 @@ export function selectBestSpeechVoice(
 
   const baseMatches = voices
     .filter((v) => v.lang.toLowerCase().startsWith(baseLang))
-    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang, genderPref) - scoreVoiceQuality(a, requestedLang, genderPref));
   if (baseMatches.length > 0) {
     const best = baseMatches[0];
     return {
@@ -529,7 +590,7 @@ export function selectBestSpeechVoice(
 
   const englishFallbacks = voices
     .filter((v) => v.lang.toLowerCase().startsWith('en'))
-    .sort((a, b) => scoreVoiceQuality(b, requestedLang) - scoreVoiceQuality(a, requestedLang));
+    .sort((a, b) => scoreVoiceQuality(b, requestedLang, genderPref) - scoreVoiceQuality(a, requestedLang, genderPref));
   const chosen = englishFallbacks[0] ?? voices[0];
   return {
     selectedVoiceName: chosen.name,

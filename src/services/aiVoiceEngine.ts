@@ -8,6 +8,11 @@
  * - Instant interrupt / barge-in across active audio elements, SpeechSynthesis, and mic streams
  */
 
+import {
+  convertHinglishToSpokenHindi,
+  hasRomanizedHinglishCues,
+  resolveJarvisVoiceProfile,
+} from '../shared/domain/jarvisVoiceProfiles.ts';
 import type { AiVoiceLanguageMode, AiVoiceSettings } from '../shared/types/aiAdmin.ts';
 import { synthesizeJarvisSpeechApi, transcribeVoiceWhisperApi } from './apiClient.ts';
 import {
@@ -171,18 +176,43 @@ function speakWithBrowserFallback(params: {
   if (params.seqId !== activeSpeakSequenceId) return;
   lastVoiceProviderUsed = 'browser';
   params.onStart?.();
-  const preferredLang =
-    containsDevanagari(params.text)
-      ? 'hi-IN'
-      : params.voiceSettings.language === 'hi-IN'
-      ? 'hi-IN'
-      : 'en-IN';
+
+  const profile = resolveJarvisVoiceProfile(params.voiceSettings.groqTtsVoice);
+  const textHasDevanagari = containsDevanagari(params.text);
+  const textHasHinglish = hasRomanizedHinglishCues(params.text);
+
+  // Use native Hindi (hi-IN) + Devanagari conversion whenever the text is Hindi/Hinglish
+  // and the user picked a Hindi profile or Hindi/Hinglish mode — prevents English-accented mangled Hindi!
+  const shouldSpeakHindi =
+    textHasDevanagari ||
+    params.voiceSettings.language === 'hi-IN' ||
+    (params.voiceSettings.language !== 'en-IN' &&
+      (profile.preferredLang === 'hi-IN' || textHasHinglish));
+
+  const preferredLang: 'hi-IN' | 'en-IN' = shouldSpeakHindi ? 'hi-IN' : 'en-IN';
+  const spokenText = shouldSpeakHindi
+    ? convertHinglishToSpokenHindi(params.text)
+    : params.text;
+
+  // Respect explicit user-chosen device voice; otherwise pick best neural voice matching profile gender
+  const customDeviceVoice =
+    params.voiceSettings.preferredVoiceName &&
+    params.voiceSettings.preferredVoiceName !== 'System Default (Academic)'
+      ? params.voiceSettings.preferredVoiceName
+      : undefined;
+
+  const tunedRate = toNearestPlaybackSpeed(
+    (params.voiceSettings.speechRate || 1.0) * profile.browserRateMultiplier
+  );
+
   coordinatedSpeechBridge.speak({
-    text: params.text,
+    text: spokenText,
     lang: preferredLang,
-    rate: toNearestPlaybackSpeed(params.voiceSettings.speechRate),
+    rate: tunedRate,
+    pitch: profile.browserPitch,
     volume: 100,
-    voiceName: params.voiceSettings.preferredVoiceName || undefined,
+    voiceName: customDeviceVoice,
+    genderPreference: profile.gender,
     readingPreference: 'continuous_document',
     onEnd: () => {
       if (params.seqId === activeSpeakSequenceId) params.onEnd?.('browser');
@@ -227,9 +257,10 @@ export async function speakJarvisResponse(params: {
 
   if (tryCloudTts && params.token) {
     try {
+      const resolvedProfile = resolveJarvisVoiceProfile(params.voiceSettings.groqTtsVoice);
       const ttsRes = await synthesizeJarvisSpeechApi(params.token, {
         text: cleanText,
-        voice: params.voiceSettings.groqTtsVoice || 'troy',
+        voice: resolvedProfile.id,
         language: params.voiceSettings.language,
         direction: params.direction || 'professional',
       });

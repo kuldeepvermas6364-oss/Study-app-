@@ -40,6 +40,10 @@ import type {
   ToolRegistryCatalogEntry,
   VidyaSetuAppScreenInfo,
 } from '../../shared/types/aiAdmin.ts';
+import {
+  DEFAULT_JARVIS_VOICE_PROFILE_ID,
+  JARVIS_VOICE_PROFILES,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
 import type { VoiceOptionSummary } from '../../services/audioPlaybackController.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
@@ -85,7 +89,7 @@ export function JarvisVoiceProviderTab({
     preferredVoiceName: config.voiceSettings?.preferredVoiceName ?? '',
     sttMode: config.voiceSettings?.sttMode ?? 'groq_whisper',
     ttsProvider: config.voiceSettings?.ttsProvider ?? 'auto_groq',
-    groqTtsVoice: config.voiceSettings?.groqTtsVoice ?? 'troy',
+    groqTtsVoice: config.voiceSettings?.groqTtsVoice ?? DEFAULT_JARVIS_VOICE_PROFILE_ID,
     handsFreeLoopEnabled: config.voiceSettings?.handsFreeLoopEnabled ?? false,
     silenceTimeoutMs: config.voiceSettings?.silenceTimeoutMs ?? 1600,
   };
@@ -109,17 +113,10 @@ export function JarvisVoiceProviderTab({
         { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B', vision: false },
       ];
 
-  const groqVoiceChoices =
-    supportedTtsVoices && supportedTtsVoices.length > 0
+  const voiceProfileChoices =
+    supportedTtsVoices && supportedTtsVoices.length > 0 && supportedTtsVoices.some((v) => v.id === DEFAULT_JARVIS_VOICE_PROFILE_ID)
       ? supportedTtsVoices
-      : [
-          { id: 'troy', label: 'Troy (Calm JARVIS Male)' },
-          { id: 'daniel', label: 'Daniel (Clear Executive Male)' },
-          { id: 'austin', label: 'Austin (Warm Natural Male)' },
-          { id: 'diana', label: 'Diana (Polished Female)' },
-          { id: 'autumn', label: 'Autumn (Warm Female)' },
-          { id: 'hannah', label: 'Hannah (Crisp Female)' },
-        ];
+      : JARVIS_VOICE_PROFILES.map((p) => ({ id: p.id, label: p.label }));
 
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
@@ -405,24 +402,24 @@ export function JarvisVoiceProviderTab({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 >
-                  <option value="auto_groq">Auto (Groq Orpheus + Browser Fallback)</option>
-                  <option value="groq_orpheus">Groq Orpheus Preferred</option>
-                  <option value="browser">Browser Voice Only</option>
+                  <option value="auto_groq">Auto (Gemini Studio Hindi + Device Neural)</option>
+                  <option value="groq_orpheus">Cloud Voice Preferred (with Fallback)</option>
+                  <option value="browser">Device Neural Voice Only</option>
                 </select>
               </div>
               <div>
                 <label htmlFor="jarvis-groq-voice" className="block font-semibold mb-1">
-                  Groq Orpheus Voice
+                  Voice Persona (Male / Female · Hindi &amp; EN)
                 </label>
                 <select
                   id="jarvis-groq-voice"
-                  value={draftVoice.groqTtsVoice ?? 'troy'}
+                  value={draftVoice.groqTtsVoice ?? DEFAULT_JARVIS_VOICE_PROFILE_ID}
                   onChange={(e) =>
                     setDraftVoice((v) => ({ ...v, groqTtsVoice: e.target.value }))
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 >
-                  {groqVoiceChoices.map((gv) => (
+                  {voiceProfileChoices.map((gv) => (
                     <option key={gv.id} value={gv.id}>
                       {gv.label}
                     </option>
@@ -430,6 +427,11 @@ export function JarvisVoiceProviderTab({
                 </select>
               </div>
             </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+              Hindi/Hinglish replies automatically use natural Devanagari script with pitch &amp; gender matching.
+              For studio-grade cloud Hindi voices (Kore, Aoede, Charon, Orus, Leda) on every device, enable billing on{' '}
+              <span className="font-mono">GEMINI_API_KEY</span>. Groq Orpheus supports English only.
+            </p>
 
             <div>
               <label htmlFor="jarvis-tts-voice" className="block font-semibold mb-1">

@@ -53,7 +53,7 @@ export const DEFAULT_VOICE_SETTINGS: AiVoiceSettings = {
   preferredVoiceName: 'System Default (Academic)',
   sttMode: 'groq_whisper',
   ttsProvider: 'auto_groq',
-  groqTtsVoice: 'troy',
+  groqTtsVoice: 'hindi_female_swara',
   handsFreeLoopEnabled: false,
   silenceTimeoutMs: 1600,
 };

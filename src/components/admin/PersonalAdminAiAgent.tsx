@@ -75,6 +75,14 @@ import {
 } from '../../services/apiClient.ts';
 import type { VoiceOptionSummary } from '../../services/audioPlaybackController.ts';
 import {
+  DEFAULT_JARVIS_VOICE_PROFILE_ID,
+  JARVIS_VOICE_PROFILES,
+  getSavedVoiceProfileId,
+  resolveJarvisVoiceProfile,
+  saveVoiceProfileId,
+  subscribeVoiceProfileChanges,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
+import {
   getAvailableJarvisVoices,
   resetJarvisCloudTtsBackoff,
   speakJarvisResponse,
@@ -138,7 +146,7 @@ const DEFAULT_VOICE: AiVoiceSettings = {
   preferredVoiceName: '',
   sttMode: 'groq_whisper',
   ttsProvider: 'auto_groq',
-  groqTtsVoice: 'troy',
+  groqTtsVoice: DEFAULT_JARVIS_VOICE_PROFILE_ID,
   handsFreeLoopEnabled: false,
   silenceTimeoutMs: 1600,
 };
@@ -190,6 +198,9 @@ export function PersonalAdminAiAgent({
   const [activeTtsBadge, setActiveTtsBadge] = useState<string>('');
   const [autoNavigateEnabled, setAutoNavigateEnabled] = useState(true);
   const [voiceNoticeCode, setVoiceNoticeCode] = useState<string>('');
+  const [selectedVoiceProfileId, setSelectedVoiceProfileId] = useState<string>(() =>
+    resolveJarvisVoiceProfile(getSavedVoiceProfileId() ?? DEFAULT_JARVIS_VOICE_PROFILE_ID).id
+  );
 
   const [instruction, setInstruction] = useState('');
   const [webQuery, setWebQuery] = useState('');
@@ -220,10 +231,14 @@ export function PersonalAdminAiAgent({
   useEffect(() => {
     mountedRef.current = true;
     const unsub = subscribeJarvisVoices(setAvailableVoices);
+    const unsubProfile = subscribeVoiceProfileChanges((pid) => {
+      setSelectedVoiceProfileId(pid);
+    });
     return () => {
       mountedRef.current = false;
       handsFreeRef.current = false;
       unsub();
+      unsubProfile();
       stopAllJarvisListening();
       stopJarvisSpeaking();
     };
@@ -273,7 +288,18 @@ export function PersonalAdminAiAgent({
     void loadOverview();
   }, [loadOverview]);
 
-  const effectiveVoiceSettings: AiVoiceSettings = config?.voiceSettings ?? DEFAULT_VOICE;
+  const baseVoiceSettings: AiVoiceSettings = config?.voiceSettings ?? DEFAULT_VOICE;
+  const effectiveVoiceSettings: AiVoiceSettings = {
+    ...baseVoiceSettings,
+    groqTtsVoice: selectedVoiceProfileId || baseVoiceSettings.groqTtsVoice || DEFAULT_JARVIS_VOICE_PROFILE_ID,
+  };
+
+  useEffect(() => {
+    const savedLocal = getSavedVoiceProfileId();
+    if (!savedLocal && config?.voiceSettings?.groqTtsVoice) {
+      setSelectedVoiceProfileId(resolveJarvisVoiceProfile(config.voiceSettings.groqTtsVoice).id);
+    }
+  }, [config?.voiceSettings?.groqTtsVoice]);
 
   const handleRefreshAll = async () => {
     await Promise.all([loadOverview(), onRefresh()]);
@@ -283,12 +309,16 @@ export function PersonalAdminAiAgent({
     (
       text: string,
       fallbackState: AiJarvisState = 'COMPLETED',
-      options?: { autoContinueHandsFree?: boolean; forceRetryCloud?: boolean }
+      options?: {
+        autoContinueHandsFree?: boolean;
+        forceRetryCloud?: boolean;
+        voiceOverride?: AiVoiceSettings;
+      }
     ) => {
       void speakJarvisResponse({
         text,
         token,
-        voiceSettings: effectiveVoiceSettings,
+        voiceSettings: options?.voiceOverride ?? effectiveVoiceSettings,
         direction: 'professional',
         forceRetryCloud: options?.forceRetryCloud,
         onStart: (providerUsed) => {
@@ -331,6 +361,32 @@ export function PersonalAdminAiAgent({
     },
     [effectiveVoiceSettings, token]
   );
+
+  const handleSelectVoiceProfile = async (nextProfileId: string) => {
+    const profile = resolveJarvisVoiceProfile(nextProfileId);
+    setSelectedVoiceProfileId(profile.id);
+    saveVoiceProfileId(profile.id);
+
+    const nextVoice: AiVoiceSettings = {
+      ...effectiveVoiceSettings,
+      ttsEnabled: true,
+      groqTtsVoice: profile.id,
+      preferredVoiceName: '',
+    };
+
+    const sampleLine =
+      effectiveVoiceSettings.language === 'en-IN'
+        ? profile.sampleEnglish
+        : profile.sampleHindi;
+    speakTextWithState(sampleLine, 'IDLE', { voiceOverride: nextVoice });
+    onFeedback(`Voice switched to ${profile.shortLabel}`);
+
+    if (config && canConfigure) {
+      await handleUpdateConfig({ voiceSettings: nextVoice });
+    } else if (config) {
+      setConfig({ ...config, voiceSettings: nextVoice });
+    }
+  };
 
   const handleSendChat = async (e?: FormEvent, preset?: string) => {
     if (e) e.preventDefault();
@@ -845,6 +901,19 @@ export function PersonalAdminAiAgent({
                 </>
               )}
             </Button>
+
+            <select
+              aria-label="Choose VIDYA AI voice"
+              value={selectedVoiceProfileId}
+              onChange={(e) => void handleSelectVoiceProfile(e.target.value)}
+              className="px-2.5 py-1.5 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-xs font-medium text-slate-800 dark:text-slate-100 max-w-[190px] cursor-pointer"
+            >
+              {JARVIS_VOICE_PROFILES.map((vp) => (
+                <option key={vp.id} value={vp.id}>
+                  {vp.shortLabel}
+                </option>
+              ))}
+            </select>
 
             {config && (
               <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 px-1.5">
@@ -1365,15 +1434,19 @@ export function PersonalAdminAiAgent({
           busy={busy}
           onSaveSettings={handleUpdateConfig}
           onTestProvider={handleTestProvider}
-          onSpeakSample={(draftVoice) =>
+          onSpeakSample={(draftVoice) => {
+            const targetVoice: AiVoiceSettings = draftVoice
+              ? { ...draftVoice, ttsEnabled: true }
+              : effectiveVoiceSettings;
+            const profile = resolveJarvisVoiceProfile(targetVoice.groqTtsVoice);
+            saveVoiceProfileId(profile.id);
+            setSelectedVoiceProfileId(profile.id);
             speakTextWithState(
-              draftVoice?.language === 'hi-IN'
-                ? 'Namaste Sir, main Vidya AI hoon. Sabhi admin controls bilkul ready hain.'
-                : 'At your service, Sir. Vidya AI voice and full admin controls are online.',
+              targetVoice.language === 'en-IN' ? profile.sampleEnglish : profile.sampleHindi,
               'IDLE',
-              { forceRetryCloud: true }
-            )
-          }
+              { forceRetryCloud: true, voiceOverride: targetVoice }
+            );
+          }}
         />
       )}
 

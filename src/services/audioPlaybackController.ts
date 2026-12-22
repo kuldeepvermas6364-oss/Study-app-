@@ -46,8 +46,10 @@ export interface SpeakSegmentsParams {
   startIndex?: number;
   requestedLang: 'en-IN' | 'hi-IN';
   rate: PlaybackSpeed;
+  pitch?: number;
   volume?: number;
   voiceName?: string;
+  genderPreference?: 'male' | 'female' | 'auto';
   readingPreference?: ReadingPreference;
   onSegmentChange?: (segment: SpeechSegment, index: number, total: number) => void;
   onVoiceResolved?: (resolution: VoiceResolutionResult) => void;
@@ -67,8 +69,10 @@ export interface SpeechSynthesisBridge {
     text: string;
     lang: string;
     rate: PlaybackSpeed;
+    pitch?: number;
     volume?: number;
     voiceName?: string;
+    genderPreference?: 'male' | 'female' | 'auto';
     audioUrl?: string;
     startPositionSeconds?: number;
     readingPreference?: ReadingPreference;
@@ -293,7 +297,9 @@ interface ActiveSegmentedSession {
   currentIndex: number;
   requestedLang: 'en-IN' | 'hi-IN';
   rate: PlaybackSpeed;
+  pitch?: number;
   voiceName?: string;
+  genderPreference?: 'male' | 'female' | 'auto';
   onSegmentChange?: (segment: SpeechSegment, index: number, total: number) => void;
   onVoiceResolved?: (resolution: VoiceResolutionResult) => void;
   onEnd?: () => void;
@@ -410,7 +416,8 @@ function speakSegmentAtIndex(session: ActiveSegmentedSession, index: number, gen
       const resolution = selectBestSpeechVoice(
         allVoices.map((v) => ({ name: v.name, lang: v.lang })),
         effectiveLang,
-        session.voiceName
+        session.voiceName,
+        { genderPreference: session.genderPreference }
       );
       if (resolution.fallbackUsed && allVoices.length > 0 && effectiveLang === 'hi-IN') {
         recordVoiceDiagnostic('tts', 'warning', resolution.notice, 'voice-fallback');
@@ -420,6 +427,10 @@ function speakSegmentAtIndex(session: ActiveSegmentedSession, index: number, gen
       const utterance = new SpeechSynthesisUtterance(textToSpeak);
       utterance.lang = resolution.selectedLang || effectiveLang;
       utterance.rate = session.rate;
+      utterance.pitch =
+        typeof session.pitch === 'number' && Number.isFinite(session.pitch)
+          ? Math.max(0.7, Math.min(1.4, session.pitch))
+          : 1;
       utterance.volume = Math.max(0, Math.min(1, currentVolumePercent / 100));
 
       if (resolution.selectedVoiceName) {
@@ -523,8 +534,10 @@ export const coordinatedSpeechBridge: SpeechSynthesisBridge = {
     startIndex = 0,
     requestedLang,
     rate,
+    pitch,
     volume,
     voiceName,
+    genderPreference,
     onSegmentChange,
     onVoiceResolved,
     onEnd,
@@ -548,7 +561,9 @@ export const coordinatedSpeechBridge: SpeechSynthesisBridge = {
       currentIndex: boundedStart,
       requestedLang,
       rate,
+      pitch,
       voiceName,
+      genderPreference,
       onSegmentChange,
       onVoiceResolved,
       onEnd,
@@ -563,8 +578,10 @@ export const coordinatedSpeechBridge: SpeechSynthesisBridge = {
     text,
     lang,
     rate,
+    pitch,
     volume,
     voiceName,
+    genderPreference,
     audioUrl,
     startPositionSeconds = 0,
     readingPreference = 'structured_sections',
@@ -663,8 +680,10 @@ export const coordinatedSpeechBridge: SpeechSynthesisBridge = {
       startIndex: 0,
       requestedLang,
       rate,
+      pitch,
       volume: currentVolumePercent,
       voiceName,
+      genderPreference,
       readingPreference,
       onSegmentChange,
       onVoiceResolved,

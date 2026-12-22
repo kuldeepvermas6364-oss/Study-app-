@@ -8,6 +8,10 @@
  */
 
 import { GoogleGenAI } from '@google/genai';
+import {
+  convertHinglishToSpokenHindi,
+  resolveJarvisVoiceProfile,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
 import { containsDevanagariScript, recordAiErrorTelemetry } from './groqAiService.ts';
 
 export const GEMINI_TTS_MODEL = 'gemini-3.8-flash-lite-tts';
@@ -131,13 +135,8 @@ export interface GeminiTtsClientLike {
   };
 }
 
-function mapGroqVoiceToGeminiVoice(requestedVoice?: string): 'Orus' | 'Kore' | 'Puck' | 'Aoede' {
-  const v = (requestedVoice || 'troy').trim().toLowerCase();
-  if (v === 'diana' || v === 'autumn' || v === 'hannah' || v === 'aoede') return 'Aoede';
-  if (v === 'kore') return 'Kore';
-  if (v === 'puck' || v === 'austin') return 'Puck';
-  // Orus is firm, calm, executive — ideal JARVIS voice
-  return 'Orus';
+function mapVoiceToGeminiProfile(requestedVoice?: string) {
+  return resolveJarvisVoiceProfile(requestedVoice);
 }
 
 function extractAudioBase64FromInteraction(interaction: Record<string, unknown>): {
@@ -217,11 +216,14 @@ export async function synthesizeSpeechWithGeminiTts(params: {
     };
   }
 
-  const geminiVoice = mapGroqVoiceToGeminiVoice(params.voice);
-  const langTag =
-    params.languageHint === 'hi-IN' || containsDevanagariScript(cleanText)
-      ? 'hi-IN'
-      : 'en-IN';
+  const voiceProfile = mapVoiceToGeminiProfile(params.voice);
+  const geminiVoice = voiceProfile.geminiVoice;
+  const shouldUseHindi =
+    params.languageHint === 'hi-IN' ||
+    containsDevanagariScript(cleanText) ||
+    (params.languageHint !== 'en-IN' && voiceProfile.preferredLang === 'hi-IN');
+  const langTag = shouldUseHindi ? 'hi-IN' : 'en-IN';
+  const spokenInput = shouldUseHindi ? convertHinglishToSpokenHindi(cleanText) : cleanText;
 
   const startedAt = Date.now();
   try {
@@ -235,7 +237,7 @@ export async function synthesizeSpeechWithGeminiTts(params: {
 
     const interaction = await client.interactions.create({
       model: GEMINI_TTS_MODEL,
-      input: cleanText,
+      input: spokenInput,
       response_format: {
         type: 'audio',
         mime_type: 'audio/mp3',
