@@ -27,11 +27,14 @@ import { useState, type FormEvent } from 'react';
 import type {
   AiAdminConfig,
   AiAdminMemoryState,
+  AiAutonomyMode,
   AiConversationSession,
   AiMemoryCategory,
   AiNavigationIntent,
+  AiPersonalityMode,
   AiProviderGovernanceConfig,
   AiProviderTelemetrySnapshot,
+  AiTtsProviderMode,
   AiVoiceLanguageMode,
   AiVoiceSettings,
   ToolRegistryCatalogEntry,
@@ -46,6 +49,7 @@ export function JarvisVoiceProviderTab({
   config,
   telemetry,
   supportedModels,
+  supportedTtsVoices,
   availableVoices,
   canConfigure,
   busy,
@@ -57,32 +61,43 @@ export function JarvisVoiceProviderTab({
   config: AiAdminConfig;
   telemetry: AiProviderTelemetrySnapshot | null;
   supportedModels: Array<{ id: string; label: string; vision: boolean }>;
+  supportedTtsVoices?: Array<{ id: string; label: string }>;
   availableVoices: VoiceOptionSummary[];
   canConfigure: boolean;
   busy: boolean;
   onSaveSettings: (patch: Partial<AiAdminConfig>) => Promise<void>;
   onTestProvider: (model?: string) => Promise<void>;
-  onSpeakSample: () => void;
+  onSpeakSample: (draftVoice?: AiVoiceSettings) => void;
 }) {
   const provider: AiProviderGovernanceConfig = config.providerSettings ?? {
     preferredModel: 'openai/gpt-oss-20b',
     fallbackModel: 'llama-3.1-8b-instant',
-    temperature: 0.2,
-    maxTokens: 1100,
+    temperature: 0.25,
+    maxTokens: 1200,
     enableMultiStepPlanning: true,
     enableMemoryContext: true,
   };
-  const voice: AiVoiceSettings = config.voiceSettings ?? {
-    language: 'hinglish',
-    ttsEnabled: true,
-    autoSpeakResponses: false,
-    speechRate: 1.0,
-    preferredVoiceName: '',
-    sttMode: 'auto',
+  const voice: AiVoiceSettings = {
+    language: config.voiceSettings?.language ?? 'hinglish',
+    ttsEnabled: config.voiceSettings?.ttsEnabled ?? true,
+    autoSpeakResponses: config.voiceSettings?.autoSpeakResponses ?? true,
+    speechRate: config.voiceSettings?.speechRate ?? 1.0,
+    preferredVoiceName: config.voiceSettings?.preferredVoiceName ?? '',
+    sttMode: config.voiceSettings?.sttMode ?? 'groq_whisper',
+    ttsProvider: config.voiceSettings?.ttsProvider ?? 'auto_groq',
+    groqTtsVoice: config.voiceSettings?.groqTtsVoice ?? 'troy',
+    handsFreeLoopEnabled: config.voiceSettings?.handsFreeLoopEnabled ?? false,
+    silenceTimeoutMs: config.voiceSettings?.silenceTimeoutMs ?? 1600,
   };
 
   const [draftProvider, setDraftProvider] = useState<AiProviderGovernanceConfig>(provider);
   const [draftVoice, setDraftVoice] = useState<AiVoiceSettings>(voice);
+  const [draftAutonomy, setDraftAutonomy] = useState<AiAutonomyMode>(
+    config.autonomyMode ?? 'full_auto'
+  );
+  const [draftPersonality, setDraftPersonality] = useState<AiPersonalityMode>(
+    config.personalityMode ?? 'jarvis_hinglish'
+  );
 
   const modelChoices = supportedModels.length > 0
     ? supportedModels
@@ -94,9 +109,23 @@ export function JarvisVoiceProviderTab({
         { id: 'qwen/qwen3-32b', label: 'Qwen 3 32B', vision: false },
       ];
 
+  const groqVoiceChoices =
+    supportedTtsVoices && supportedTtsVoices.length > 0
+      ? supportedTtsVoices
+      : [
+          { id: 'troy', label: 'Troy (Calm JARVIS Male)' },
+          { id: 'daniel', label: 'Daniel (Clear Executive Male)' },
+          { id: 'austin', label: 'Austin (Warm Natural Male)' },
+          { id: 'diana', label: 'Diana (Polished Female)' },
+          { id: 'autumn', label: 'Autumn (Warm Female)' },
+          { id: 'hannah', label: 'Hannah (Crisp Female)' },
+        ];
+
   const handleSave = async (e: FormEvent) => {
     e.preventDefault();
     await onSaveSettings({
+      autonomyMode: draftAutonomy,
+      personalityMode: draftPersonality,
       providerSettings: draftProvider,
       voiceSettings: draftVoice,
     });
@@ -106,7 +135,7 @@ export function JarvisVoiceProviderTab({
     <div className="space-y-4">
       {/* Live Groq Telemetry Strip */}
       {telemetry && (
-        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2.5">
+        <div className="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-7 gap-2.5">
           <SurfacePanel highContrast={highContrast} className="p-3">
             <div className="text-[11px] text-slate-500">Groq Status</div>
             <div className={`text-sm font-bold font-mono mt-0.5 ${telemetry.configured ? 'text-emerald-700 dark:text-emerald-400' : 'text-rose-700 dark:text-rose-400'}`}>
@@ -141,6 +170,12 @@ export function JarvisVoiceProviderTab({
             <div className="text-[11px] text-slate-500">Whisper STT Runs</div>
             <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
               {telemetry.voiceTranscriptionsCount}
+            </div>
+          </SurfacePanel>
+          <SurfacePanel highContrast={highContrast} className="p-3">
+            <div className="text-[11px] text-slate-500">Orpheus TTS / Fallback</div>
+            <div className="text-sm font-bold font-mono tabular-nums mt-0.5">
+              {telemetry.ttsSynthesesCount ?? 0} / {telemetry.ttsFallbackCount ?? 0}
             </div>
           </SurfacePanel>
         </div>
@@ -267,6 +302,39 @@ export function JarvisVoiceProviderTab({
                 }
               />
             </label>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-1">
+              <div>
+                <label htmlFor="jarvis-autonomy-mode" className="block font-semibold mb-1">
+                  Execution Autonomy
+                </label>
+                <select
+                  id="jarvis-autonomy-mode"
+                  value={draftAutonomy}
+                  onChange={(e) => setDraftAutonomy(e.target.value as AiAutonomyMode)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="full_auto">Full Auto (Delete &amp; Security Blocked)</option>
+                  <option value="balanced_approval">Balanced (Granular Approvals)</option>
+                  <option value="strict_review">Strict Review (Approve Every Write)</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="jarvis-personality-mode" className="block font-semibold mb-1">
+                  Assistant Personality
+                </label>
+                <select
+                  id="jarvis-personality-mode"
+                  value={draftPersonality}
+                  onChange={(e) => setDraftPersonality(e.target.value as AiPersonalityMode)}
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="jarvis_hinglish">JARVIS Hinglish (Respectful, &ldquo;Sir&rdquo;)</option>
+                  <option value="executive_english">Executive English</option>
+                  <option value="friendly_hindi">Friendly Hindi (Devanagari)</option>
+                </select>
+              </div>
+            </div>
           </div>
         </SurfacePanel>
 
@@ -277,7 +345,7 @@ export function JarvisVoiceProviderTab({
               <Mic className="w-4 h-4 text-emerald-700 dark:text-emerald-400" aria-hidden="true" />
               <h3 className="text-sm font-bold">Voice Interaction (STT &amp; TTS)</h3>
             </div>
-            <Button type="button" variant="secondary" onClick={onSpeakSample}>
+            <Button type="button" variant="secondary" onClick={() => onSpeakSample(draftVoice)}>
               <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
               <span>Test Voice</span>
             </Button>
@@ -324,9 +392,48 @@ export function JarvisVoiceProviderTab({
               </div>
             </div>
 
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="jarvis-tts-provider" className="block font-semibold mb-1">
+                  TTS Voice Engine
+                </label>
+                <select
+                  id="jarvis-tts-provider"
+                  value={draftVoice.ttsProvider ?? 'auto_groq'}
+                  onChange={(e) =>
+                    setDraftVoice((v) => ({ ...v, ttsProvider: e.target.value as AiTtsProviderMode }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  <option value="auto_groq">Auto (Groq Orpheus + Browser Fallback)</option>
+                  <option value="groq_orpheus">Groq Orpheus Preferred</option>
+                  <option value="browser">Browser Voice Only</option>
+                </select>
+              </div>
+              <div>
+                <label htmlFor="jarvis-groq-voice" className="block font-semibold mb-1">
+                  Groq Orpheus Voice
+                </label>
+                <select
+                  id="jarvis-groq-voice"
+                  value={draftVoice.groqTtsVoice ?? 'troy'}
+                  onChange={(e) =>
+                    setDraftVoice((v) => ({ ...v, groqTtsVoice: e.target.value }))
+                  }
+                  className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
+                >
+                  {groqVoiceChoices.map((gv) => (
+                    <option key={gv.id} value={gv.id}>
+                      {gv.label}
+                    </option>
+                  ))}
+                </select>
+              </div>
+            </div>
+
             <div>
               <label htmlFor="jarvis-tts-voice" className="block font-semibold mb-1">
-                TTS Output Voice ({availableVoices.length} detected in browser)
+                Browser Fallback Voice ({availableVoices.length} detected)
               </label>
               <select
                 id="jarvis-tts-voice"
@@ -348,22 +455,41 @@ export function JarvisVoiceProviderTab({
               </select>
             </div>
 
-            <div>
-              <label htmlFor="jarvis-speech-rate" className="block font-semibold mb-1">
-                Speech Speed ({draftVoice.speechRate.toFixed(2)}x)
-              </label>
-              <input
-                id="jarvis-speech-rate"
-                type="range"
-                min={0.75}
-                max={1.5}
-                step={0.05}
-                value={draftVoice.speechRate}
-                onChange={(e) =>
-                  setDraftVoice((v) => ({ ...v, speechRate: Number(e.target.value) }))
-                }
-                className="w-full"
-              />
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="jarvis-speech-rate" className="block font-semibold mb-1">
+                  Speech Speed ({draftVoice.speechRate.toFixed(2)}x)
+                </label>
+                <input
+                  id="jarvis-speech-rate"
+                  type="range"
+                  min={0.75}
+                  max={1.5}
+                  step={0.05}
+                  value={draftVoice.speechRate}
+                  onChange={(e) =>
+                    setDraftVoice((v) => ({ ...v, speechRate: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
+              <div>
+                <label htmlFor="jarvis-silence-ms" className="block font-semibold mb-1">
+                  Hands-Free Pause ({((draftVoice.silenceTimeoutMs ?? 1600) / 1000).toFixed(1)}s)
+                </label>
+                <input
+                  id="jarvis-silence-ms"
+                  type="range"
+                  min={900}
+                  max={3500}
+                  step={100}
+                  value={draftVoice.silenceTimeoutMs ?? 1600}
+                  onChange={(e) =>
+                    setDraftVoice((v) => ({ ...v, silenceTimeoutMs: Number(e.target.value) }))
+                  }
+                  className="w-full"
+                />
+              </div>
             </div>
 
             <label className="flex items-center justify-between gap-2 p-2.5 rounded border border-slate-200 dark:border-slate-800 cursor-pointer">

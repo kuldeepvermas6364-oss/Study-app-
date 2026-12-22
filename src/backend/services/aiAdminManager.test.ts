@@ -353,6 +353,20 @@ describe('Vidya AI Admin Manager', () => {
   });
 
   it('requires explicit admin approval before sending notifications and supports revision snapshots & rollback', async () => {
+    await updateAiAdminConfig(
+      {
+        autonomyMode: 'balanced_approval',
+        approvalPolicies: {
+          requireApprovalForPublish: true,
+          requireApprovalForNotifications: true,
+          requireApprovalForContentEdits: true,
+          allowAutoScheduleApproved: true,
+          allowAutoDraftOrganize: true,
+        },
+      },
+      ADMIN_CTX.adminUid
+    );
+
     const notifOut = await toolCreateNotificationDraft(ADMIN_CTX, {
       title: 'CBSE Class 12 Pre-Board Physics Test',
       message: 'Pre-board test starts tomorrow at 8 AM IST.',
@@ -444,7 +458,20 @@ describe('Vidya AI Admin Manager', () => {
     assert.equal(orgDraft.ok, true);
     assert.equal(listContentRevisions(10).length, 1);
 
-    // Organizing a published note enforces approval gate
+    // Organizing a published note enforces approval gate in balanced_approval mode
+    await updateAiAdminConfig(
+      {
+        autonomyMode: 'balanced_approval',
+        approvalPolicies: {
+          requireApprovalForPublish: true,
+          requireApprovalForNotifications: true,
+          requireApprovalForContentEdits: true,
+          allowAutoScheduleApproved: true,
+          allowAutoDraftOrganize: true,
+        },
+      },
+      ADMIN_CTX.adminUid
+    );
     const pubCurriculum: Partial<CurriculumSnapshot> = {
       ...SAMPLE_CURRICULUM,
       notes: SAMPLE_CURRICULUM.notes!.map((n) => ({ ...n, status: 'published' })),

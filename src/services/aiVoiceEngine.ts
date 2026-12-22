@@ -1,14 +1,15 @@
 /**
  * Unified JARVIS Voice Engine Adapter for Vidya AI Admin Operating System
  *
- * Bridges explicit opt-in Web Speech API recognition (`voiceRecognitionBridge.ts`),
- * optional MediaRecorder -> Groq Whisper fallback (`/api/admin/ai-manager/voice/transcribe`),
- * and coordinated TTS speech output (`audioPlaybackController.ts`) with instant interrupt,
- * mute/unmute, speed adjustment, and Hindi/English/Hinglish voice selection.
+ * Supports:
+ * - Groq Orpheus TTS (`canopylabs/orpheus-v1-english`) for crisp human-like English/Romanized Hinglish speech
+ * - Automatic seamless Indian browser voice fallback (`en-IN`/`hi-IN`) for Devanagari Hindi or rate-limit events
+ * - MediaRecorder -> Groq Whisper Large v3 Turbo STT with real-time AudioContext silence detection
+ * - Instant interrupt / barge-in across active audio elements, SpeechSynthesis, and mic streams
  */
 
 import type { AiVoiceLanguageMode, AiVoiceSettings } from '../shared/types/aiAdmin.ts';
-import { transcribeVoiceWhisperApi } from './apiClient.ts';
+import { synthesizeJarvisSpeechApi, transcribeVoiceWhisperApi } from './apiClient.ts';
 import {
   coordinatedSpeechBridge,
   enumerateBrowserVoices,
@@ -23,6 +24,11 @@ import {
 
 let activeMediaRecorder: MediaRecorder | null = null;
 let activeMediaStream: MediaStream | null = null;
+let activeAudioEl: HTMLAudioElement | null = null;
+let activeAudioObjectUrl: string | null = null;
+let activeAudioCtx: AudioContext | null = null;
+let silenceCheckRaf: number | null = null;
+let activeSpeakSequenceId = 0;
 
 export function getAvailableJarvisVoices(): VoiceOptionSummary[] {
   return enumerateBrowserVoices();
@@ -50,7 +56,23 @@ export function resolveSpeechLangTag(mode: AiVoiceLanguageMode): 'en-IN' | 'hi-I
   return mode === 'hi-IN' ? 'hi-IN' : 'en-IN';
 }
 
+function cleanupSilenceDetection(): void {
+  if (silenceCheckRaf !== null) {
+    cancelAnimationFrame(silenceCheckRaf);
+    silenceCheckRaf = null;
+  }
+  if (activeAudioCtx) {
+    try {
+      void activeAudioCtx.close();
+    } catch {
+      // Ignore audio context cleanup error
+    }
+    activeAudioCtx = null;
+  }
+}
+
 export function stopAllJarvisListening(): void {
+  cleanupSilenceDetection();
   stopExplicitVoiceRecognition();
   if (activeMediaRecorder && activeMediaRecorder.state !== 'inactive') {
     try {
@@ -67,6 +89,25 @@ export function stopAllJarvisListening(): void {
 }
 
 export function stopJarvisSpeaking(): void {
+  activeSpeakSequenceId += 1;
+  if (activeAudioEl) {
+    try {
+      activeAudioEl.pause();
+      activeAudioEl.currentTime = 0;
+      activeAudioEl.src = '';
+    } catch {
+      // Ignore pause errors
+    }
+    activeAudioEl = null;
+  }
+  if (activeAudioObjectUrl) {
+    try {
+      URL.revokeObjectURL(activeAudioObjectUrl);
+    } catch {
+      // Ignore revoke errors
+    }
+    activeAudioObjectUrl = null;
+  }
   coordinatedSpeechBridge.stopAll();
 }
 
@@ -78,34 +119,146 @@ function toNearestPlaybackSpeed(rate?: number): 0.75 | 1 | 1.25 | 1.5 {
   return 1.5;
 }
 
-export function speakJarvisResponse(params: {
-  text: string;
-  voiceSettings: AiVoiceSettings;
-  onStart?: () => void;
-  onEnd?: () => void;
-  onError?: (err: string) => void;
-}): void {
-  if (!params.voiceSettings.ttsEnabled) return;
-  const cleanText = params.text
-    .replace(/\[Provider Notice:[^\]]+\]/g, '')
-    .replace(/[*_`#>]+/g, ' ')
+function cleanSpeechText(raw: string): string {
+  return raw
+    .replace(/\[Provider Notice:[^\]]+\]/gi, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>~]+/g, ' ')
     .replace(/\s+/g, ' ')
     .trim();
-  if (!cleanText) return;
+}
 
+function containsDevanagari(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
+
+function speakWithBrowserFallback(params: {
+  text: string;
+  voiceSettings: AiVoiceSettings;
+  seqId: number;
+  onStart?: () => void;
+  onEnd?: (providerUsed: 'browser') => void;
+  onError?: (err: string) => void;
+}): void {
+  if (params.seqId !== activeSpeakSequenceId) return;
   params.onStart?.();
   coordinatedSpeechBridge.speak({
-    text: cleanText,
+    text: params.text,
     lang: resolveSpeechLangTag(params.voiceSettings.language),
     rate: toNearestPlaybackSpeed(params.voiceSettings.speechRate),
     volume: 100,
     voiceName: params.voiceSettings.preferredVoiceName || undefined,
     readingPreference: 'continuous_document',
-    onEnd: () => params.onEnd?.(),
-    onError: (msg) => {
-      params.onError?.(msg);
-      params.onEnd?.();
+    onEnd: () => {
+      if (params.seqId === activeSpeakSequenceId) params.onEnd?.('browser');
     },
+    onError: (msg) => {
+      if (params.seqId === activeSpeakSequenceId) {
+        params.onError?.(msg);
+        params.onEnd?.('browser');
+      }
+    },
+  });
+}
+
+export async function speakJarvisResponse(params: {
+  text: string;
+  token?: string;
+  voiceSettings: AiVoiceSettings;
+  direction?: 'calm' | 'cheerful' | 'excited' | 'professional';
+  onStart?: (providerUsed: 'groq_orpheus' | 'browser') => void;
+  onEnd?: (providerUsed: 'groq_orpheus' | 'browser') => void;
+  onFallbackNotice?: (reason: string) => void;
+  onError?: (err: string) => void;
+}): Promise<void> {
+  if (!params.voiceSettings.ttsEnabled) return;
+  const cleanText = cleanSpeechText(params.text);
+  if (!cleanText) return;
+
+  stopJarvisSpeaking();
+  const seqId = activeSpeakSequenceId;
+
+  const ttsProvider = params.voiceSettings.ttsProvider || 'auto_groq';
+  const tryGroq =
+    Boolean(params.token) &&
+    (ttsProvider === 'auto_groq' || ttsProvider === 'groq_orpheus') &&
+    !containsDevanagari(cleanText);
+
+  if (tryGroq && params.token) {
+    try {
+      const ttsRes = await synthesizeJarvisSpeechApi(params.token, {
+        text: cleanText,
+        voice: params.voiceSettings.groqTtsVoice || 'troy',
+        direction: params.direction || 'professional',
+      });
+      if (seqId !== activeSpeakSequenceId) return;
+
+      if (ttsRes.ok) {
+        const url = URL.createObjectURL(ttsRes.audioBlob);
+        activeAudioObjectUrl = url;
+        const audio = new Audio(url);
+        audio.playbackRate = Math.max(0.75, Math.min(1.5, params.voiceSettings.speechRate || 1));
+        activeAudioEl = audio;
+
+        await new Promise<void>((resolve) => {
+          audio.onplay = () => {
+            if (seqId === activeSpeakSequenceId) params.onStart?.('groq_orpheus');
+          };
+          audio.onended = () => {
+            if (seqId === activeSpeakSequenceId) {
+              stopJarvisSpeaking();
+              params.onEnd?.('groq_orpheus');
+            }
+            resolve();
+          };
+          audio.onerror = () => {
+            if (seqId === activeSpeakSequenceId) {
+              stopJarvisSpeaking();
+              speakWithBrowserFallback({
+                text: cleanText,
+                voiceSettings: params.voiceSettings,
+                seqId,
+                onStart: () => params.onStart?.('browser'),
+                onEnd: (p) => params.onEnd?.(p),
+                onError: params.onError,
+              });
+            }
+            resolve();
+          };
+          void audio.play().catch(() => {
+            if (seqId === activeSpeakSequenceId) {
+              params.onFallbackNotice?.('Audio autoplay blocked — using browser voice fallback.');
+              speakWithBrowserFallback({
+                text: cleanText,
+                voiceSettings: params.voiceSettings,
+                seqId,
+                onStart: () => params.onStart?.('browser'),
+                onEnd: (p) => params.onEnd?.(p),
+                onError: params.onError,
+              });
+            }
+            resolve();
+          });
+        });
+        return;
+      }
+
+      if (ttsRes.reason) {
+        params.onFallbackNotice?.(ttsRes.reason);
+      }
+    } catch {
+      if (seqId !== activeSpeakSequenceId) return;
+      params.onFallbackNotice?.('Groq TTS temporarily unavailable — switched to Indian browser voice.');
+    }
+  }
+
+  speakWithBrowserFallback({
+    text: cleanText,
+    voiceSettings: params.voiceSettings,
+    seqId,
+    onStart: () => params.onStart?.('browser'),
+    onEnd: (p) => params.onEnd?.(p),
+    onError: params.onError,
   });
 }
 
@@ -125,6 +278,7 @@ function blobToBase64(blob: Blob): Promise<string> {
 export async function startJarvisVoiceCapture(params: {
   token: string;
   voiceSettings: AiVoiceSettings;
+  handsFreeAutoStop?: boolean;
   onStatusChange: (statusText: string) => void;
   onTranscript: (text: string, source: 'browser' | 'groq_whisper') => void;
   onError: (msg: string, denied: boolean) => void;
@@ -147,14 +301,13 @@ export async function startJarvisVoiceCapture(params: {
     });
   }
 
-  // Fallback or explicit Groq Whisper recording via MediaRecorder
   if (
     typeof window === 'undefined' ||
     typeof MediaRecorder === 'undefined' ||
     !navigator.mediaDevices?.getUserMedia
   ) {
     params.onError(
-      'Voice capture is not supported in this browser environment. Use the command input box or quick voice chips below.',
+      'Voice capture is not supported in this browser environment. Use the command input box below.',
       false
     );
     params.onEnd();
@@ -174,11 +327,18 @@ export async function startJarvisVoiceCapture(params: {
     const recorder = new MediaRecorder(stream, { mimeType });
     activeMediaRecorder = recorder;
 
+    let userSpoke = false;
+    let lastSoundMs = Date.now();
+    const recordStartMs = Date.now();
+    const silenceTimeoutMs = Math.max(900, Math.min(4000, params.voiceSettings.silenceTimeoutMs ?? 1600));
+    const maxRecordMs = params.handsFreeAutoStop ? 18_000 : 35_000;
+
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) chunks.push(ev.data);
     };
 
     recorder.onstop = async () => {
+      cleanupSilenceDetection();
       const stoppedStream = activeMediaStream;
       activeMediaRecorder = null;
       activeMediaStream = null;
@@ -189,8 +349,12 @@ export async function startJarvisVoiceCapture(params: {
         params.onEnd();
         return;
       }
+      if (params.handsFreeAutoStop && !userSpoke) {
+        params.onEnd();
+        return;
+      }
       try {
-        params.onStatusChange('Transcribing speech with Groq Whisper...');
+        params.onStatusChange('Transcribing via Groq Whisper...');
         const audioBlob = new Blob(chunks, { type: mimeType });
         const base64 = await blobToBase64(audioBlob);
         const langHint =
@@ -206,8 +370,8 @@ export async function startJarvisVoiceCapture(params: {
         });
         if (res.ok && res.text) {
           params.onTranscript(res.text, 'groq_whisper');
-        } else {
-          params.onError(res.error || 'No speech recognized by Whisper.', false);
+        } else if (res.error) {
+          params.onError(res.error, false);
         }
       } catch (err: unknown) {
         params.onError(
@@ -225,8 +389,52 @@ export async function startJarvisVoiceCapture(params: {
       params.onEnd();
     };
 
-    params.onStatusChange('Recording for Groq Whisper STT... Click Stop when finished.');
-    recorder.start();
+    // Real-time silence detection so hands-free JARVIS automatically sends once the admin stops speaking
+    if (params.handsFreeAutoStop && typeof AudioContext !== 'undefined') {
+      try {
+        const audioCtx = new AudioContext();
+        activeAudioCtx = audioCtx;
+        const source = audioCtx.createMediaStreamSource(stream);
+        const analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 512;
+        source.connect(analyser);
+        const dataArray = new Uint8Array(analyser.frequencyBinCount);
+
+        const monitor = () => {
+          if (!activeMediaRecorder || activeMediaRecorder.state !== 'recording') return;
+          analyser.getByteFrequencyData(dataArray);
+          let sum = 0;
+          for (let i = 0; i < dataArray.length; i += 1) sum += dataArray[i];
+          const avg = sum / dataArray.length;
+          const now = Date.now();
+          if (avg > 14) {
+            userSpoke = true;
+            lastSoundMs = now;
+          }
+          const silentFor = now - lastSoundMs;
+          const totalElapsed = now - recordStartMs;
+          if ((userSpoke && silentFor >= silenceTimeoutMs) || totalElapsed >= maxRecordMs) {
+            try {
+              activeMediaRecorder.stop();
+            } catch {
+              // Ignore stop race
+            }
+            return;
+          }
+          silenceCheckRaf = requestAnimationFrame(monitor);
+        };
+        silenceCheckRaf = requestAnimationFrame(monitor);
+      } catch {
+        // Proceed with manual stop if AudioContext unavailable
+      }
+    }
+
+    params.onStatusChange(
+      params.handsFreeAutoStop
+        ? 'JARVIS Live listening... Boliye Sir, pause karte hi send ho jayega.'
+        : 'Recording for Groq Whisper STT... Click Stop when finished.'
+    );
+    recorder.start(250);
     return true;
   } catch (err: unknown) {
     stopAllJarvisListening();

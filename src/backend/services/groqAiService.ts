@@ -13,6 +13,21 @@ export const DEFAULT_ADMIN_JARVIS_MODEL = 'openai/gpt-oss-20b';
 export const FREE_FALLBACK_TEXT_MODEL = 'llama-3.1-8b-instant';
 export const DEFAULT_GROQ_VISION_MODEL = 'qwen/qwen3.8-27b';
 export const DEFAULT_GROQ_WHISPER_MODEL = 'whisper-large-v3-turbo';
+export const DEFAULT_GROQ_TTS_MODEL = 'canopylabs/orpheus-v1-english';
+export const DEFAULT_GROQ_TTS_VOICE = 'troy';
+
+export const SUPPORTED_GROQ_TTS_VOICES = [
+  { id: 'troy', label: 'Troy (Calm Executive · JARVIS Style)' },
+  { id: 'daniel', label: 'Daniel (Clear Mentor)' },
+  { id: 'austin', label: 'Austin (Warm Conversational)' },
+  { id: 'diana', label: 'Diana (Crisp Assistant)' },
+  { id: 'autumn', label: 'Autumn (Calm Studio)' },
+  { id: 'hannah', label: 'Hannah (Friendly Academic)' },
+] as const;
+
+export function containsDevanagariScript(text: string): boolean {
+  return /[\u0900-\u097F]/.test(text);
+}
 
 export const DEPRECATED_GROQ_MODELS = new Set<string>([
   'meta-llama/llama-4-scout-17b-16e-instruct',
@@ -85,6 +100,7 @@ const cachedModelsByKeyHash = new Map<string, { fetchedAt: number; models: strin
 const GROQ_CHAT_URL = 'https://api.groq.com/openai/v1/chat/completions';
 const GROQ_MODELS_URL = 'https://api.groq.com/openai/v1/models';
 const GROQ_AUDIO_TRANSCRIPTIONS_URL = 'https://api.groq.com/openai/v1/audio/transcriptions';
+const GROQ_AUDIO_SPEECH_URL = 'https://api.groq.com/openai/v1/audio/speech';
 const REQUEST_TIMEOUT_MS = 35_000;
 
 interface RuntimeTelemetryState {
@@ -98,6 +114,8 @@ interface RuntimeTelemetryState {
   totalCompletionTokens: number;
   totalTokens: number;
   voiceTranscriptionsCount: number;
+  ttsSynthesesCount: number;
+  ttsFallbackCount: number;
   lastSuccessAt?: string;
   lastErrorAt?: string;
   lastErrorMessage?: string;
@@ -117,6 +135,8 @@ const telemetryState: RuntimeTelemetryState = {
   totalCompletionTokens: 0,
   totalTokens: 0,
   voiceTranscriptionsCount: 0,
+  ttsSynthesesCount: 0,
+  ttsFallbackCount: 0,
   lastKnownAvailableModels: [],
   recentErrors: [],
 };
@@ -171,6 +191,8 @@ export function __resetGroqTelemetryForTests(): void {
   telemetryState.totalCompletionTokens = 0;
   telemetryState.totalTokens = 0;
   telemetryState.voiceTranscriptionsCount = 0;
+  telemetryState.ttsSynthesesCount = 0;
+  telemetryState.ttsFallbackCount = 0;
   telemetryState.lastSuccessAt = undefined;
   telemetryState.lastErrorAt = undefined;
   telemetryState.lastErrorMessage = undefined;
@@ -316,6 +338,8 @@ export function getGroqTelemetrySnapshot(
     totalCompletionTokens: telemetryState.totalCompletionTokens,
     totalTokens: telemetryState.totalTokens,
     voiceTranscriptionsCount: telemetryState.voiceTranscriptionsCount,
+    ttsSynthesesCount: telemetryState.ttsSynthesesCount,
+    ttsFallbackCount: telemetryState.ttsFallbackCount,
     lastSuccessAt: telemetryState.lastSuccessAt,
     lastErrorAt: telemetryState.lastErrorAt,
     lastErrorMessage: telemetryState.lastErrorMessage,
@@ -881,6 +905,142 @@ export async function transcribeAudioWithGroqWhisper(params: {
       model: targetModel,
     });
     throw mapped;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+export async function synthesizeSpeechWithGroqOrpheus(params: {
+  text: string;
+  voice?: string;
+  direction?: 'calm' | 'cheerful' | 'excited' | 'professional';
+  model?: string;
+  fetchImpl?: typeof fetch;
+}): Promise<
+  | { ok: true; audioBuffer: Buffer; mimeType: string; model: string; voice: string; latencyMs: number }
+  | { ok: false; fallback: 'browser'; reason: string; code: string }
+> {
+  const cleanText = params.text
+    .replace(/\[Provider Notice:[^\]]+\]/gi, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 650);
+
+  if (!cleanText) {
+    telemetryState.ttsFallbackCount += 1;
+    return { ok: false, fallback: 'browser', reason: 'Empty speech text.', code: 'TTS_EMPTY' };
+  }
+
+  // Groq Orpheus English natively voices English / Romanized Hinglish; gracefully fall back for Devanagari script
+  if (containsDevanagariScript(cleanText)) {
+    telemetryState.ttsFallbackCount += 1;
+    return {
+      ok: false,
+      fallback: 'browser',
+      reason: 'Devanagari Hindi script routed to Indian browser voice for clear pronunciation.',
+      code: 'TTS_DEVANAGARI_FALLBACK',
+    };
+  }
+
+  const apiKey = getGroqApiKey();
+  if (!apiKey) {
+    telemetryState.ttsFallbackCount += 1;
+    return {
+      ok: false,
+      fallback: 'browser',
+      reason: 'GROQ_API_KEY not configured on server; using browser voice fallback.',
+      code: 'AI_CONFIG_MISSING',
+    };
+  }
+
+  const requestedVoice = (params.voice || DEFAULT_GROQ_TTS_VOICE).trim().toLowerCase();
+  const safeVoice = SUPPORTED_GROQ_TTS_VOICES.some((v) => v.id === requestedVoice)
+    ? requestedVoice
+    : DEFAULT_GROQ_TTS_VOICE;
+  const targetModel =
+    params.model && params.model.includes('orpheus') ? params.model.trim() : DEFAULT_GROQ_TTS_MODEL;
+
+  const directionTag =
+    params.direction === 'cheerful'
+      ? '[cheerful] '
+      : params.direction === 'excited'
+      ? '[excited] '
+      : '';
+  const directedInput = `${directionTag}${cleanText}`.slice(0, 700);
+  const fetchFn = params.fetchImpl ?? fetch;
+
+  const startedAt = Date.now();
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 16_000);
+  try {
+    const res = await fetchFn(GROQ_AUDIO_SPEECH_URL, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${apiKey}`,
+      },
+      body: JSON.stringify({
+        model: targetModel,
+        voice: safeVoice,
+        input: directedInput,
+        response_format: 'wav',
+      }),
+      signal: controller.signal,
+    });
+    const latencyMs = Math.max(1, Date.now() - startedAt);
+    if (!res.ok) {
+      const errBody = (await res.json().catch(() => ({}))) as Record<string, unknown>;
+      const mapped = mapGroqHttpError(res.status, errBody, targetModel);
+      if (mapped.code === 'AI_RATE_LIMIT') {
+        telemetryState.rateLimitCount += 1;
+      }
+      telemetryState.ttsFallbackCount += 1;
+      recordAiErrorTelemetry({
+        source: 'groq',
+        code: `TTS_${mapped.code}`,
+        message: mapped.message,
+        model: targetModel,
+      });
+      return {
+        ok: false,
+        fallback: 'browser',
+        reason: mapped.message,
+        code: mapped.code,
+      };
+    }
+
+    const arrayBuf = await res.arrayBuffer();
+    if (!arrayBuf || arrayBuf.byteLength < 128) {
+      telemetryState.ttsFallbackCount += 1;
+      return {
+        ok: false,
+        fallback: 'browser',
+        reason: 'Groq TTS returned an empty audio stream.',
+        code: 'TTS_EMPTY_AUDIO',
+      };
+    }
+
+    telemetryState.ttsSynthesesCount += 1;
+    telemetryState.lastSuccessAt = new Date().toISOString();
+    return {
+      ok: true,
+      audioBuffer: Buffer.from(arrayBuf),
+      mimeType: res.headers.get('content-type') || 'audio/wav',
+      model: targetModel,
+      voice: safeVoice,
+      latencyMs,
+    };
+  } catch (err: unknown) {
+    telemetryState.ttsFallbackCount += 1;
+    const msg = err instanceof Error ? err.message : 'Groq TTS network failure.';
+    return {
+      ok: false,
+      fallback: 'browser',
+      reason: msg,
+      code: 'TTS_NETWORK_ERROR',
+    };
   } finally {
     clearTimeout(timer);
   }

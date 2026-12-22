@@ -64,10 +64,13 @@ import {
 } from '../services/aiAdminTools.ts';
 import {
   DEFAULT_ADMIN_JARVIS_MODEL,
+  DEFAULT_GROQ_TTS_VOICE,
   DEFAULT_GROQ_WHISPER_MODEL,
   SUPPORTED_GROQ_MODELS,
+  SUPPORTED_GROQ_TTS_VOICES,
   SUPPORTED_GROQ_WHISPER_MODELS,
   getGroqTelemetrySnapshot,
+  synthesizeSpeechWithGroqOrpheus,
   testGroqConnection,
   transcribeAudioWithGroqWhisper,
 } from '../services/groqAiService.ts';
@@ -159,6 +162,7 @@ adminAiManagerRouter.get('/overview', async (req: AuthenticatedRequest, res) => 
     ),
     supportedModels: SUPPORTED_GROQ_MODELS,
     supportedWhisperModels: SUPPORTED_GROQ_WHISPER_MODELS,
+    supportedTtsVoices: SUPPORTED_GROQ_TTS_VOICES,
     toolCatalog: getToolRegistryCatalog(config),
     appScreens: VIDYASETU_APP_SCREENS,
     workflows: AI_ADMIN_WORKFLOWS,
@@ -204,6 +208,7 @@ adminAiManagerRouter.get('/provider/status', (_req, res) => {
     ),
     supportedModels: SUPPORTED_GROQ_MODELS,
     supportedWhisperModels: SUPPORTED_GROQ_WHISPER_MODELS,
+    supportedTtsVoices: SUPPORTED_GROQ_TTS_VOICES,
   });
 });
 
@@ -266,6 +271,50 @@ adminAiManagerRouter.post('/voice/transcribe', async (req: AuthenticatedRequest,
       error: err instanceof Error ? err.message : 'Whisper transcription failed.',
     });
   }
+});
+
+adminAiManagerRouter.post('/voice/speak', async (req: AuthenticatedRequest, res) => {
+  const text = typeof req.body?.text === 'string' ? req.body.text.trim() : '';
+  const config = getAiAdminConfig();
+  const voice =
+    typeof req.body?.voice === 'string' && req.body.voice.trim()
+      ? req.body.voice.trim()
+      : config.voiceSettings?.groqTtsVoice || DEFAULT_GROQ_TTS_VOICE;
+  const direction =
+    req.body?.direction === 'cheerful' ||
+    req.body?.direction === 'excited' ||
+    req.body?.direction === 'calm' ||
+    req.body?.direction === 'professional'
+      ? req.body.direction
+      : 'professional';
+
+  if (!text) {
+    res.status(400).json({ ok: false, fallback: 'browser', reason: 'Text is required.' });
+    return;
+  }
+
+  const out = await synthesizeSpeechWithGroqOrpheus({
+    text,
+    voice,
+    direction,
+  });
+
+  if (!out.ok) {
+    res.json({
+      ok: false,
+      fallback: 'browser',
+      code: out.code,
+      reason: out.reason,
+    });
+    return;
+  }
+
+  res.setHeader('Content-Type', out.mimeType || 'audio/wav');
+  res.setHeader('X-TTS-Provider', 'groq_orpheus');
+  res.setHeader('X-TTS-Voice', out.voice);
+  res.setHeader('X-TTS-Model', out.model);
+  res.setHeader('X-TTS-Latency-Ms', String(out.latencyMs));
+  res.send(out.audioBuffer);
 });
 
 adminAiManagerRouter.get('/diagnostics', async (req: AuthenticatedRequest, res) => {

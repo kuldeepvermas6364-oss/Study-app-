@@ -183,7 +183,39 @@ export function normalizeAiAdminConfig(raw: Partial<AiAdminConfig>): AiAdminConf
       rawVoice?.sttMode === 'browser' || rawVoice?.sttMode === 'groq_whisper' || rawVoice?.sttMode === 'auto'
         ? rawVoice.sttMode
         : DEFAULT_VOICE_SETTINGS.sttMode,
+    ttsProvider:
+      rawVoice?.ttsProvider === 'auto_groq' ||
+      rawVoice?.ttsProvider === 'groq_orpheus' ||
+      rawVoice?.ttsProvider === 'browser'
+        ? rawVoice.ttsProvider
+        : DEFAULT_VOICE_SETTINGS.ttsProvider,
+    groqTtsVoice:
+      typeof rawVoice?.groqTtsVoice === 'string' && rawVoice.groqTtsVoice.trim()
+        ? rawVoice.groqTtsVoice.trim().toLowerCase().slice(0, 32)
+        : DEFAULT_VOICE_SETTINGS.groqTtsVoice,
+    handsFreeLoopEnabled:
+      typeof rawVoice?.handsFreeLoopEnabled === 'boolean'
+        ? rawVoice.handsFreeLoopEnabled
+        : DEFAULT_VOICE_SETTINGS.handsFreeLoopEnabled,
+    silenceTimeoutMs:
+      typeof rawVoice?.silenceTimeoutMs === 'number' && Number.isFinite(rawVoice.silenceTimeoutMs)
+        ? Math.max(900, Math.min(4000, Math.round(rawVoice.silenceTimeoutMs)))
+        : DEFAULT_VOICE_SETTINGS.silenceTimeoutMs,
   };
+
+  const autonomyMode =
+    raw.autonomyMode === 'full_auto' ||
+    raw.autonomyMode === 'balanced_approval' ||
+    raw.autonomyMode === 'strict_review'
+      ? raw.autonomyMode
+      : 'full_auto';
+
+  const personalityMode =
+    raw.personalityMode === 'jarvis_hinglish' ||
+    raw.personalityMode === 'executive_english' ||
+    raw.personalityMode === 'friendly_hindi'
+      ? raw.personalityMode
+      : 'jarvis_hinglish';
 
   return {
     id: 'global',
@@ -205,6 +237,8 @@ export function normalizeAiAdminConfig(raw: Partial<AiAdminConfig>): AiAdminConf
     timezone: 'Asia/Kolkata',
     permissions,
     approvalPolicies,
+    autonomyMode,
+    personalityMode,
     providerSettings,
     voiceSettings,
     updatedByUid: typeof raw.updatedByUid === 'string' && raw.updatedByUid ? raw.updatedByUid : 'system',

@@ -414,6 +414,16 @@ export function AdminPanel({
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
+          {activeModule !== 'personal_ai' && (
+            <Button
+              type="button"
+              variant="primary"
+              onClick={() => selectModule('personal_ai')}
+            >
+              <Bot className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Ask VIDYA AI</span>
+            </Button>
+          )}
           <PWAInstallButton compact />
           <button
             type="button"

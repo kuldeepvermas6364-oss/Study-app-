@@ -546,7 +546,7 @@ service cloud.firestore {
 
     function isValidAiAdminConfig(data) {
       return data.keys().hasAll(['id', 'enabled', 'paused', 'revokedAt', 'workingHoursEnabled', 'workingHoursStartIst', 'workingHoursEndIst', 'timezone', 'permissions', 'approvalPolicies', 'updatedByUid', 'updatedAt'])
-        && data.keys().hasOnly(['id', 'enabled', 'paused', 'revokedAt', 'workingHoursEnabled', 'workingHoursStartIst', 'workingHoursEndIst', 'timezone', 'permissions', 'approvalPolicies', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'enabled', 'paused', 'revokedAt', 'workingHoursEnabled', 'workingHoursStartIst', 'workingHoursEndIst', 'timezone', 'permissions', 'approvalPolicies', 'autonomyMode', 'personalityMode', 'providerSettings', 'voiceSettings', 'updatedByUid', 'updatedAt'])
         && isValidId(data.id)
         && data.enabled is bool
         && data.paused is bool
@@ -576,6 +576,32 @@ service cloud.firestore {
         && data.approvalPolicies.requireApprovalForContentEdits is bool
         && data.approvalPolicies.allowAutoScheduleApproved is bool
         && data.approvalPolicies.allowAutoDraftOrganize is bool
+        && (!('autonomyMode' in data) || data.autonomyMode in ['full_auto', 'balanced_approval', 'strict_review'])
+        && (!('personalityMode' in data) || data.personalityMode in ['jarvis_hinglish', 'executive_english', 'friendly_hindi'])
+        && (!('providerSettings' in data) || (
+          data.providerSettings is map
+          && data.providerSettings.keys().hasOnly(['preferredModel', 'fallbackModel', 'temperature', 'maxTokens', 'enableMultiStepPlanning', 'enableMemoryContext'])
+          && (!('preferredModel' in data.providerSettings) || (data.providerSettings.preferredModel is string && data.providerSettings.preferredModel.size() <= 100))
+          && (!('fallbackModel' in data.providerSettings) || (data.providerSettings.fallbackModel is string && data.providerSettings.fallbackModel.size() <= 100))
+          && (!('temperature' in data.providerSettings) || (data.providerSettings.temperature is number && data.providerSettings.temperature >= 0 && data.providerSettings.temperature <= 1.2))
+          && (!('maxTokens' in data.providerSettings) || (data.providerSettings.maxTokens is number && data.providerSettings.maxTokens >= 100 && data.providerSettings.maxTokens <= 8000))
+          && (!('enableMultiStepPlanning' in data.providerSettings) || data.providerSettings.enableMultiStepPlanning is bool)
+          && (!('enableMemoryContext' in data.providerSettings) || data.providerSettings.enableMemoryContext is bool)
+        ))
+        && (!('voiceSettings' in data) || (
+          data.voiceSettings is map
+          && data.voiceSettings.keys().hasOnly(['language', 'ttsEnabled', 'autoSpeakResponses', 'speechRate', 'preferredVoiceName', 'sttMode', 'ttsProvider', 'groqTtsVoice', 'handsFreeLoopEnabled', 'silenceTimeoutMs'])
+          && (!('language' in data.voiceSettings) || data.voiceSettings.language in ['hinglish', 'hi-IN', 'en-IN'])
+          && (!('ttsEnabled' in data.voiceSettings) || data.voiceSettings.ttsEnabled is bool)
+          && (!('autoSpeakResponses' in data.voiceSettings) || data.voiceSettings.autoSpeakResponses is bool)
+          && (!('speechRate' in data.voiceSettings) || (data.voiceSettings.speechRate is number && data.voiceSettings.speechRate >= 0.5 && data.voiceSettings.speechRate <= 2.0))
+          && (!('preferredVoiceName' in data.voiceSettings) || (data.voiceSettings.preferredVoiceName is string && data.voiceSettings.preferredVoiceName.size() <= 160))
+          && (!('sttMode' in data.voiceSettings) || data.voiceSettings.sttMode in ['auto', 'browser', 'groq_whisper'])
+          && (!('ttsProvider' in data.voiceSettings) || data.voiceSettings.ttsProvider in ['auto_groq', 'groq_orpheus', 'browser'])
+          && (!('groqTtsVoice' in data.voiceSettings) || (data.voiceSettings.groqTtsVoice is string && data.voiceSettings.groqTtsVoice.size() <= 40))
+          && (!('handsFreeLoopEnabled' in data.voiceSettings) || data.voiceSettings.handsFreeLoopEnabled is bool)
+          && (!('silenceTimeoutMs' in data.voiceSettings) || (data.voiceSettings.silenceTimeoutMs is number && data.voiceSettings.silenceTimeoutMs >= 600 && data.voiceSettings.silenceTimeoutMs <= 5000))
+        ))
         && isValidId(data.updatedByUid)
         && data.updatedAt is timestamp;
     }

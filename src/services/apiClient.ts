@@ -2594,6 +2594,7 @@ export interface AiAdminOverviewResponse {
   telemetry: import('../shared/types/aiAdmin.ts').AiProviderTelemetrySnapshot;
   supportedModels: Array<{ id: string; label: string; vision: boolean }>;
   supportedWhisperModels: Array<{ id: string; label: string }>;
+  supportedTtsVoices?: Array<{ id: string; label: string }>;
   toolCatalog: import('../shared/types/aiAdmin.ts').ToolRegistryCatalogEntry[];
   appScreens: import('../shared/types/aiAdmin.ts').VidyaSetuAppScreenInfo[];
   workflows: AiAdminWorkflowDefinition[];
@@ -2755,6 +2756,44 @@ export async function transcribeVoiceWhisperApi(
     headers: authHeaders(token),
     body: JSON.stringify(payload),
   });
+}
+
+export async function synthesizeJarvisSpeechApi(
+  token: string,
+  payload: {
+    text: string;
+    voice?: string;
+    direction?: 'calm' | 'cheerful' | 'excited' | 'professional';
+  }
+): Promise<
+  | { ok: true; audioBlob: Blob; provider: string; voice: string; latencyMs: number }
+  | { ok: false; fallback: 'browser'; reason: string }
+> {
+  const res = await fetch('/api/admin/ai-manager/voice/speak', {
+    method: 'POST',
+    headers: {
+      'Content-Type': 'application/json',
+      ...authHeaders(token),
+    },
+    body: JSON.stringify(payload),
+  });
+  const contentType = res.headers.get('content-type') || '';
+  if (res.ok && (contentType.includes('audio/') || contentType.includes('octet-stream'))) {
+    const audioBlob = await res.blob();
+    return {
+      ok: true,
+      audioBlob,
+      provider: res.headers.get('x-tts-provider') || 'groq_orpheus',
+      voice: res.headers.get('x-tts-voice') || 'troy',
+      latencyMs: Number(res.headers.get('x-tts-latency-ms') || 0) || 0,
+    };
+  }
+  const errBody = (await res.json().catch(() => ({}))) as { reason?: string };
+  return {
+    ok: false,
+    fallback: 'browser',
+    reason: errBody.reason || `TTS returned HTTP ${res.status}`,
+  };
 }
 
 export async function fetchAiDiagnosticsApi(

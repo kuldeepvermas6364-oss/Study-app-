@@ -44,6 +44,16 @@ import {
 } from '../../shared/domain/integrations.ts';
 import type { IntegrationId, VidyaModuleId } from '../../shared/types/integrations.ts';
 import {
+  toolManageAppSettings,
+  toolManageAudioLessons,
+  toolManageContentLifecycle,
+  toolManageCurriculum,
+  toolManageStudentsSafe,
+  toolManageTeamSafe,
+  toolManageVideos,
+  toolUndoLastAction,
+} from './aiAdminExtendedTools.ts';
+import {
   authorizeToolInvocation,
   loadCurriculumSnapshot,
   toolBulkScheduleNotes,
@@ -68,6 +78,7 @@ import {
 import { isGeminiConfigured, isGroqConfigured } from './aiTeacherService.ts';
 import {
   callGroqChatCompletion,
+  containsDevanagariScript,
   extractJsonObjectFromText,
   getActiveAdminJarvisModel,
   type GroqTokenUsage,
@@ -82,9 +93,33 @@ interface PlannedToolCall {
   toolName: AiAdminToolName | 'none';
   arguments: Record<string, unknown>;
   secondaryTool?: SecondaryToolCall;
+  followUpTools?: SecondaryToolCall[];
   planSteps?: string[];
   replyText?: string;
+  spokenText?: string;
   missingFieldsPrompt?: string[];
+}
+
+function sanitizeSpokenText(raw: string): string {
+  return raw
+    .replace(/\[Provider Notice:[^\]]+\]/gi, '')
+    .replace(/```[\s\S]*?```/g, ' ')
+    .replace(/[*_`#>~]+/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 420);
+}
+
+function buildAutoSpokenText(displayReply: string, personalityMode?: string): string {
+  const cleaned = sanitizeSpokenText(displayReply);
+  if (!cleaned) return '';
+  if (containsDevanagariScript(cleaned)) {
+    return cleaned;
+  }
+  if (personalityMode === 'executive_english') {
+    return cleaned.slice(0, 320);
+  }
+  return cleaned.length > 320 ? `${cleaned.slice(0, 315)}...` : cleaned;
 }
 
 function buildAdminAgentSystemPrompt(
@@ -110,15 +145,25 @@ function buildAdminAgentSystemPrompt(
           .join('\n')
       : 'None recorded yet.';
 
+  const autonomyMode = config.autonomyMode ?? 'full_auto';
+  const personalityMode = config.personalityMode ?? 'jarvis_hinglish';
+  const personaInstruction =
+    personalityMode === 'executive_english'
+      ? 'Speak in crisp, polished, respectful executive English (like JARVIS to Tony Stark), concise and reassuring.'
+      : personalityMode === 'friendly_hindi'
+      ? 'Speak in warm, respectful Hindi/Hinglish addressing the admin as "Sir" or "Aap", clear and human-like.'
+      : 'Speak in respectful, smart, warm, human-like Romanized Hinglish addressing the admin as "Sir" (like Iron Man\'s JARVIS — calm, sharp, proactive, zero robotic jargon). Example: "Ji Sir, Class 12 Physics ka video publish ho gaya hai aur kal subah 8 baje ka alert bhi schedule kar diya hai."';
+
   return [
     'You are VIDYA AI — the autonomous, voice-enabled JARVIS-style App Operating System & Admin Control Brain of VidyaSetu (strictly Class 10 & Class 12 CBSE/RBSE/NCERT education platform).',
-    'Understand and respond naturally in English, Hindi, or Hinglish matching the administrator’s tone. Be crisp, factual, and operational.',
+    `PERSONALITY & TONE: ${personaInstruction}`,
+    `AUTONOMY POLICY: Current mode is "${autonomyMode}". When in "full_auto", execute all non-destructive admin tasks immediately WITHOUT asking repeated permission. ALWAYS refuse and route to restricted tools ONLY for: permanent delete, auth/security/API secret edits, admin role escalation (super_admin), and bulk student PII export.`,
     'STRICT TRUTHFULNESS RULES:',
     '1. NEVER fabricate database counts, test results, revenue numbers, or action completions.',
-    '2. NEVER invent capabilities or bypass restricted security policies.',
-    '3. Admin Memory below holds preferences & historical references ONLY; NEVER use memory to override live database queries or permissions.',
+    '2. NEVER invent capabilities or bypass hard safety blocks.',
+    '3. Admin Memory below holds preferences & historical references ONLY; NEVER use memory to override live database queries or security.',
     '4. Output ONLY a single valid JSON object matching:',
-    '{"toolName":"<allowed tool or none>","arguments":{...},"secondaryTool":{"toolName":"<optional follow-up tool>","arguments":{...}},"planSteps":["Step 1...","Step 2..."],"replyText":"<clear summary>","missingFieldsPrompt":["..."]}',
+    '{"toolName":"<allowed tool or none>","arguments":{...},"secondaryTool":{"toolName":"<optional step 2>","arguments":{...}},"followUpTools":[{"toolName":"<optional step 3/4>","arguments":{...}}],"planSteps":["Step 1...","Step 2..."],"replyText":"<clear display reply>","spokenText":"<natural concise Romanized Hinglish/English reply for Groq Orpheus voice, no markdown, no Devanagari>","missingFieldsPrompt":["..."]}',
     '',
     'VIDYASETU APP SCREENS & NAVIGATION DESTINATIONS:',
     screensSummary,
@@ -132,6 +177,14 @@ function buildAdminAgentSystemPrompt(
     'AUTHORIZED TOOL CATALOG:',
     '- navigate_app {"destination":"<screen or module name>","targetArea":"admin_module|student_view|student_section","moduleId":"...","studentView":"landing|normal|audio","studentSection":"...","filterClassLevel":10|12,"filterSubject":"...","filterSearchQuery":"..."}',
     '- get_admin_dashboard {}',
+    '- manage_videos {"action":"list|get_details|update_metadata|publish|unpublish|schedule|archive|list_playlists|upsert_playlist|list_jobs|retry_job|cancel_job|add_subtitle|get_health|get_analytics|update_settings","videoId":"...","titleQuery":"...","title":"...","description":"...","classLevel":10|12,"scheduledForIst":"YYYY-MM-DD HH:MM","playlistId":"...","playlistTitle":"...","jobId":"...","languageCode":"hi|en","settingsPatch":{...}}',
+    '- manage_content_lifecycle {"action":"list|publish|unpublish|verify|archive|update_title","resourceType":"note|pdf_document|pyq|question_paper|repeated_question|test","resourceId":"...","titleQuery":"...","newTitle":"...","classLevel":10|12,"status":"draft|published|archived|all"}',
+    '- manage_curriculum {"action":"list|create|update|toggle_active","entity":"board|class|stream|subject|chapter|topic","entityId":"...","name":"...","code":"...","classLevel":10|12,"boardId":"...","streamId":"...","subjectId":"...","chapterId":"...","chapterNumber":1,"isActive":true}',
+    '- manage_audio_lessons {"action":"list|create_draft|publish|archive","audioId":"...","title":"...","transcriptText":"...","classLevel":10|12,"language":"Hindi|English"}',
+    '- manage_app_settings {"action":"read|update","patch":{...}} (non-security settings only; security/keys blocked)',
+    '- manage_students_safe {"action":"list_redacted|lookup|set_status","query":"...","classLevel":10|12,"uid":"...","accountStatus":"active|suspended"} (NO bulk PII dump)',
+    '- manage_team_safe {"action":"list_roster|summary|set_status","uid":"...","emailQuery":"...","status":"active|suspended"} (NO super_admin escalation)',
+    '- undo_last_action {"revisionId":"<optional>"} (1-click rollback of latest revision snapshot)',
     '- search_study_materials {"query":"...","classLevel":10|12,"subjectName":"...","status":"draft|published|all","resourceType":"all|note|pdf_document|pyq|test"}',
     '- check_duplicates {"title":"...","contentSnippet":"..."}',
     '- create_material_draft {"title":"...","contentText":"...","classLevel":10|12,"subjectName":"...","chapterTitle":"...","language":"en|hi"}',
@@ -139,22 +192,22 @@ function buildAdminAgentSystemPrompt(
     '- manage_tests {"action":"list|create_draft|add_question","testId":"...","title":"...","classLevel":10|12,"subjectName":"...","durationMinutes":30,"totalMarks":20,"questionText":"...","options":["A","B","C","D"],"correctIndex":0}',
     '- bulk_schedule_notes {"subjectName":"...","classLevel":10|12,"startDateIst":"YYYY-MM-DD","timeIst":"08:00","count":5}',
     '- create_notification_draft {"title":"...","message":"...","titleHi":"...","messageHi":"...","category":"admin_announcement|exam_announcement|new_study_material|test_announcement","priority":"standard|important|urgent","classLevels":[10|12],"scheduledForIst":"YYYY-MM-DD HH:MM"}',
-    '- inspect_students_summary {"classLevel":10|12} (strictly non-PII aggregate counts & incomplete profiles)',
+    '- inspect_students_summary {"classLevel":10|12} (aggregate counts & incomplete profiles)',
     '- check_system_health {"includeModelProbe":true|false} (probes Groq, Firestore, IST scheduler, Integration Center, Adsterra)',
     '- run_workflow {"workflowId":"new_notes_publication|scheduled_notifications|daily_admin_report|content_quality_check|weekly_content_plan"}',
     '- get_pending_approvals {}',
     '- get_task_status {}',
     '- search_web_content {"query":"..."}',
     '- query_integrations {"integrationQuery":"google_drive|gmail|...|all","dateFilter":"today|7d|30d|all"}',
-    '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."} (APPROVAL REQUIRED)',
+    '- manage_integration_policy {"integrationId":"<id>","enabled":true|false,"moduleId":"<module>","moduleEnabled":true|false,"reason":"..."}',
     '- query_adsterra_revenue {"question":"...","queryType":"today|yesterday|last_30_days|best_placement|inactive_placements|reward_center|compare_months|general"}',
-    '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (Mode 3 RESTRICTED — route here when asked so backend blocks & logs safely)',
+    '- delete_permanent / modify_permissions / modify_security_settings / export_student_pii (ALWAYS RESTRICTED — route here when asked so backend blocks & logs safely)',
     '- none (conversational explanation only)',
     '',
     'ADMIN MEMORY CONTEXT (PREFERENCES & REFERENCES ONLY):',
     memoryLines,
     '',
-    `Runtime Policy: Enabled=${config.enabled}, Paused=${config.paused}, Timezone=Asia/Kolkata (IST), WorkingHours=${config.workingHoursEnabled ? `${config.workingHoursStartIst}-${config.workingHoursEndIst} IST` : '24x7'}.`,
+    `Runtime Policy: Autonomy=${autonomyMode}, Enabled=${config.enabled}, Paused=${config.paused}, Timezone=Asia/Kolkata (IST), WorkingHours=${config.workingHoursEnabled ? `${config.workingHoursStartIst}-${config.workingHoursEndIst} IST` : '24x7'}.`,
   ].join('\n');
 }
 
@@ -188,6 +241,62 @@ export function deterministicPlanAdminInstruction(
     )
   ) {
     return { toolName: 'export_student_pii', arguments: {} };
+  }
+
+  // Undo / Rollback last change
+  if (/\b(undo|rollback|revert last|wapas karo|pichla badlav|last change undo)\b/i.test(lower)) {
+    return { toolName: 'undo_last_action', arguments: {} };
+  }
+
+  // Video & Media Control Center
+  if (/\b(video|videos|playlist|subtitle|transcod|processing job|video health|video analytics|lecture video)\b/i.test(lower)) {
+    const classLevel = /\b10\b|\b10th\b/i.test(lower) ? 10 : /\b12\b|\b12th\b/i.test(lower) ? 12 : undefined;
+    if (/\b(health|status)\b/i.test(lower) && /\bvideo\b/i.test(lower)) {
+      return { toolName: 'manage_videos', arguments: { action: 'get_health' } };
+    }
+    if (/\b(analytics|views|watch|top video)\b/i.test(lower)) {
+      return { toolName: 'manage_videos', arguments: { action: 'get_analytics' } };
+    }
+    if (/\bretry\b/i.test(lower) && /\bjob\b/i.test(lower)) {
+      return { toolName: 'manage_videos', arguments: { action: 'retry_job' } };
+    }
+    if (/\bjobs?\b/i.test(lower)) {
+      return { toolName: 'manage_videos', arguments: { action: 'list_jobs' } };
+    }
+    if (/\bplaylists?\b/i.test(lower)) {
+      return { toolName: 'manage_videos', arguments: { action: 'list_playlists' } };
+    }
+    return { toolName: 'manage_videos', arguments: { action: 'list', classLevel } };
+  }
+
+  // Audio Lessons
+  if (/\b(audio lesson|audio content|audio lecture|podcast|voice lesson)\b/i.test(lower)) {
+    return { toolName: 'manage_audio_lessons', arguments: { action: 'list' } };
+  }
+
+  // Safe Team Management (non-escalation)
+  if (/\b(team|admin roster|admins list|team members|kitne admin)\b/i.test(lower)) {
+    return { toolName: 'manage_team_safe', arguments: { action: 'list_roster' } };
+  }
+
+  // Safe App Settings (non-security)
+  if (/\b(app settings|platform settings|branding settings|read settings)\b/i.test(lower)) {
+    return { toolName: 'manage_app_settings', arguments: { action: 'read' } };
+  }
+
+  // Curriculum Management (Boards, Classes, Streams, Subjects, Chapters, Topics)
+  if (/\b(boards?|streams?|subjects?|chapters?|topics?|curriculum)\b/i.test(lower) && /\b(list|show|dikhao|kitne|all)\b/i.test(lower)) {
+    const entity = /\bboard/i.test(lower)
+      ? 'board'
+      : /\bstream/i.test(lower)
+      ? 'stream'
+      : /\bchapter/i.test(lower)
+      ? 'chapter'
+      : /\btopic/i.test(lower)
+      ? 'topic'
+      : 'subject';
+    const classLevel = /\b10\b|\b10th\b/i.test(lower) ? 10 : /\b12\b|\b12th\b/i.test(lower) ? 12 : undefined;
+    return { toolName: 'manage_curriculum', arguments: { action: 'list', entity, classLevel } };
   }
 
   // System Health & AI Diagnostics
@@ -550,6 +659,7 @@ async function executeSinglePlannedTool(params: {
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
   navigationIntent?: AiNavigationIntent;
+  revisionId?: string;
 }> {
   const { toolName, args, cleanInstruction, now, ctx } = params;
 
@@ -967,6 +1077,175 @@ async function executeSinglePlannedTool(params: {
     };
   }
 
+  if (toolName === 'manage_videos') {
+    const out = await toolManageVideos(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list') as any,
+      videoId: typeof args.videoId === 'string' ? args.videoId : undefined,
+      titleQuery: typeof args.titleQuery === 'string' ? args.titleQuery : undefined,
+      title: typeof args.title === 'string' ? args.title : undefined,
+      description: typeof args.description === 'string' ? args.description : undefined,
+      teacherName: typeof args.teacherName === 'string' ? args.teacherName : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      subjectId: typeof args.subjectId === 'string' ? args.subjectId : undefined,
+      boardId: typeof args.boardId === 'string' ? args.boardId : undefined,
+      streamId: typeof args.streamId === 'string' ? args.streamId : undefined,
+      chapterId: typeof args.chapterId === 'string' ? args.chapterId : undefined,
+      language: typeof args.language === 'string' ? args.language : undefined,
+      tags: Array.isArray(args.tags) ? args.tags.filter((x): x is string => typeof x === 'string') : undefined,
+      scheduledForIso: typeof args.scheduledForIso === 'string' ? args.scheduledForIso : undefined,
+      scheduledForIst: typeof args.scheduledForIst === 'string' ? args.scheduledForIst : undefined,
+      playlistId: typeof args.playlistId === 'string' ? args.playlistId : undefined,
+      playlistTitle: typeof args.playlistTitle === 'string' ? args.playlistTitle : undefined,
+      playlistDescription: typeof args.playlistDescription === 'string' ? args.playlistDescription : undefined,
+      videoIds: Array.isArray(args.videoIds) ? args.videoIds.filter((x): x is string => typeof x === 'string') : undefined,
+      jobId: typeof args.jobId === 'string' ? args.jobId : undefined,
+      languageCode: typeof args.languageCode === 'string' ? args.languageCode : undefined,
+      subtitleLabel: typeof args.subtitleLabel === 'string' ? args.subtitleLabel : undefined,
+      subtitleContent: typeof args.subtitleContent === 'string' ? args.subtitleContent : undefined,
+      settingsPatch:
+        args.settingsPatch && typeof args.settingsPatch === 'object'
+          ? (args.settingsPatch as Record<string, unknown>)
+          : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      revisionId: out.revisionId,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_content_lifecycle') {
+    const out = await toolManageContentLifecycle(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list') as any,
+      resourceType: (typeof args.resourceType === 'string' ? args.resourceType : 'note') as any,
+      resourceId: typeof args.resourceId === 'string' ? args.resourceId : undefined,
+      titleQuery: typeof args.titleQuery === 'string' ? args.titleQuery : undefined,
+      newTitle: typeof args.newTitle === 'string' ? args.newTitle : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      status: typeof args.status === 'string' ? args.status : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      revisionId: out.revisionId,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_curriculum') {
+    const out = await toolManageCurriculum(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list') as any,
+      entity: (typeof args.entity === 'string' ? args.entity : 'subject') as any,
+      entityId: typeof args.entityId === 'string' ? args.entityId : undefined,
+      name: typeof args.name === 'string' ? args.name : undefined,
+      code: typeof args.code === 'string' ? args.code : undefined,
+      description: typeof args.description === 'string' ? args.description : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      boardId: typeof args.boardId === 'string' ? args.boardId : undefined,
+      streamId: typeof args.streamId === 'string' ? args.streamId : undefined,
+      subjectId: typeof args.subjectId === 'string' ? args.subjectId : undefined,
+      chapterId: typeof args.chapterId === 'string' ? args.chapterId : undefined,
+      chapterNumber: typeof args.chapterNumber === 'number' ? args.chapterNumber : undefined,
+      orderIndex: typeof args.orderIndex === 'number' ? args.orderIndex : undefined,
+      medium: typeof args.medium === 'string' ? args.medium : undefined,
+      isActive: typeof args.isActive === 'boolean' ? args.isActive : undefined,
+      status:
+        args.status === 'draft' || args.status === 'published' || args.status === 'archived'
+          ? args.status
+          : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_audio_lessons') {
+    const out = await toolManageAudioLessons(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list') as any,
+      audioId: typeof args.audioId === 'string' ? args.audioId : undefined,
+      title: typeof args.title === 'string' ? args.title : undefined,
+      transcriptText: typeof args.transcriptText === 'string' ? args.transcriptText : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      boardId: typeof args.boardId === 'string' ? args.boardId : undefined,
+      streamId: typeof args.streamId === 'string' ? args.streamId : undefined,
+      subjectId: typeof args.subjectId === 'string' ? args.subjectId : undefined,
+      chapterId: typeof args.chapterId === 'string' ? args.chapterId : undefined,
+      language: typeof args.language === 'string' ? args.language : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_app_settings') {
+    const out = await toolManageAppSettings(ctx, {
+      action: args.action === 'update' ? 'update' : 'read',
+      patch: args.patch && typeof args.patch === 'object' ? (args.patch as Record<string, unknown>) : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      revisionId: out.revisionId,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_students_safe') {
+    const out = await toolManageStudentsSafe(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list_redacted') as any,
+      query: typeof args.query === 'string' ? args.query : undefined,
+      classLevel: typeof args.classLevel === 'number' ? args.classLevel : undefined,
+      uid: typeof args.uid === 'string' ? args.uid : undefined,
+      accountStatus:
+        args.accountStatus === 'active' || args.accountStatus === 'suspended'
+          ? args.accountStatus
+          : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'manage_team_safe') {
+    const out = await toolManageTeamSafe(ctx, {
+      action: (typeof args.action === 'string' ? args.action : 'list_roster') as any,
+      uid: typeof args.uid === 'string' ? args.uid : undefined,
+      emailQuery: typeof args.emailQuery === 'string' ? args.emailQuery : undefined,
+      status: args.status === 'active' || args.status === 'suspended' ? args.status : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
+  if (toolName === 'undo_last_action') {
+    const out = await toolUndoLastAction(ctx, {
+      revisionId: typeof args.revisionId === 'string' ? args.revisionId : undefined,
+    });
+    return {
+      ok: out.ok,
+      reply: out.message,
+      executionMode: out.executionMode,
+      structuredData: out.data,
+    };
+  }
+
   return { ok: true, reply: 'Command processed.' };
 }
 
@@ -1036,6 +1315,20 @@ export async function processAdminAiChatCommand(params: {
           parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
             ? (parsed.secondaryTool as Record<string, unknown>)
             : null;
+        const followUpsRaw = Array.isArray(parsed.followUpTools) ? parsed.followUpTools : [];
+        const followUpTools: SecondaryToolCall[] = followUpsRaw
+          .filter(
+            (item): item is Record<string, unknown> =>
+              Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).toolName === 'string' && (item as Record<string, unknown>).toolName !== 'none')
+          )
+          .slice(0, 3)
+          .map((item) => ({
+            toolName: item.toolName as AiAdminToolName,
+            arguments:
+              item.arguments && typeof item.arguments === 'object'
+                ? (item.arguments as Record<string, unknown>)
+                : {},
+          }));
         planned = {
           toolName: parsed.toolName as AiAdminToolName | 'none',
           arguments:
@@ -1052,10 +1345,12 @@ export async function processAdminAiChatCommand(params: {
                       : {},
                 }
               : undefined,
+          followUpTools: followUpTools.length > 0 ? followUpTools : undefined,
           planSteps: Array.isArray(parsed.planSteps)
-            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 5)
+            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 6)
             : undefined,
           replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
+          spokenText: typeof parsed.spokenText === 'string' ? parsed.spokenText : undefined,
           missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
             ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
             : undefined,
@@ -1127,6 +1422,7 @@ export async function processAdminAiChatCommand(params: {
   let structuredData: Record<string, unknown> | undefined;
   let missingFieldsPrompt = planned.missingFieldsPrompt;
   let navigationIntent: AiNavigationIntent | undefined;
+  let revisionId: string | undefined;
   let jarvisState: AiJarvisState = 'COMPLETED';
 
   if (planned.toolName !== 'none') {
@@ -1145,6 +1441,7 @@ export async function processAdminAiChatCommand(params: {
     structuredData = primaryRes.structuredData;
     missingFieldsPrompt = primaryRes.missingFieldsPrompt ?? missingFieldsPrompt;
     navigationIntent = primaryRes.navigationIntent;
+    revisionId = primaryRes.revisionId;
 
     const primaryStepStatus: AiExecutionStep['status'] = approvalCard
       ? 'waiting_approval'
@@ -1168,42 +1465,58 @@ export async function processAdminAiChatCommand(params: {
       jarvisState = 'WAITING_FOR_APPROVAL';
     }
 
-    // Optional multi-step secondary follow-up tool
+    // Multi-step chained execution queue (up to 3 additional follow-up tools = 4 total steps)
+    const followQueue: SecondaryToolCall[] = [
+      ...(planned.secondaryTool ? [planned.secondaryTool] : []),
+      ...(planned.followUpTools ?? []),
+    ].slice(0, 3);
+
     if (
       config.providerSettings?.enableMultiStepPlanning !== false &&
-      planned.secondaryTool &&
+      followQueue.length > 0 &&
       primaryRes.ok &&
       !approvalCard
     ) {
-      const secStart = Date.now();
-      const secRes = await executeSinglePlannedTool({
-        toolName: planned.secondaryTool.toolName,
-        args: planned.secondaryTool.arguments || {},
-        cleanInstruction,
-        now,
-        ctx: params.ctx,
-      });
-      executionSteps.push({
-        id: createSafeId('jstep', 'exec2'),
-        stepNumber: 3,
-        title: `Follow-up ${planned.secondaryTool.toolName}`,
-        toolName: planned.secondaryTool.toolName,
-        status: secRes.approvalCard ? 'waiting_approval' : secRes.ok ? 'completed' : 'failed',
-        detail: secRes.reply.slice(0, 180),
-        durationMs: Math.max(1, Date.now() - secStart),
-      });
-      if (secRes.navigationIntent && !navigationIntent) {
-        navigationIntent = secRes.navigationIntent;
-      }
-      if (secRes.approvalCard && !approvalCard) {
-        approvalCard = secRes.approvalCard;
-        jarvisState = 'WAITING_FOR_APPROVAL';
-      }
-      if (secRes.reply) {
-        reply = `${reply}\n\nNext Step (${planned.secondaryTool.toolName}): ${secRes.reply}`;
+      for (let idx = 0; idx < followQueue.length; idx += 1) {
+        const nextStep = followQueue[idx];
+        const secStart = Date.now();
+        const secRes = await executeSinglePlannedTool({
+          toolName: nextStep.toolName,
+          args: nextStep.arguments || {},
+          cleanInstruction,
+          now,
+          ctx: params.ctx,
+        });
+        executionSteps.push({
+          id: createSafeId('jstep', `exec${idx + 2}`),
+          stepNumber: idx + 3,
+          title: `Follow-up ${nextStep.toolName}`,
+          toolName: nextStep.toolName,
+          status: secRes.approvalCard ? 'waiting_approval' : secRes.ok ? 'completed' : 'failed',
+          detail: secRes.reply.slice(0, 180),
+          durationMs: Math.max(1, Date.now() - secStart),
+        });
+        if (secRes.navigationIntent && !navigationIntent) {
+          navigationIntent = secRes.navigationIntent;
+        }
+        if (secRes.revisionId) {
+          revisionId = secRes.revisionId;
+        }
+        if (secRes.approvalCard && !approvalCard) {
+          approvalCard = secRes.approvalCard;
+          jarvisState = 'WAITING_FOR_APPROVAL';
+        }
+        if (secRes.reply) {
+          reply = `${reply}\n\nNext Step (${nextStep.toolName}): ${secRes.reply}`;
+        }
+        if (!secRes.ok || secRes.approvalCard) break;
       }
     }
   }
+
+  const spokenText = planned.spokenText
+    ? sanitizeSpokenText(planned.spokenText)
+    : buildAutoSpokenText(reply, config.personalityMode);
 
   if (providerError && providerUsed === 'deterministic') {
     reply = `${reply}\n\n[Provider Notice: Live LLM returned "${providerError}", so Vidya AI safely routed via deterministic local planner without fabricating any data.]`;
@@ -1223,6 +1536,8 @@ export async function processAdminAiChatCommand(params: {
     approvalCard,
     structuredData,
     missingFieldsPrompt,
+    spokenText,
+    revisionId,
     modelUsed,
     latencyMs,
     tokenUsage,
@@ -1253,6 +1568,8 @@ export async function processAdminAiChatCommand(params: {
     taskCreated,
     structuredData,
     missingFieldsPrompt,
+    spokenText,
+    revisionId,
     providerUsed,
     modelUsed,
     latencyMs,

@@ -10,6 +10,7 @@ import type {
   AiAdminApprovalPolicies,
   AiAdminConfig,
   AiAdminPermissionKey,
+  AiAutonomyMode,
 } from '../../shared/types/aiAdmin.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
@@ -172,6 +173,57 @@ export function AiAdminOwnerControls({
               <span>Restore AI Access</span>
             </Button>
           )}
+        </div>
+      </SurfacePanel>
+
+      {/* Autonomy Mode Selector */}
+      <SurfacePanel highContrast={highContrast} className="p-4 space-y-3">
+        <div>
+          <h4 className="text-sm font-bold">Execution Autonomy Mode</h4>
+          <p className="text-xs text-slate-600 dark:text-slate-400 mt-0.5">
+            Decide whether VIDYA AI executes day-to-day actions immediately or asks for review first. Mode 3 security blocks stay locked in every mode.
+          </p>
+        </div>
+        <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5 text-xs">
+          {(
+            [
+              {
+                id: 'full_auto',
+                title: 'Full Auto (Default)',
+                desc: 'Videos, Notes, Tests, Curriculum, Alerts & safe settings run immediately with Undo snapshot. Delete & security stay blocked.',
+              },
+              {
+                id: 'balanced_approval',
+                title: 'Balanced Approval',
+                desc: 'Follows the granular approval checkboxes below for publishing, edits, and student alerts.',
+              },
+              {
+                id: 'strict_review',
+                title: 'Strict Review',
+                desc: 'Every non-read change creates an approval card before touching live data.',
+              },
+            ] as Array<{ id: AiAutonomyMode; title: string; desc: string }>
+          ).map((mode) => {
+            const selected = (config.autonomyMode ?? 'full_auto') === mode.id;
+            return (
+              <button
+                key={mode.id}
+                type="button"
+                disabled={!canConfigure || busy}
+                onClick={() => void onUpdateConfig({ autonomyMode: mode.id })}
+                className={`p-3 rounded-lg border text-left space-y-1 transition-colors cursor-pointer ${
+                  selected
+                    ? 'border-blue-600 bg-blue-50/70 dark:bg-blue-950/30'
+                    : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-900'
+                }`}
+              >
+                <div className="font-bold text-slate-900 dark:text-slate-100">{mode.title}</div>
+                <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
+                  {mode.desc}
+                </p>
+              </button>
+            );
+          })}
         </div>
       </SurfacePanel>
 

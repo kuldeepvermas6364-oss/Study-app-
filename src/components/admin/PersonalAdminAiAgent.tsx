@@ -16,12 +16,14 @@ import {
   MessageSquarePlus,
   Mic,
   MicOff,
+  Radio,
   RefreshCw,
   Send,
   Shield,
   Sliders,
   Square,
   Trash2,
+  Undo2,
   Volume2,
   VolumeX,
   Wrench,
@@ -116,23 +118,27 @@ type WorkspaceTab =
   | 'controls';
 
 const QUICK_ADMIN_PROMPTS = [
+  'Video & Media health aur failed jobs dikhao',
+  'Draft notes aur pending PYQs list karo',
   'Check system health & Groq status',
   'Student summary dikhao (Class 10 vs 12)',
-  'Open Notes Manager',
-  'Open Integration Center',
+  'Last AI action undo karo',
+  'Team roster dikhao',
   'Show daily admin report',
-  'Run content quality check',
-  'Kaun-kaun se integrations connected hain?',
-  'Aaj kitni earning hui?',
+  'Open Video & Media Control Center',
 ];
 
 const DEFAULT_VOICE: AiVoiceSettings = {
   language: 'hinglish',
   ttsEnabled: true,
-  autoSpeakResponses: false,
+  autoSpeakResponses: true,
   speechRate: 1.0,
   preferredVoiceName: '',
-  sttMode: 'auto',
+  sttMode: 'groq_whisper',
+  ttsProvider: 'auto_groq',
+  groqTtsVoice: 'troy',
+  handsFreeLoopEnabled: false,
+  silenceTimeoutMs: 1600,
 };
 
 export function PersonalAdminAiAgent({
@@ -165,6 +171,9 @@ export function PersonalAdminAiAgent({
   const [supportedModels, setSupportedModels] = useState<
     Array<{ id: string; label: string; vision: boolean }>
   >([]);
+  const [supportedTtsVoices, setSupportedTtsVoices] = useState<
+    Array<{ id: string; label: string }>
+  >([]);
   const [toolCatalog, setToolCatalog] = useState<ToolRegistryCatalogEntry[]>([]);
   const [appScreens, setAppScreens] = useState<VidyaSetuAppScreenInfo[]>([]);
   const [workflows, setWorkflows] = useState<AiAdminWorkflowDefinition[]>([]);
@@ -175,6 +184,8 @@ export function PersonalAdminAiAgent({
   const [availableVoices, setAvailableVoices] = useState<VoiceOptionSummary[]>(() =>
     getAvailableJarvisVoices()
   );
+  const [handsFreeActive, setHandsFreeActive] = useState(false);
+  const [activeTtsBadge, setActiveTtsBadge] = useState<string>('');
 
   const [instruction, setInstruction] = useState('');
   const [webQuery, setWebQuery] = useState('');
@@ -190,10 +201,17 @@ export function PersonalAdminAiAgent({
 
   const activeConvRef = useRef<string | null>(null);
   activeConvRef.current = activeConversationId;
+  const handsFreeRef = useRef(false);
+  handsFreeRef.current = handsFreeActive;
+  const mountedRef = useRef(true);
+  const restartHandsFreeFnRef = useRef<(() => void) | null>(null);
 
   useEffect(() => {
+    mountedRef.current = true;
     const unsub = subscribeJarvisVoices(setAvailableVoices);
     return () => {
+      mountedRef.current = false;
+      handsFreeRef.current = false;
       unsub();
       stopAllJarvisListening();
       stopJarvisSpeaking();
@@ -221,6 +239,7 @@ export function PersonalAdminAiAgent({
         setMemory(ov.memory ?? null);
         setTelemetry(ov.telemetry ?? null);
         setSupportedModels(ov.supportedModels ?? []);
+        setSupportedTtsVoices(ov.supportedTtsVoices ?? []);
         setToolCatalog(ov.toolCatalog ?? []);
         setAppScreens(ov.appScreens ?? []);
         setWorkflows(ov.workflows);
@@ -250,16 +269,45 @@ export function PersonalAdminAiAgent({
   };
 
   const speakTextWithState = useCallback(
-    (text: string, fallbackState: AiJarvisState = 'COMPLETED') => {
-      speakJarvisResponse({
+    (
+      text: string,
+      fallbackState: AiJarvisState = 'COMPLETED',
+      options?: { autoContinueHandsFree?: boolean }
+    ) => {
+      void speakJarvisResponse({
         text,
+        token,
         voiceSettings: effectiveVoiceSettings,
-        onStart: () => setJarvisState('SPEAKING'),
-        onEnd: () => setJarvisState(fallbackState),
-        onError: () => setJarvisState(fallbackState),
+        direction: 'professional',
+        onStart: (providerUsed) => {
+          setJarvisState('SPEAKING');
+          setActiveTtsBadge(providerUsed === 'groq_orpheus' ? 'Groq Orpheus' : 'Indian Voice');
+        },
+        onFallbackNotice: (reason) => {
+          setVoiceBanner(reason);
+        },
+        onEnd: () => {
+          setActiveTtsBadge('');
+          setJarvisState(fallbackState);
+          if (
+            options?.autoContinueHandsFree &&
+            handsFreeRef.current &&
+            mountedRef.current
+          ) {
+            setTimeout(() => {
+              if (handsFreeRef.current && mountedRef.current) {
+                restartHandsFreeFnRef.current?.();
+              }
+            }, 350);
+          }
+        },
+        onError: () => {
+          setActiveTtsBadge('');
+          setJarvisState(fallbackState);
+        },
       });
     },
-    [effectiveVoiceSettings]
+    [effectiveVoiceSettings, token]
   );
 
   const handleSendChat = async (e?: FormEvent, preset?: string) => {
@@ -288,12 +336,21 @@ export function PersonalAdminAiAgent({
 
       if (res.navigationIntent && onNavigateIntent) {
         onFeedback(
-          `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" or auto-navigating...`
+          `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" to jump straight there.`
         );
       }
 
+      const speechLine = res.spokenText || res.reply;
       if (effectiveVoiceSettings.ttsEnabled && effectiveVoiceSettings.autoSpeakResponses) {
-        speakTextWithState(res.reply, finalState);
+        speakTextWithState(speechLine, finalState, {
+          autoContinueHandsFree: handsFreeRef.current,
+        });
+      } else if (handsFreeRef.current && mountedRef.current) {
+        setTimeout(() => {
+          if (handsFreeRef.current && mountedRef.current) {
+            restartHandsFreeFnRef.current?.();
+          }
+        }, 450);
       }
       await loadOverview(res.conversationId);
     } catch (err) {
@@ -304,35 +361,70 @@ export function PersonalAdminAiAgent({
     }
   };
 
+  const startCaptureLoop = useCallback(
+    async (handsFreeAutoStop: boolean) => {
+      stopJarvisSpeaking();
+      setVoiceBanner('');
+      setJarvisState('LISTENING');
+
+      await startJarvisVoiceCapture({
+        token,
+        voiceSettings: effectiveVoiceSettings,
+        handsFreeAutoStop,
+        onStatusChange: (statusText) => setVoiceBanner(statusText),
+        onTranscript: (transcript, source) => {
+          setVoiceBanner(
+            `Heard (${source === 'groq_whisper' ? 'Whisper' : 'Speech'}): "${transcript}"`
+          );
+          setInstruction(transcript);
+          void handleSendChat(undefined, transcript);
+        },
+        onError: (msg, denied) => {
+          setVoiceBanner(msg);
+          setJarvisState('ERROR');
+          if (denied) {
+            setHandsFreeActive(false);
+            handsFreeRef.current = false;
+          }
+        },
+        onEnd: () => {
+          setJarvisState((prev) => (prev === 'LISTENING' ? 'IDLE' : prev));
+        },
+      });
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [token, effectiveVoiceSettings]
+  );
+
+  restartHandsFreeFnRef.current = () => {
+    void startCaptureLoop(true);
+  };
+
   const handleToggleListening = async () => {
     if (jarvisState === 'LISTENING') {
       stopAllJarvisListening();
+      setHandsFreeActive(false);
+      handsFreeRef.current = false;
       setJarvisState('IDLE');
       setVoiceBanner('');
       return;
     }
+    await startCaptureLoop(handsFreeRef.current);
+  };
 
-    stopJarvisSpeaking();
-    setVoiceBanner('');
-    setJarvisState('LISTENING');
-
-    await startJarvisVoiceCapture({
-      token,
-      voiceSettings: effectiveVoiceSettings,
-      onStatusChange: (statusText) => setVoiceBanner(statusText),
-      onTranscript: (transcript, source) => {
-        setVoiceBanner(`Heard (${source === 'groq_whisper' ? 'Whisper' : 'Speech'}): "${transcript}"`);
-        setInstruction(transcript);
-        void handleSendChat(undefined, transcript);
-      },
-      onError: (msg) => {
-        setVoiceBanner(msg);
-        setJarvisState('ERROR');
-      },
-      onEnd: () => {
-        setJarvisState((prev) => (prev === 'LISTENING' ? 'IDLE' : prev));
-      },
-    });
+  const handleToggleHandsFreeLive = async () => {
+    if (handsFreeActive) {
+      setHandsFreeActive(false);
+      handsFreeRef.current = false;
+      stopAllJarvisListening();
+      stopJarvisSpeaking();
+      setJarvisState('IDLE');
+      setVoiceBanner('JARVIS Live hands-free loop paused.');
+      return;
+    }
+    setHandsFreeActive(true);
+    handsFreeRef.current = true;
+    await startCaptureLoop(true);
   };
 
   const handleToggleAutoSpeak = async () => {
@@ -659,17 +751,31 @@ export function PersonalAdminAiAgent({
               )}
             </Button>
 
+            <Button
+              type="button"
+              variant={handsFreeActive ? 'primary' : 'secondary'}
+              disabled={busy && !handsFreeActive}
+              onClick={() => void handleToggleHandsFreeLive()}
+            >
+              <Radio
+                className={`w-3.5 h-3.5 ${handsFreeActive ? 'animate-pulse' : ''}`}
+                aria-hidden="true"
+              />
+              <span>{handsFreeActive ? 'JARVIS Live On' : 'JARVIS Live'}</span>
+            </Button>
+
             {jarvisState === 'SPEAKING' && (
               <Button
                 type="button"
                 variant="secondary"
                 onClick={() => {
                   stopJarvisSpeaking();
+                  setActiveTtsBadge('');
                   setJarvisState('IDLE');
                 }}
               >
                 <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Stop Speaking</span>
+                <span>Stop</span>
               </Button>
             )}
 
@@ -693,24 +799,19 @@ export function PersonalAdminAiAgent({
             </Button>
 
             {config && (
-              <span
-                className={`px-2 py-1 rounded border text-[11px] font-mono font-bold ${
-                  config.revokedAt
-                    ? 'border-rose-300 text-rose-700 dark:border-rose-800 dark:text-rose-300'
-                    : config.paused
-                    ? 'border-amber-300 text-amber-800 dark:border-amber-800 dark:text-amber-300'
-                    : config.enabled
-                    ? 'border-emerald-300 text-emerald-800 dark:border-emerald-800 dark:text-emerald-300'
-                    : 'border-slate-300 text-slate-600'
-                }`}
-              >
+              <span className="text-[11px] font-mono text-slate-600 dark:text-slate-300 px-1.5">
                 {config.revokedAt
                   ? 'REVOKED'
                   : config.paused
                   ? 'PAUSED'
-                  : config.enabled
-                  ? 'AUTHORIZED · IST'
-                  : 'DISABLED'}
+                  : !config.enabled
+                  ? 'DISABLED'
+                  : config.autonomyMode === 'balanced_approval'
+                  ? 'Approval Mode'
+                  : config.autonomyMode === 'strict_review'
+                  ? 'Strict Review'
+                  : 'Full Auto · Safe Mode'}
+                {activeTtsBadge ? ` · ${activeTtsBadge}` : ''}
               </span>
             )}
 
@@ -901,15 +1002,29 @@ export function PersonalAdminAiAgent({
                           {typeof msg.latencyMs === 'number' && <span>· {msg.latencyMs}ms</span>}
                         </div>
                         {msg.role === 'assistant' && (
-                          <button
-                            type="button"
-                            onClick={() => speakTextWithState(msg.text, 'COMPLETED')}
-                            className="inline-flex items-center gap-1 underline cursor-pointer"
-                            aria-label="Speak this response"
-                          >
-                            <Volume2 className="w-3 h-3" aria-hidden="true" />
-                            <span>Speak</span>
-                          </button>
+                          <div className="flex items-center gap-2.5">
+                            {msg.revisionId && (
+                              <button
+                                type="button"
+                                disabled={busy}
+                                onClick={() => void handleRestoreRevision(msg.revisionId!)}
+                                className="inline-flex items-center gap-1 underline text-amber-700 dark:text-amber-400 cursor-pointer"
+                                aria-label="Undo this AI change"
+                              >
+                                <Undo2 className="w-3 h-3" aria-hidden="true" />
+                                <span>Undo</span>
+                              </button>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => speakTextWithState(msg.spokenText || msg.text, 'COMPLETED')}
+                              className="inline-flex items-center gap-1 underline cursor-pointer"
+                              aria-label="Speak this response"
+                            >
+                              <Volume2 className="w-3 h-3" aria-hidden="true" />
+                              <span>Speak</span>
+                            </button>
+                          </div>
                         )}
                       </div>
 
@@ -1143,16 +1258,17 @@ export function PersonalAdminAiAgent({
           config={config}
           telemetry={telemetry}
           supportedModels={supportedModels}
+          supportedTtsVoices={supportedTtsVoices}
           availableVoices={availableVoices}
           canConfigure={canConfigure}
           busy={busy}
           onSaveSettings={handleUpdateConfig}
           onTestProvider={handleTestProvider}
-          onSpeakSample={() =>
+          onSpeakSample={(draftVoice) =>
             speakTextWithState(
-              effectiveVoiceSettings.language === 'hi-IN'
-                ? 'नमस्ते, मैं विद्या एआई हूँ। सभी एडमिन कंट्रोल तैयार हैं।'
-                : 'Vidya AI App Operating System online and ready to execute authorized commands.',
+              draftVoice?.language === 'hi-IN'
+                ? 'Namaste Sir, main Vidya AI hoon. Sabhi admin controls bilkul ready hain.'
+                : 'At your service, Sir. Vidya AI voice and full admin controls are online.',
               'IDLE'
             )
           }

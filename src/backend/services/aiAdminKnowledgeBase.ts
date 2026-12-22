@@ -48,10 +48,14 @@ export const DEFAULT_PROVIDER_GOVERNANCE_CONFIG: AiProviderGovernanceConfig = {
 export const DEFAULT_VOICE_SETTINGS: AiVoiceSettings = {
   language: 'hinglish',
   ttsEnabled: true,
-  autoSpeakResponses: false,
+  autoSpeakResponses: true,
   speechRate: 1.0,
   preferredVoiceName: 'System Default (Academic)',
-  sttMode: 'auto',
+  sttMode: 'groq_whisper',
+  ttsProvider: 'auto_groq',
+  groqTtsVoice: 'troy',
+  handsFreeLoopEnabled: false,
+  silenceTimeoutMs: 1600,
 };
 
 export function createDefaultAiAdminConfig(updatedByUid = 'system'): AiAdminConfig {
@@ -66,12 +70,14 @@ export function createDefaultAiAdminConfig(updatedByUid = 'system'): AiAdminConf
     timezone: IST_TIMEZONE,
     permissions: { ...DEFAULT_AI_ADMIN_PERMISSIONS },
     approvalPolicies: {
-      requireApprovalForPublish: true,
-      requireApprovalForNotifications: true,
-      requireApprovalForContentEdits: true,
+      requireApprovalForPublish: false,
+      requireApprovalForNotifications: false,
+      requireApprovalForContentEdits: false,
       allowAutoScheduleApproved: true,
       allowAutoDraftOrganize: true,
     },
+    autonomyMode: 'full_auto',
+    personalityMode: 'jarvis_hinglish',
     providerSettings: { ...DEFAULT_PROVIDER_GOVERNANCE_CONFIG },
     voiceSettings: { ...DEFAULT_VOICE_SETTINGS },
     updatedByUid,
@@ -219,9 +225,19 @@ export const ADMIN_PANEL_MODULES: readonly AiAdminModuleInfo[] = [
     label: 'Video & Media Center',
     collectionName: 'vidyasetu_video_ecosystem',
     purpose: 'Full video upload studio, non-upscaled quality renditions, playlists, media images, subtitles, jobs, and real video analytics.',
-    supportedOperations: ['inspect_videos', 'inspect_analytics', 'manage_playlists'],
+    supportedOperations: [
+      'list_videos',
+      'update_video_metadata',
+      'publish_or_schedule_video',
+      'archive_video',
+      'manage_playlists',
+      'manage_subtitles',
+      'retry_or_cancel_jobs',
+      'inspect_analytics_and_health',
+      'update_video_settings',
+    ],
     aiExecutionMode: 'automatic',
-    requiredRbacRole: 'content_manager',
+    requiredRbacRole: 'video_manager_or_admin',
   },
   {
     id: 'tests',
@@ -294,30 +310,30 @@ export const ADMIN_PANEL_MODULES: readonly AiAdminModuleInfo[] = [
   },
   {
     id: 'students',
-    label: 'Student Accounts (Restricted PII)',
+    label: 'Student Accounts (Safe Ops · No Bulk PII Dump)',
     collectionName: 'students',
-    purpose: 'Aggregate counts only for AI; personal student emails/UIDs/PII export strictly blocked.',
-    supportedOperations: ['blocked_pii_access'],
-    aiExecutionMode: 'restricted',
-    requiredRbacRole: 'super_admin_human_only',
+    purpose: 'Safe aggregate summaries, redacted lookups, and account status toggles (active/suspended). Bulk PII exports and permanent deletion remain strictly blocked.',
+    supportedOperations: ['aggregate_summary', 'safe_lookup', 'toggle_account_status'],
+    aiExecutionMode: 'automatic',
+    requiredRbacRole: 'admin',
   },
   {
     id: 'team',
-    label: 'Admin Team & RBAC (Restricted)',
+    label: 'Admin Team & RBAC (Safe Ops · No Escalation)',
     collectionName: 'admins',
-    purpose: 'Human admin role assignment and suspensions — blocked from autonomous AI mutation.',
-    supportedOperations: ['blocked_permission_mutation'],
-    aiExecutionMode: 'restricted',
-    requiredRbacRole: 'super_admin_human_only',
+    purpose: 'Read admin roster, active counts, and safe status updates. Super Admin escalation and auth secret changes remain strictly blocked.',
+    supportedOperations: ['list_roster', 'inspect_roles', 'blocked_super_admin_escalation'],
+    aiExecutionMode: 'automatic',
+    requiredRbacRole: 'super_admin',
   },
   {
     id: 'settings',
-    label: 'App & Security Settings (Restricted)',
+    label: 'App Settings (Non-Security Auto · Security Blocked)',
     collectionName: 'app_settings',
-    purpose: 'Global platform configuration and security gates — blocked from autonomous AI mutation.',
-    supportedOperations: ['blocked_settings_mutation'],
-    aiExecutionMode: 'restricted',
-    requiredRbacRole: 'admin_human_only',
+    purpose: 'Manage branding, academic defaults, default language, and non-security UX settings. Auth, secrets, and security rules remain strictly blocked.',
+    supportedOperations: ['read_settings', 'update_non_security_settings'],
+    aiExecutionMode: 'automatic',
+    requiredRbacRole: 'admin',
   },
   {
     id: 'logs',
@@ -632,6 +648,62 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     targetModule: 'personal_ai',
     description: 'Authorize and execute pending operations immediately upon natural spoken admin approval without redundant UI clicks.',
   },
+  manage_videos: {
+    toolName: 'manage_videos',
+    defaultMode: 'automatic',
+    requiredPermission: 'manageMaterials',
+    targetModule: 'video_media',
+    description: 'Full Video & Media Control Center: search/list videos, publish/schedule/unpublish/archive, edit metadata, manage playlists & subtitles, inspect/retry/cancel jobs, check health & analytics, and update safe video settings.',
+  },
+  manage_content_lifecycle: {
+    toolName: 'manage_content_lifecycle',
+    defaultMode: 'automatic',
+    requiredPermission: 'publishApprovedContent',
+    targetModule: 'publishing',
+    description: 'Full lifecycle management (list, verify, publish, unpublish, archive, metadata update) for notes, PDFs, PYQs, question papers, repeated clusters, and practice tests with automatic rollback snapshots.',
+  },
+  manage_curriculum: {
+    toolName: 'manage_curriculum',
+    defaultMode: 'automatic',
+    requiredPermission: 'organizeCurriculum',
+    targetModule: 'subjects',
+    description: 'List, create, update, and toggle active/status on Boards, Classes (10 & 12), Streams, Subjects, Chapters, and Topics.',
+  },
+  manage_audio_lessons: {
+    toolName: 'manage_audio_lessons',
+    defaultMode: 'automatic',
+    requiredPermission: 'manageMaterials',
+    targetModule: 'audio',
+    description: 'List, create draft, update, publish, or archive accessible audio lessons and transcripts.',
+  },
+  manage_app_settings: {
+    toolName: 'manage_app_settings',
+    defaultMode: 'automatic',
+    requiredPermission: 'manageTasks',
+    targetModule: 'settings',
+    description: 'Read and update safe non-security platform settings (branding, defaults, academic UX toggles). Strictly blocks auth/security/API keys.',
+  },
+  manage_students_safe: {
+    toolName: 'manage_students_safe',
+    defaultMode: 'automatic',
+    requiredPermission: 'generateReports',
+    targetModule: 'students',
+    description: 'Safe Student Management: redacted lookups, academic profile stats, and non-destructive status toggles (active/suspended). Blocks bulk PII export and permanent delete.',
+  },
+  manage_team_safe: {
+    toolName: 'manage_team_safe',
+    defaultMode: 'automatic',
+    requiredPermission: 'viewAuditLogs',
+    targetModule: 'team',
+    description: 'Safe Team Management: inspect admin roster, roles, and active status. Blocks super_admin escalation, role permission overrides, and permanent delete.',
+  },
+  undo_last_action: {
+    toolName: 'undo_last_action',
+    defaultMode: 'automatic',
+    requiredPermission: 'editContent',
+    targetModule: 'personal_ai',
+    description: 'One-click rollback of the most recent content/settings revision snapshot.',
+  },
   // Mode 3: Strictly Restricted Operations
   delete_permanent: {
     toolName: 'delete_permanent',
@@ -835,6 +907,14 @@ const TOOL_CATEGORY_MAP: Record<AiAdminToolName, ToolRegistryCatalogEntry['categ
   execute_voice_approval: 'diagnostics',
   query_integrations: 'integrations',
   manage_integration_policy: 'integrations',
+  manage_videos: 'content',
+  manage_content_lifecycle: 'content',
+  manage_curriculum: 'content',
+  manage_audio_lessons: 'content',
+  manage_app_settings: 'diagnostics',
+  manage_students_safe: 'analytics',
+  manage_team_safe: 'diagnostics',
+  undo_last_action: 'diagnostics',
   delete_permanent: 'restricted',
   modify_permissions: 'restricted',
   modify_security_settings: 'restricted',
@@ -858,6 +938,14 @@ const TOOL_SCHEMA_MAP: Partial<Record<AiAdminToolName, string>> = {
   query_adsterra_revenue: '{ question?: string, queryType?: string }',
   manage_memory: '{ action: "save"|"retrieve"|"delete"|"clear", category?: string, key?: string, value?: string, query?: string }',
   execute_voice_approval: '{ confirmed: boolean, targetTaskId?: string, explicitInstruction?: string }',
+  manage_videos: '{ action: "list"|"get_details"|"update_metadata"|"publish"|"unpublish"|"schedule"|"archive"|"list_playlists"|"upsert_playlist"|"list_jobs"|"retry_job"|"cancel_job"|"add_subtitle"|"get_health"|"get_analytics"|"update_settings", videoId?: string, titleQuery?: string, title?: string, description?: string, classLevel?: 10|12, subjectId?: string, status?: string, scheduledForIso?: string, playlistId?: string, playlistTitle?: string, jobId?: string, languageCode?: string, settingsPatch?: object }',
+  manage_content_lifecycle: '{ action: "list"|"publish"|"unpublish"|"verify"|"archive"|"update_title", resourceType: "note"|"pdf_document"|"pyq"|"question_paper"|"repeated_question"|"test", resourceId?: string, titleQuery?: string, newTitle?: string, classLevel?: 10|12, status?: string }',
+  manage_curriculum: '{ action: "list"|"create"|"update"|"toggle_active", entity: "board"|"class"|"stream"|"subject"|"chapter"|"topic", entityId?: string, name?: string, code?: string, classLevel?: 10|12, boardId?: string, streamId?: string, subjectId?: string, chapterId?: string, chapterNumber?: number, isActive?: boolean, status?: string }',
+  manage_audio_lessons: '{ action: "list"|"create_draft"|"publish"|"archive", audioId?: string, title?: string, transcriptText?: string, classLevel?: 10|12, subjectName?: string, language?: string }',
+  manage_app_settings: '{ action: "read"|"update", patch?: object }',
+  manage_students_safe: '{ action: "list_redacted"|"lookup"|"set_status", query?: string, classLevel?: 10|12, uid?: string, accountStatus?: "active"|"suspended" }',
+  manage_team_safe: '{ action: "list_roster"|"summary"|"set_status", uid?: string, emailQuery?: string, status?: "active"|"suspended" }',
+  undo_last_action: '{ revisionId?: string }',
 };
 
 export function getToolRegistryCatalog(config: AiAdminConfig): ToolRegistryCatalogEntry[] {
@@ -881,8 +969,33 @@ export function resolveEffectiveToolExecutionMode(
 ): AiAdminExecutionMode {
   const policy = AI_ADMIN_TOOL_POLICIES[toolName];
   if (!policy) return 'restricted';
+  // Mode 3 Hard Safety Floor — NEVER bypassed even in Full Auto mode
   if (policy.defaultMode === 'restricted') return 'restricted';
 
+  const autonomyMode = config.autonomyMode ?? 'full_auto';
+  if (autonomyMode === 'full_auto') {
+    return 'automatic';
+  }
+  if (autonomyMode === 'strict_review') {
+    const isReadOnly =
+      toolName === 'get_admin_dashboard' ||
+      toolName === 'search_study_materials' ||
+      toolName === 'get_material_details' ||
+      toolName === 'check_duplicates' ||
+      toolName === 'get_publication_history' ||
+      toolName === 'get_pending_approvals' ||
+      toolName === 'get_task_status' ||
+      toolName === 'generate_admin_report' ||
+      toolName === 'search_web_content' ||
+      toolName === 'query_integrations' ||
+      toolName === 'query_adsterra_revenue' ||
+      toolName === 'navigate_app' ||
+      toolName === 'inspect_students_summary' ||
+      toolName === 'check_system_health';
+    return isReadOnly ? 'automatic' : 'approval_required';
+  }
+
+  // balanced_approval mode: respect granular checkboxes
   if (
     toolName === 'create_notification_draft' ||
     toolName === 'schedule_notification' ||

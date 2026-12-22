@@ -44,6 +44,12 @@ export type AiJarvisState =
   | 'COMPLETED'
   | 'ERROR';
 
+export type AiAutonomyMode = 'full_auto' | 'balanced_approval' | 'strict_review';
+
+export type AiPersonalityMode = 'jarvis_hinglish' | 'executive_english' | 'friendly_hindi';
+
+export type AiTtsProviderMode = 'auto_groq' | 'groq_orpheus' | 'browser';
+
 export type AiVoiceLanguageMode = 'en-IN' | 'hi-IN' | 'hinglish';
 
 export interface AiVoiceSettings {
@@ -53,6 +59,10 @@ export interface AiVoiceSettings {
   speechRate: number;
   preferredVoiceName: string;
   sttMode: 'auto' | 'browser' | 'groq_whisper';
+  ttsProvider?: AiTtsProviderMode;
+  groqTtsVoice?: string;
+  handsFreeLoopEnabled?: boolean;
+  silenceTimeoutMs?: number;
 }
 
 export interface AiProviderGovernanceConfig {
@@ -90,6 +100,8 @@ export interface AiProviderTelemetrySnapshot {
   totalCompletionTokens: number;
   totalTokens: number;
   voiceTranscriptionsCount: number;
+  ttsSynthesesCount?: number;
+  ttsFallbackCount?: number;
   lastSuccessAt?: string;
   lastErrorAt?: string;
   lastErrorMessage?: string;
@@ -107,6 +119,8 @@ export interface AiAdminConfig {
   timezone: 'Asia/Kolkata';
   permissions: AiAdminPermissions;
   approvalPolicies: AiAdminApprovalPolicies;
+  autonomyMode?: AiAutonomyMode;
+  personalityMode?: AiPersonalityMode;
   providerSettings?: AiProviderGovernanceConfig;
   voiceSettings?: AiVoiceSettings;
   updatedByUid: string;
@@ -288,6 +302,14 @@ export type AiAdminToolName =
   | 'check_system_health'
   | 'manage_memory'
   | 'execute_voice_approval'
+  | 'manage_videos'
+  | 'manage_content_lifecycle'
+  | 'manage_curriculum'
+  | 'manage_audio_lessons'
+  | 'manage_app_settings'
+  | 'manage_students_safe'
+  | 'manage_team_safe'
+  | 'undo_last_action'
   | 'delete_permanent'
   | 'modify_permissions'
   | 'modify_security_settings'
@@ -382,6 +404,8 @@ export interface AiAdminChatMessage {
   approvalCard?: AiAdminPendingApprovalPreview;
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
+  spokenText?: string;
+  revisionId?: string;
   modelUsed?: string;
   latencyMs?: number;
   tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number };
@@ -446,6 +470,8 @@ export interface AiAdminChatResponse {
   taskCreated?: AiAdminTask;
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
+  spokenText?: string;
+  revisionId?: string;
   providerUsed?: 'groq' | 'gemini' | 'deterministic';
   modelUsed?: string;
   latencyMs?: number;
