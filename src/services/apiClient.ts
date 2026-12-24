@@ -2624,12 +2624,13 @@ export async function fetchAiAdminOverview(
 export async function sendAiAdminChatCommand(
   token: string,
   instruction: string,
-  conversationId?: string
+  conversationId?: string,
+  screenContext?: import('../shared/types/aiAdmin.ts').AiScreenContext
 ): Promise<AiAdminChatResponse> {
   return apiJson('/api/admin/ai-manager/chat', {
     method: 'POST',
     headers: authHeaders(token),
-    body: JSON.stringify({ instruction, conversationId }),
+    body: JSON.stringify({ instruction, conversationId, screenContext }),
   });
 }
 

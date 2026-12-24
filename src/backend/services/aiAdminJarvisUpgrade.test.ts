@@ -38,12 +38,21 @@ import {
 } from './jarvisGeminiTts.ts';
 import { selectBestSpeechVoice } from '../../shared/domain/speechPreparation.ts';
 import {
+  __resetSarvamCircuitForTests,
+  classifySarvamError,
+  getSarvamTtsCircuitStatus,
+  resolveSarvamSpeaker,
+  synthesizeSpeechWithSarvam,
+  tripSarvamTtsCircuit,
+} from './sarvamTtsService.ts';
+import {
   convertHinglishToSpokenHindi,
   hasRomanizedHinglishCues,
   resolveJarvisVoiceProfile,
 } from '../../shared/domain/jarvisVoiceProfiles.ts';
 
 const ORIGINAL_GROQ_KEY = process.env.GROQ_API_KEY;
+const ORIGINAL_SARVAM_KEY = process.env.SARVAM_API_KEY;
 
 const SAMPLE_CURRICULUM: Partial<CurriculumSnapshot> = {
   boards: [
@@ -116,6 +125,7 @@ describe('VIDYA AI JARVIS Upgrade', () => {
     __resetVideoStoreForTests();
     __resetGroqTelemetryForTests();
     __resetGeminiCircuitsForTests();
+    __resetSarvamCircuitForTests();
   });
 
   afterEach(() => {
@@ -123,6 +133,11 @@ describe('VIDYA AI JARVIS Upgrade', () => {
       delete process.env.GROQ_API_KEY;
     } else {
       process.env.GROQ_API_KEY = ORIGINAL_GROQ_KEY;
+    }
+    if (ORIGINAL_SARVAM_KEY === undefined) {
+      delete process.env.SARVAM_API_KEY;
+    } else {
+      process.env.SARVAM_API_KEY = ORIGINAL_SARVAM_KEY;
     }
   });
 
@@ -488,4 +503,195 @@ describe('VIDYA AI JARVIS Upgrade', () => {
     assert.equal(groqOut.ok, true);
     assert.equal(groqCapture.body?.voice, 'diana');
   });
+
+  it('synthesizes Hindi/Hinglish speech via Sarvam AI Bulbul with speaker mapping, retry, and circuit breaker', async () => {
+    delete process.env.SARVAM_API_KEY;
+    const missing = await synthesizeSpeechWithSarvam({ text: 'Ji Sir, ready hoon.' });
+    assert.equal(missing.ok, false);
+    if (!missing.ok) {
+      assert.equal(missing.code, 'AI_CONFIG_MISSING');
+    }
+
+    assert.equal(resolveSarvamSpeaker('hindi_female_swara', 'bulbul:v3'), 'kavya');
+    assert.equal(resolveSarvamSpeaker('smart_female_aoede', 'bulbul:v3'), 'ishita');
+    assert.equal(resolveSarvamSpeaker('hindi_male_charon', 'bulbul:v3'), 'shubh');
+    assert.equal(resolveSarvamSpeaker('jarvis_male_orus', 'bulbul:v3'), 'dev');
+
+    process.env.SARVAM_API_KEY = 'sk_sarvam_test_key';
+    const fakeWavBase64 = Buffer.concat([Buffer.from('RIFF0000WAVEfmt '), Buffer.alloc(128, 7)]).toString('base64');
+
+    const sentCalls: Array<{ url: string; headers: Record<string, string>; body: Record<string, unknown> }> = [];
+    const okOut = await synthesizeSpeechWithSarvam({
+      text: 'Ji Sir, Video Center khol diya hai.',
+      voice: 'hindi_female_swara',
+      languageHint: 'hinglish',
+      fetchImpl: async (url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        const headers = (init?.headers ?? {}) as Record<string, string>;
+        sentCalls.push({ url: String(url), headers, body });
+        return new Response(JSON.stringify({ request_id: 'req_1', audios: [fakeWavBase64] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      },
+    });
+    assert.equal(okOut.ok, true);
+    if (okOut.ok) {
+      assert.equal(okOut.voice, 'kavya');
+      assert.equal(okOut.mimeType, 'audio/wav');
+      assert.ok(okOut.audioBuffer.length > 64);
+    }
+    assert.equal(sentCalls[0]?.headers['api-subscription-key'], 'sk_sarvam_test_key');
+    assert.equal(sentCalls[0]?.body.model, 'bulbul:v3');
+    assert.equal(sentCalls[0]?.body.speaker, 'kavya');
+    assert.ok(containsDevanagariScript(String(sentCalls[0]?.body.text ?? '')));
+
+    // Parameter name fallback retry (target_language_code -> language_code)
+    let retryCount = 0;
+    const retryOut = await synthesizeSpeechWithSarvam({
+      text: 'Namaste Sir',
+      voice: 'hindi_male_charon',
+      fetchImpl: async (_url, init) => {
+        retryCount += 1;
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        if (retryCount === 1) {
+          return new Response(JSON.stringify({ message: 'Unknown field target_language_code' }), { status: 400 });
+        }
+        assert.equal(body.language_code, 'hi-IN');
+        assert.equal(body.target_language_code, undefined);
+        return new Response(JSON.stringify({ audios: [fakeWavBase64] }), { status: 200 });
+      },
+    });
+    assert.equal(retryOut.ok, true);
+    assert.equal(retryCount, 2);
+
+    // Circuit breaker classification on 401/402/429
+    const creditErr = classifySarvamError(402, 'Insufficient credits balance');
+    assert.equal(creditErr.code, 'AI_BILLING_REQUIRED');
+    assert.equal(creditErr.shouldTripCircuit, true);
+
+    tripSarvamTtsCircuit(creditErr.code, creditErr.reason);
+    assert.equal(getSarvamTtsCircuitStatus().open, true);
+  });
+
+  it('parses deterministic on-screen actions safely and blocks destructive UI click targets', async () => {
+    const { parseDeterministicScreenActions, sanitizeAiScreenActions } = await import(
+      '../../shared/domain/jarvisScreenActions'
+    );
+
+    const screenCtx = {
+      currentView: 'admin' as const,
+      activeModule: 'notes',
+      activeModuleLabel: 'Notes & PDF/DOCX',
+      visibleControls: ['Add Material', 'Delete Material', 'Revoke Key', 'Export CSV'],
+      visibleInputs: ['Material Title', 'Search notes'],
+    };
+
+    const darkRes = parseDeterministicScreenActions('Dark mode on karo', screenCtx);
+    assert.equal(darkRes?.actions[0]?.type, 'set_theme');
+    assert.equal(darkRes?.actions[0]?.value, 'dark');
+
+    const contrastRes = parseDeterministicScreenActions('High contrast on karo', screenCtx);
+    assert.equal(contrastRes?.actions[0]?.type, 'toggle_high_contrast');
+    assert.equal(contrastRes?.actions[0]?.value, true);
+
+    const scaleRes = parseDeterministicScreenActions('Font bada karo', screenCtx);
+    assert.equal(scaleRes?.actions[0]?.type, 'set_text_scale');
+    assert.equal(scaleRes?.actions[0]?.value, 'large');
+
+    const scrollRes = parseDeterministicScreenActions('Niche scroll karo', screenCtx);
+    assert.equal(scrollRes?.actions[0]?.type, 'scroll');
+    assert.equal(scrollRes?.actions[0]?.direction, 'down');
+
+    const refreshRes = parseDeterministicScreenActions('Screen refresh karo', screenCtx);
+    assert.equal(refreshRes?.actions[0]?.type, 'refresh_data');
+
+    const tabRes = parseDeterministicScreenActions('Diagnostics tab kholo', screenCtx);
+    assert.equal(tabRes?.actions[0]?.type, 'switch_ai_tab');
+    assert.equal(tabRes?.actions[0]?.value, 'diagnostics');
+
+    const fillRes = parseDeterministicScreenActions('Title mein Electrostatics Notes bharo', screenCtx);
+    assert.equal(fillRes?.actions[0]?.type, 'fill_field');
+    assert.equal(fillRes?.actions[0]?.target, 'title');
+    assert.equal(fillRes?.actions[0]?.value, 'Electrostatics Notes');
+
+    const safeClick = parseDeterministicScreenActions('Add Material click karo', screenCtx);
+    assert.equal(safeClick?.actions[0]?.type, 'click_control');
+    assert.equal(safeClick?.actions[0]?.target, 'Add Material');
+
+    const blockedDelete = parseDeterministicScreenActions('Delete Material click karo', screenCtx);
+    assert.equal(blockedDelete?.actions.some((a) => a.type === 'click_control') ?? false, false);
+
+    const sanitized = sanitizeAiScreenActions([
+      { type: 'click_control', label: 'Revoke', target: 'Revoke Key' },
+      { type: 'click_control', label: 'Export', target: 'Export CSV' },
+      { type: 'set_theme', label: 'Light Mode', value: 'light' },
+    ]);
+    assert.equal(sanitized.length, 2);
+    assert.equal(sanitized[0]?.target, 'Export CSV');
+    assert.equal(sanitized[1]?.type, 'set_theme');
+  });
+
+  it('executes screen actions, extended module navigation, and clean Hinglish fallback inside processAdminAiChatCommand', async () => {
+    const screenCtx = {
+      currentView: 'admin' as const,
+      activeModule: 'notes',
+      activeModuleLabel: 'Notes & PDF/DOCX',
+      visibleControls: ['Publish All Drafts'],
+      visibleInputs: ['Search notes'],
+    };
+
+    const themeRes = await processAdminAiChatCommand({
+      instruction: 'Dark mode on karo',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.equal(themeRes.jarvisState, 'COMPLETED');
+    assert.equal(themeRes.uiActions?.[0]?.type, 'set_theme');
+    assert.equal(themeRes.uiActions?.[0]?.value, 'dark');
+
+    const videoNav = await processAdminAiChatCommand({
+      instruction: 'Video Library kholo',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.equal(videoNav.navigationIntent?.moduleId, 'video_media');
+
+    const boardNav = await processAdminAiChatCommand({
+      instruction: 'Board Manage dikha do',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.equal(boardNav.navigationIntent?.moduleId, 'boards');
+
+    const ackRes = await processAdminAiChatCommand({
+      instruction: 'Shukriya Jarvis',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.equal(ackRes.toolExecuted, undefined);
+    assert.ok(ackRes.reply.toLowerCase().includes('sir'));
+
+    const unknownRes = await processAdminAiChatCommand({
+      instruction: 'xyzqwerty unknown command',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.notEqual(unknownRes.toolExecuted, 'get_admin_dashboard');
+    assert.ok(unknownRes.reply.includes('Notes & PDF/DOCX'));
+
+    const createRes = await processAdminAiChatCommand({
+      instruction: 'Class 12 Physics Electrostatics note draft banao',
+      disableLiveLlm: true,
+      screenContext: screenCtx,
+      ctx: CTX,
+    });
+    assert.equal(createRes.refreshRequired, true);
+  });
 });
+

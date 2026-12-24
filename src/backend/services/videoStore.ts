@@ -8,6 +8,7 @@
  */
 
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
 import { ALLOWED_ADMIN_ROLES } from '../../shared/domain/rbac.ts';
@@ -216,7 +217,12 @@ export function createDefaultVideoSystemSettings(): VideoSystemSettings {
   };
 }
 
-const STORE_FILE_PATH = path.resolve(process.cwd(), 'data', 'vidyasetu-video-ecosystem.json');
+const IS_SERVERLESS_RUNTIME = Boolean(
+  process.env.VERCEL || process.env.AWS_LAMBDA_FUNCTION_NAME
+);
+const STORE_FILE_PATH = IS_SERVERLESS_RUNTIME
+  ? path.join(os.tmpdir(), 'vidyasetu-video-ecosystem.json')
+  : path.resolve(process.cwd(), 'data', 'vidyasetu-video-ecosystem.json');
 
 let loaded = false;
 let state: VideoEcosystemStoreState = {

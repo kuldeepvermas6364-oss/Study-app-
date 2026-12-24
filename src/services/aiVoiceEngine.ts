@@ -137,7 +137,7 @@ function containsDevanagari(text: string): boolean {
   return /[\u0900-\u097F]/.test(text);
 }
 
-export type JarvisVoiceProviderUsed = 'gemini_tts' | 'groq_orpheus' | 'browser';
+export type JarvisVoiceProviderUsed = 'sarvam_bulbul' | 'gemini_tts' | 'groq_orpheus' | 'browser';
 
 let cloudTtsBackoffUntilMs = 0;
 let lastCloudTtsFallbackReason = '';
@@ -269,7 +269,11 @@ export async function speakJarvisResponse(params: {
       if (ttsRes.ok) {
         resetJarvisCloudTtsBackoff();
         const providerUsed: JarvisVoiceProviderUsed =
-          ttsRes.provider === 'gemini_tts' ? 'gemini_tts' : 'groq_orpheus';
+          ttsRes.provider === 'sarvam_bulbul'
+            ? 'sarvam_bulbul'
+            : ttsRes.provider === 'gemini_tts'
+            ? 'gemini_tts'
+            : 'groq_orpheus';
         lastVoiceProviderUsed = providerUsed;
         const url = URL.createObjectURL(ttsRes.audioBlob);
         activeAudioObjectUrl = url;

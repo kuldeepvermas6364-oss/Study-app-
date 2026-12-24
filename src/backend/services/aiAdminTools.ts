@@ -94,6 +94,11 @@ import {
 } from './notificationsStore.ts';
 import { getAdsterraSnapshotForAi } from './adsterraService.ts';
 import { computeCtr } from '../../shared/domain/adsterra.ts';
+import {
+  DEFAULT_SARVAM_TTS_MODEL,
+  getSarvamTtsCircuitStatus,
+  isSarvamConfigured,
+} from './sarvamTtsService.ts';
 
 export interface CurriculumSnapshot {
   boards: EducationBoard[];
@@ -2556,26 +2561,41 @@ export async function toolNavigateApp(
     const aliasChecks: Array<{ screenId: string; re: RegExp }> = [
       { screenId: 'integration_cloud_sql', re: /\bcloud\s*sql\b|\bpostgres\b/i },
       { screenId: 'integration_google_keep', re: /\bgoogle\s*keep\b/i },
-      { screenId: 'student_audio', re: /\baudio\s*(mode|dashboard|workspace)\b/i },
+      { screenId: 'student_audio', re: /\baudio\s*(mode|dashboard|workspace|player)\b/i },
       { screenId: 'student_study_material', re: /\bstudy\s*material\b|\bstudent\s*notes\b/i },
       { screenId: 'student_pyq', re: /\bstudent\s*pyq\b|\bpyq\s*explorer\b/i },
       { screenId: 'student_tests', re: /\bstudent\s*tests?\b|\bonline\s*test\b/i },
-      { screenId: 'student_scanner', re: /\bscanner\b|\bscan\b|\bocr\b/i },
+      { screenId: 'student_scanner', re: /\bscanner\b|\bscan\b/i },
       { screenId: 'student_ai_teacher', re: /\bai\s*teacher\b|\btutor\b/i },
-      { screenId: 'student_profile', re: /\bstudent\s*profile\b|\bprofile\b/i },
-      { screenId: 'student_normal', re: /\bstudent\s*(mode|dashboard|workspace)\b|\bnormal\s*mode\b/i },
+      { screenId: 'student_profile', re: /\bstudent\s*profile\b/i },
+      { screenId: 'student_normal', re: /\bstudent\s*(mode|dashboard|workspace|view)\b|\bnormal\s*mode\b/i },
       { screenId: 'student_landing', re: /\blanding\b|\bwelcome\b/i },
+      { screenId: 'admin_video_media', re: /\bvideo|\bmedia\s*center\b|\bplaylist|\blecture\s*video/i },
+      { screenId: 'admin_audio', re: /\baudio\s*(lessons?|content|manager)\b|\bpodcast/i },
+      { screenId: 'admin_personal_ai', re: /\bpersonal\s*(admin\s*)?ai\b|\bjarvis\s*console\b|\bvidya\s*ai\s*console\b/i },
+      { screenId: 'admin_ai_management', re: /\bai\s*management\b|\bteacher\s*ai\s*manager/i },
+      { screenId: 'admin_adsterra_revenue', re: /\badsterra|\brevenue|\bmonetization|\bearning|\bkamai\b/i },
       { screenId: 'admin_integrations', re: /\bintegration/i },
+      { screenId: 'admin_boards', re: /\bboards?\b/i },
+      { screenId: 'admin_classes', re: /\bclasses\b|\bclass\s*manager/i },
+      { screenId: 'admin_streams', re: /\bstreams?\b/i },
+      { screenId: 'admin_subjects', re: /\bsubjects?\b/i },
+      { screenId: 'admin_chapters', re: /\bchapters?\b/i },
+      { screenId: 'admin_topics', re: /\btopics?\b/i },
       { screenId: 'admin_notes', re: /\bnotes?\s*manager\b|\bnotes?\b/i },
-      { screenId: 'admin_pdf_docs', re: /\bpdf/i },
-      { screenId: 'admin_pyqs', re: /\bpyq\s*manager\b|\bpyq/i },
+      { screenId: 'admin_pdf_docs', re: /\bpdf|\bocr\b/i },
+      { screenId: 'admin_pyqs', re: /\bpyq\s*manager\b|\bpyqs?\b/i },
+      { screenId: 'admin_papers', re: /\bquestion\s*papers?\b|\bpapers?\b/i },
+      { screenId: 'admin_repeated', re: /\brepeated/i },
       { screenId: 'admin_tests', re: /\bpractice\s*tests?\b|\btests?\s*manager\b|\bquiz|\btests?\b/i },
       { screenId: 'admin_announcements', re: /\bnotification|\bannouncement|\balert/i },
-      { screenId: 'admin_publishing', re: /\bpublish|\bverification\b/i },
-      { screenId: 'admin_overview', re: /\boverview\b|\badmin\s*dashboard\b|\bhome\b/i },
-      { screenId: 'admin_settings', re: /\bsettings\b/i },
-      { screenId: 'admin_logs', re: /\baudit\b|\blogs?\b/i },
+      { screenId: 'admin_assets', re: /\bassets?\b|\bfile\s*storage\b|\buploads?\b/i },
+      { screenId: 'admin_publishing', re: /\bpublish|\bverification\b|\bqc\b/i },
       { screenId: 'admin_students', re: /\bstudent\s*(directory|registry|roster|accounts)\b|\bstudents?\b/i },
+      { screenId: 'admin_team', re: /\bteam\b|\badmin\s*roles?\b|\broles?\b/i },
+      { screenId: 'admin_overview', re: /\boverview\b|\badmin\s*dashboard\b|\bdashboard\b|\bhome\b/i },
+      { screenId: 'admin_settings', re: /\bsettings?\b/i },
+      { screenId: 'admin_logs', re: /\baudit\b|\blogs?\b|\bactivity\b/i },
     ];
     const hit = aliasChecks.find((a) => a.re.test(params.destination || ''));
     if (hit) {
@@ -2584,6 +2604,7 @@ export async function toolNavigateApp(
       matchedScreen = VIDYASETU_APP_SCREENS.find(
         (s) =>
           normalizeTextForSimilarity(s.label).includes(dest) ||
+          dest.includes(normalizeTextForSimilarity(s.label)) ||
           normalizeTextForSimilarity(s.id).includes(dest)
       );
     }
@@ -3111,6 +3132,15 @@ export async function toolCheckSystemHealth(
     ? 'error'
     : 'healthy';
 
+  const sarvamConfigured = isSarvamConfigured();
+  const sarvamModel = process.env.SARVAM_TTS_MODEL?.trim() || DEFAULT_SARVAM_TTS_MODEL;
+  const sarvamCircuit = getSarvamTtsCircuitStatus(now.getTime());
+  const sarvamStatus: 'healthy' | 'unconfigured' | 'degraded' = !sarvamConfigured
+    ? 'unconfigured'
+    : sarvamCircuit.open
+    ? 'degraded'
+    : 'healthy';
+
   const overallStatus: 'healthy' | 'degraded' | 'attention_required' =
     groqStatus === 'error' || firestoreStatus === 'degraded' || failedTasks.length > 0
       ? 'attention_required'
@@ -3128,6 +3158,16 @@ export async function toolCheckSystemHealth(
         : groqTelemetry.configured
         ? `Configured (${groqTelemetry.activeModel}; ${groqTelemetry.totalRequests} requests, ${groqTelemetry.failedRequests} failed, avg ${groqTelemetry.avgLatencyMs}ms).`
         : 'GROQ_API_KEY missing in server environment.',
+    },
+    {
+      id: 'sarvam_voice',
+      label: 'Sarvam AI Hindi/Hinglish Voice',
+      status: sarvamStatus,
+      detail: !sarvamConfigured
+        ? `SARVAM_API_KEY not set (model default: ${sarvamModel}).`
+        : sarvamCircuit.open
+        ? `Cooldown active (${sarvamCircuit.code || 'CIRCUIT_OPEN'}): ${sarvamCircuit.reason}`
+        : `Configured (${sarvamModel}) with automatic browser neural voice fallback.`,
     },
     {
       id: 'firestore',

@@ -5,7 +5,8 @@
   "outputDirectory": "dist",
   "functions": {
     "api/index.ts": {
-      "includeFiles": "firebase-applet-config.json"
+      "includeFiles": "firebase-applet-config.json",
+      "maxDuration": 60
     }
   },
   "rewrites": [
@@ -14,7 +15,7 @@
       "destination": "/api/index"
     },
     {
-      "source": "/((?!api/|assets/|src/).*)",
+      "source": "/((?!api/|assets/|src/|manifest\\.webmanifest|sw\\.js|workbox-|favicon|robots\\.txt|.*\\..*).*)",
       "destination": "/index.html"
     }
   ],

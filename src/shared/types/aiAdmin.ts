@@ -78,7 +78,7 @@ export interface AiErrorLogEntry {
   id: string;
   timestamp: string;
   istTimestamp: string;
-  source: 'groq' | 'gemini' | 'whisper' | 'tool' | 'scheduler' | 'system';
+  source: 'groq' | 'gemini' | 'sarvam' | 'whisper' | 'tool' | 'scheduler' | 'system';
   code: string;
   message: string;
   model?: string;
@@ -297,6 +297,7 @@ export type AiAdminToolName =
   | 'manage_integration_policy'
   | 'query_adsterra_revenue'
   | 'navigate_app'
+  | 'control_screen'
   | 'manage_tests'
   | 'inspect_students_summary'
   | 'check_system_health'
@@ -344,6 +345,38 @@ export interface AiNavigationIntent {
   filterSubject?: string;
   filterSearchQuery?: string;
   label: string;
+}
+
+export interface AiScreenContext {
+  activeModule?: string;
+  activeModuleLabel?: string;
+  currentView?: 'landing' | 'normal' | 'audio' | 'admin' | 'admin-login';
+  theme?: 'light' | 'dark';
+  textScale?: 'standard' | 'large' | 'xlarge';
+  highContrast?: boolean;
+  visibleControls?: string[];
+  visibleInputs?: string[];
+}
+
+export type AiScreenActionType =
+  | 'set_theme'
+  | 'set_text_scale'
+  | 'toggle_high_contrast'
+  | 'scroll'
+  | 'refresh_data'
+  | 'switch_ai_tab'
+  | 'apply_filter'
+  | 'fill_field'
+  | 'click_control';
+
+export interface AiScreenAction {
+  id: string;
+  type: AiScreenActionType;
+  label: string;
+  value?: string | number | boolean;
+  target?: string;
+  direction?: 'up' | 'down' | 'top' | 'bottom';
+  delayMs?: number;
 }
 
 export interface AiAdminDashboardIntelligence {
@@ -401,6 +434,8 @@ export interface AiAdminChatMessage {
   jarvisState?: AiJarvisState;
   executionSteps?: AiExecutionStep[];
   navigationIntent?: AiNavigationIntent;
+  uiActions?: AiScreenAction[];
+  refreshRequired?: boolean;
   approvalCard?: AiAdminPendingApprovalPreview;
   structuredData?: Record<string, unknown>;
   missingFieldsPrompt?: string[];
@@ -464,6 +499,8 @@ export interface AiAdminChatResponse {
   jarvisState: AiJarvisState;
   executionSteps?: AiExecutionStep[];
   navigationIntent?: AiNavigationIntent;
+  uiActions?: AiScreenAction[];
+  refreshRequired?: boolean;
   toolExecuted?: string;
   executionMode?: AiAdminExecutionMode;
   approvalCard?: AiAdminPendingApprovalPreview;

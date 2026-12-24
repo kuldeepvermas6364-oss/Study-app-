@@ -884,6 +884,17 @@ export default function App() {
         {currentView === 'admin' && (
           <AdminPanel
             highContrast={prefs.highContrastBorders}
+            theme={prefs.theme}
+            textScale={prefs.textScale}
+            onSetTheme={handleThemeChange}
+            onSetTextScale={handleTextScaleChange}
+            onToggleHighContrast={(next) => {
+              setPrefs((prev) => {
+                const resolved = typeof next === 'boolean' ? next : !prev.highContrastBorders;
+                announce(`High-contrast borders turned ${resolved ? 'on' : 'off'}.`, 'navigation');
+                return { ...prev, highContrastBorders: resolved };
+              });
+            }}
             onAnnounce={(msg) => announce(msg, 'navigation')}
             onReturnStudent={() => handleNavigate('normal')}
             onOpenStudentWorkspace={({ view, section, filterClassLevel }) => {

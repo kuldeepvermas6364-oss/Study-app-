@@ -35,6 +35,7 @@ import type { AdminRole, PracticeTest } from '../../shared/types/academic.ts';
 import type {
   AiAdminAuditLogEntry,
   AiAdminChatMessage,
+  AiAdminChatResponse,
   AiAdminConfig,
   AiAdminDashboardIntelligence,
   AiAdminMemoryState,
@@ -46,6 +47,7 @@ import type {
   AiMemoryCategory,
   AiNavigationIntent,
   AiProviderTelemetrySnapshot,
+  AiScreenContext,
   AiVoiceSettings,
   ContentRevisionRecord,
   ToolRegistryCatalogEntry,
@@ -91,6 +93,7 @@ import {
   stopJarvisSpeaking,
   subscribeJarvisVoices,
 } from '../../services/aiVoiceEngine.ts';
+import { collectJarvisScreenContext } from '../../services/jarvisScreenController.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import type { ContentDataBundle } from './AdminContentManagers.tsx';
@@ -113,6 +116,10 @@ interface PersonalAdminAiAgentProps {
   tests?: PracticeTest[];
   onRefresh: () => Promise<void>;
   onFeedback: (msg: string, isError?: boolean) => void;
+  screenContextMeta?: Omit<AiScreenContext, 'visibleControls' | 'visibleInputs'>;
+  requestedTab?: string;
+  onConsumeRequestedTab?: () => void;
+  onAiCommandExecuted?: (res: AiAdminChatResponse, autoNavigate?: boolean) => void;
   onNavigateIntent?: (intent: AiNavigationIntent) => void;
 }
 
@@ -128,14 +135,14 @@ type WorkspaceTab =
   | 'controls';
 
 const QUICK_ADMIN_PROMPTS = [
+  'Notes kholo (Class 12 Physics)',
   'Video & Media health aur failed jobs dikhao',
+  'Dark mode on karo',
   'Draft notes aur pending PYQs list karo',
   'Check system health & Groq status',
   'Student summary dikhao (Class 10 vs 12)',
   'Last AI action undo karo',
-  'Team roster dikhao',
-  'Show daily admin report',
-  'Open Video & Media Control Center',
+  'Page niche scroll karo',
 ];
 
 const DEFAULT_VOICE: AiVoiceSettings = {
@@ -158,6 +165,10 @@ export function PersonalAdminAiAgent({
   tests = [],
   onRefresh,
   onFeedback,
+  screenContextMeta,
+  requestedTab,
+  onConsumeRequestedTab,
+  onAiCommandExecuted,
   onNavigateIntent,
 }: PersonalAdminAiAgentProps) {
   const [activeTab, setActiveTab] = useState<WorkspaceTab>('command');
@@ -223,10 +234,18 @@ export function PersonalAdminAiAgent({
   const chatScrollEndRef = useRef<HTMLDivElement | null>(null);
   const autoNavRef = useRef(true);
   autoNavRef.current = autoNavigateEnabled;
+  const handoffNavigatingRef = useRef(false);
 
   useEffect(() => {
     chatScrollEndRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
   }, [chatMessages.length, busy]);
+
+  useEffect(() => {
+    if (requestedTab) {
+      setActiveTab(requestedTab as WorkspaceTab);
+      onConsumeRequestedTab?.();
+    }
+  }, [onConsumeRequestedTab, requestedTab]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -240,7 +259,10 @@ export function PersonalAdminAiAgent({
       unsub();
       unsubProfile();
       stopAllJarvisListening();
-      stopJarvisSpeaking();
+      if (!handoffNavigatingRef.current) {
+        stopJarvisSpeaking();
+      }
+      handoffNavigatingRef.current = false;
     };
   }, []);
 
@@ -324,7 +346,9 @@ export function PersonalAdminAiAgent({
         onStart: (providerUsed) => {
           setJarvisState('SPEAKING');
           setActiveTtsBadge(
-            providerUsed === 'gemini_tts'
+            providerUsed === 'sarvam_bulbul'
+              ? 'Sarvam AI Hindi'
+              : providerUsed === 'gemini_tts'
               ? 'Gemini Studio Voice'
               : providerUsed === 'groq_orpheus'
               ? 'Groq Orpheus'
@@ -412,10 +436,18 @@ export function PersonalAdminAiAgent({
       const planningTimer = setTimeout(() => {
         if (mountedRef.current) setJarvisState('PLANNING');
       }, 220);
+      const liveScreenContext = collectJarvisScreenContext(
+        screenContextMeta || {
+          activeModule: 'personal_ai',
+          activeModuleLabel: 'Personal Admin AI',
+          currentView: 'admin',
+        }
+      );
       const res = await sendAiAdminChatCommand(
         token,
         q,
-        activeConversationId ?? undefined
+        activeConversationId ?? undefined,
+        liveScreenContext
       );
       clearTimeout(planningTimer);
       setActiveConversationId(res.conversationId);
@@ -438,15 +470,20 @@ export function PersonalAdminAiAgent({
         }, 450);
       }
 
-      // Actually execute screen navigation automatically (floating HUD keeps VIDYA AI live!)
-      if (res.navigationIntent && onNavigateIntent && autoNavRef.current) {
+      if (res.navigationIntent && autoNavRef.current) {
+        handoffNavigatingRef.current = true;
+      }
+
+      if (onAiCommandExecuted) {
+        onAiCommandExecuted(res, autoNavRef.current);
+      } else if (res.navigationIntent && onNavigateIntent && autoNavRef.current) {
         onFeedback(`VIDYA AI opening ${res.navigationIntent.label}...`);
         const navTarget = res.navigationIntent;
         setTimeout(() => {
           if (mountedRef.current) {
             onNavigateIntent(navTarget);
           }
-        }, 420);
+        }, 320);
       } else if (res.navigationIntent && onNavigateIntent) {
         onFeedback(
           `${res.navigationIntent.label} ready — click "Open ${res.navigationIntent.label}" to jump straight there.`
@@ -1204,7 +1241,14 @@ export function PersonalAdminAiAgent({
                         </div>
                       )}
 
-                      {/* Direct Real UI Navigation Action */}
+                      {/* Direct Real UI Navigation & Screen Actions */}
+                      {msg.uiActions && msg.uiActions.length > 0 && (
+                        <div className="p-2 rounded border border-sky-200 dark:border-sky-800/80 bg-sky-50/70 dark:bg-sky-950/30 text-[11px] text-sky-900 dark:text-sky-200">
+                          <span className="font-semibold">Screen Actions: </span>
+                          <span>{msg.uiActions.map((a) => a.label).join(' · ')}</span>
+                        </div>
+                      )}
+
                       {msg.navigationIntent && onNavigateIntent && (
                         <div>
                           <Button

@@ -7,12 +7,15 @@ import { getCloudinaryStatus } from './cloudinaryService.ts';
 import { getFirebaseConfig } from './firestoreRest.ts';
 import { getGroqStatus } from './groqAiService.ts';
 import type { ServiceStatusDescriptor } from './interfaces.ts';
+import { DEFAULT_SARVAM_TTS_MODEL, isSarvamConfigured } from './sarvamTtsService.ts';
 
 export function getBackendServiceStatuses(): ServiceStatusDescriptor[] {
   const firebaseCfg = getFirebaseConfig();
   const dbConnected = Boolean(firebaseCfg);
   const cloudinary = getCloudinaryStatus();
   const groq = getGroqStatus();
+  const sarvamConfigured = isSarvamConfigured();
+  const sarvamModel = process.env.SARVAM_TTS_MODEL?.trim() || DEFAULT_SARVAM_TTS_MODEL;
 
   return [
     {
@@ -56,6 +59,16 @@ export function getBackendServiceStatuses(): ServiceStatusDescriptor[] {
       notes: groq.configured
         ? `Groq chat completions (${groq.activeModel}) and vision OCR (${groq.visionModel}) configured server-side.`
         : 'Add GROQ_API_KEY in environment variables to enable Groq AI Assistant & Visual OCR.',
+    },
+    {
+      key: 'voice_tts',
+      name: sarvamConfigured ? `Sarvam AI Voice (${sarvamModel})` : 'Sarvam AI Bulbul Voice (Hindi/Hinglish)',
+      readiness: sarvamConfigured ? 'connected' : 'interface_defined',
+      connected: sarvamConfigured,
+      targetMilestone: 'Sarvam AI Bulbul TTS',
+      notes: sarvamConfigured
+        ? `Sarvam AI ${sarvamModel} neural Hindi/Hinglish speech active server-side with automatic browser fallback.`
+        : `Add SARVAM_API_KEY (and optional SARVAM_TTS_MODEL=${DEFAULT_SARVAM_TTS_MODEL}) in environment variables to enable natural cloud Hindi/Hinglish voice.`,
     },
   ];
 }

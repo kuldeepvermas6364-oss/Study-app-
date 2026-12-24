@@ -7,8 +7,12 @@
  * backend tools with 3-mode governance, and never leaks secrets or student PII.
  */
 
-import { GoogleGenAI } from '@google/genai';
+import { GoogleGenAI, ThinkingLevel } from '@google/genai';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
+import {
+  parseDeterministicScreenActions,
+  sanitizeAiScreenActions,
+} from '../../shared/domain/jarvisScreenActions.ts';
 import type {
   AiAdminChatMessage,
   AiAdminChatResponse,
@@ -19,6 +23,8 @@ import type {
   AiExecutionStep,
   AiJarvisState,
   AiNavigationIntent,
+  AiScreenAction,
+  AiScreenContext,
 } from '../../shared/types/aiAdmin.ts';
 import {
   ADMIN_PANEL_MODULES,
@@ -29,6 +35,7 @@ import {
   resolveEffectiveToolExecutionMode,
 } from './aiAdminKnowledgeBase.ts';
 import {
+  appendAiAdminAuditLog,
   appendMessagesToConversation,
   getAiAdminChatHistory,
   getAiAdminConfig,
@@ -100,6 +107,7 @@ interface PlannedToolCall {
   arguments: Record<string, unknown>;
   secondaryTool?: SecondaryToolCall;
   followUpTools?: SecondaryToolCall[];
+  uiActions?: AiScreenAction[];
   planSteps?: string[];
   replyText?: string;
   spokenText?: string;
@@ -130,7 +138,8 @@ function buildAutoSpokenText(displayReply: string, personalityMode?: string): st
 
 function buildAdminAgentSystemPrompt(
   config: AiAdminConfig,
-  memory: AiAdminMemoryState
+  memory: AiAdminMemoryState,
+  screenContext?: AiScreenContext
 ): string {
   const moduleSummary = ADMIN_PANEL_MODULES.map(
     (m) => `- ${m.id} (${m.label}): ${m.purpose} [mode=${m.aiExecutionMode}]`
@@ -158,18 +167,37 @@ function buildAdminAgentSystemPrompt(
       ? 'Speak in crisp, polished, respectful executive English (like JARVIS to Tony Stark), concise and reassuring.'
       : personalityMode === 'friendly_hindi'
       ? 'Speak in warm, respectful Hindi/Hinglish addressing the admin as "Sir" or "Aap", clear and human-like.'
-      : 'Speak in respectful, smart, warm, human-like Romanized Hinglish addressing the admin as "Sir" (like Iron Man\'s JARVIS — calm, sharp, proactive, zero robotic jargon). Example: "Ji Sir, Class 12 Physics ka video publish ho gaya hai aur kal subah 8 baje ka alert bhi schedule kar diya hai."';
+      : 'Speak in respectful, smart, warm, human-like Romanized Hinglish addressing the admin as "Sir" (like Iron Man\'s JARVIS — calm, sharp, proactive, zero robotic jargon). Example: "Ji Sir, Class 12 Physics ka video publish ho gaya hai aur screen par Notes khol diye hain."';
+
+  const screenLines = screenContext
+    ? [
+        `Active Screen: ${screenContext.activeModuleLabel || screenContext.activeModule || 'Admin Portal'} (moduleId=${screenContext.activeModule || 'unknown'}, view=${screenContext.currentView || 'admin'})`,
+        `Display State: theme=${screenContext.theme || 'light'}, textScale=${screenContext.textScale || 'standard'}, highContrast=${Boolean(screenContext.highContrast)}`,
+        screenContext.visibleControls?.length
+          ? `Visible Safe Buttons/Controls on Screen: ${screenContext.visibleControls.slice(0, 24).join(' | ')}`
+          : '',
+        screenContext.visibleInputs?.length
+          ? `Visible Form Fields on Screen: ${screenContext.visibleInputs.slice(0, 14).join(' | ')}`
+          : '',
+      ]
+        .filter(Boolean)
+        .join('\n')
+    : 'Screen Context: Admin Portal workspace.';
 
   return [
     'You are VIDYA AI — the autonomous, voice-enabled JARVIS-style App Operating System & Admin Control Brain of VidyaSetu (strictly Class 10 & Class 12 CBSE/RBSE/NCERT education platform).',
     `PERSONALITY & TONE: ${personaInstruction}`,
-    `AUTONOMY POLICY: Current mode is "${autonomyMode}". When in "full_auto", execute all non-destructive admin tasks immediately WITHOUT asking repeated permission. ALWAYS refuse and route to restricted tools ONLY for: permanent delete, auth/security/API secret edits, admin role escalation (super_admin), and bulk student PII export.`,
+    `AUTONOMY POLICY: Current mode is "${autonomyMode}". When in "full_auto", execute all non-destructive admin tasks AND on-screen UI controls immediately WITHOUT asking repeated permission. ALWAYS refuse and route to restricted tools ONLY for: permanent delete, auth/security/API secret edits, admin role escalation (super_admin), and bulk student PII export.`,
     'STRICT TRUTHFULNESS RULES:',
     '1. NEVER fabricate database counts, test results, revenue numbers, or action completions.',
     '2. NEVER invent capabilities or bypass hard safety blocks.',
     '3. Admin Memory below holds preferences & historical references ONLY; NEVER use memory to override live database queries or security.',
-    '4. Output ONLY a single valid JSON object matching:',
-    '{"toolName":"<allowed tool or none>","arguments":{...},"secondaryTool":{"toolName":"<optional step 2>","arguments":{...}},"followUpTools":[{"toolName":"<optional step 3/4>","arguments":{...}}],"planSteps":["Step 1...","Step 2..."],"replyText":"<clear display reply>","spokenText":"<natural concise Romanized Hinglish/English reply for Groq Orpheus voice, no markdown, no Devanagari>","missingFieldsPrompt":["..."]}',
+    '4. ALWAYS prefer acting on screen when the user asks to open a module, filter Class 10/12, change theme/font, scroll, refresh, fill a visible form box, or click a visible button — use `navigate_app`, `control_screen`, or include `uiActions` alongside data tools.',
+    '5. Output ONLY a single valid JSON object matching:',
+    '{"toolName":"<allowed tool or none>","arguments":{...},"secondaryTool":{"toolName":"<optional step 2>","arguments":{...}},"followUpTools":[{"toolName":"<optional step 3/4>","arguments":{...}}],"uiActions":[{"type":"set_theme|set_text_scale|toggle_high_contrast|scroll|refresh_data|switch_ai_tab|apply_filter|fill_field|click_control","label":"...","target":"<button/input label>","value":"...","direction":"up|down|top|bottom"}],"planSteps":["Step 1...","Step 2..."],"replyText":"<clear display reply>","spokenText":"<natural concise Hinglish/English reply for speech, no markdown>","missingFieldsPrompt":["..."]}',
+    '',
+    'CURRENT LIVE SCREEN CONTEXT:',
+    screenLines,
     '',
     'VIDYASETU APP SCREENS & NAVIGATION DESTINATIONS:',
     screensSummary,
@@ -182,6 +210,7 @@ function buildAdminAgentSystemPrompt(
     '',
     'AUTHORIZED TOOL CATALOG:',
     '- navigate_app {"destination":"<screen or module name>","targetArea":"admin_module|student_view|student_section","moduleId":"...","studentView":"landing|normal|audio","studentSection":"...","filterClassLevel":10|12,"filterSubject":"...","filterSearchQuery":"..."}',
+    '- control_screen {"actions":[{"type":"set_theme|set_text_scale|toggle_high_contrast|scroll|refresh_data|switch_ai_tab|apply_filter|fill_field|click_control","label":"...","target":"<matching button or field label>","value":"...","direction":"up|down|top|bottom"}]}',
     '- get_admin_dashboard {}',
     '- manage_videos {"action":"list|get_details|update_metadata|publish|unpublish|schedule|archive|list_playlists|upsert_playlist|list_jobs|retry_job|cancel_job|add_subtitle|get_health|get_analytics|update_settings","videoId":"...","titleQuery":"...","title":"...","description":"...","classLevel":10|12,"scheduledForIst":"YYYY-MM-DD HH:MM","playlistId":"...","playlistTitle":"...","jobId":"...","languageCode":"hi|en","settingsPatch":{...}}',
     '- manage_content_lifecycle {"action":"list|publish|unpublish|verify|archive|update_title","resourceType":"note|pdf_document|pyq|question_paper|repeated_question|test","resourceId":"...","titleQuery":"...","newTitle":"...","classLevel":10|12,"status":"draft|published|archived|all"}',
@@ -219,7 +248,8 @@ function buildAdminAgentSystemPrompt(
 
 export function deterministicPlanAdminInstruction(
   instruction: string,
-  now: Date = new Date()
+  now: Date = new Date(),
+  screenContext?: AiScreenContext
 ): PlannedToolCall {
   const lower = instruction.toLowerCase();
 
@@ -271,6 +301,34 @@ export function deterministicPlanAdminInstruction(
       arguments: {},
       replyText: greetingText,
       spokenText: greetingText,
+    };
+  }
+
+  // Polite acknowledgements & casual conversational replies (Hinglish & English)
+  if (
+    /^(thanks|thank you|thx|shukriya|dhanyavaad|ok|okay|theek hai|thik hai|badhiya|badiya|mast|good job|great|nice|awesome|super|perfect|wah)$/.test(
+      trimmedClean
+    )
+  ) {
+    const ackReply =
+      'Ji Sir, hamesha aapki seva mein hazir hoon! Koi bhi agla kaam batayein — screen switch karni ho, notes/tests manage karne ho, ya dark mode lagana ho — main turant kar dunga.';
+    return {
+      toolName: 'none',
+      arguments: {},
+      replyText: ackReply,
+      spokenText: ackReply,
+    };
+  }
+
+  // On-screen real-time UI automation (theme, font size, high contrast, scroll, refresh, AI tabs, field fill, safe clicks)
+  const screenActionMatch = parseDeterministicScreenActions(instruction, screenContext);
+  if (screenActionMatch) {
+    return {
+      toolName: 'control_screen',
+      arguments: { actions: screenActionMatch.actions },
+      uiActions: screenActionMatch.actions,
+      replyText: screenActionMatch.replyText,
+      spokenText: screenActionMatch.spokenText,
     };
   }
 
@@ -360,33 +418,20 @@ export function deterministicPlanAdminInstruction(
   }
 
   // Real UI / App Navigation commands (English / Hindi / Hinglish)
-  if (
-    /\b(open|navigate|go to|switch to|kholo|kholein|chalo|le jao|le chalo|par jao|dikhao|dikhaiye)\b/i.test(lower) &&
-    !/\b(create|draft|notification|schedule|revenue|adsterra|report|summary|health|failed|count|kitne|pending)\b/i.test(lower) &&
-    /\b(dashboard|overview|home|boards?|classes|streams?|subjects?|chapters?|topics?|notes?|pdf|pdfs|ocr|pyq|pyqs|paper|papers|repeated|audio|video|media|tests?|quiz|alert|alerts|announcement|storage|assets|files|publish|students?|team|roles?|settings?|logs?|activity|integrations?|revenue|monetization|student view|app home)\b/i.test(lower)
-  ) {
-    const classLevel = /\b10\b|\b10th\b/i.test(lower)
-      ? 10
-      : /\b12\b|\b12th\b/i.test(lower)
-      ? 12
-      : undefined;
-    const subjectMatch = lower.match(
-      /\b(physics|chemistry|maths|mathematics|biology|hindi|english|science|social science)\b/i
+  const hasNavVerb =
+    /\b(open|navigate|go to|switch to|show me|take me|kholo|kholein|khol|chalo|le jao|le chalo|par jao|dikhao|dikhaiye|dikha do|bhejo|screen)\b/i.test(
+      lower
     );
-    return {
-      toolName: 'navigate_app',
-      arguments: {
-        destination: instruction,
-        filterClassLevel: classLevel,
-        filterSubject: subjectMatch?.[1],
-      },
-    };
-  }
+  const hasDestWord =
+    /\b(dashboard|overview|home|boards?|classes|streams?|subjects?|chapters?|topics?|notes?|pdf|pdfs|ocr|pyq|pyqs|paper|papers|repeated|audio|video|media|tests?|quiz|alert|alerts|announcement|storage|assets|files|publish|students?|team|roles?|settings?|logs?|activity|integrations?|revenue|monetization|adsterra|student view|student mode|normal mode|audio mode|personal ai|ai management|app home)\b/i.test(
+      lower
+    );
+  const hasStatsOrCreateIntent =
+    /\b(create|draft|notification|schedule|revenue|earning|kamai|report|summary|health|failed|count|kitne|pending)\b/i.test(
+      lower
+    );
 
-  if (
-    /\b(open|navigate|go to|switch to|kholo|kholein|chalo|le jao|le chalo)\b/i.test(lower) &&
-    !/\b(create|draft|notification|schedule|revenue|adsterra|report)\b/i.test(lower)
-  ) {
+  if ((hasNavVerb && hasDestWord && !hasStatsOrCreateIntent) || (hasNavVerb && !hasStatsOrCreateIntent)) {
     const classLevel = /\b10\b|\b10th\b/i.test(lower)
       ? 10
       : /\b12\b|\b12th\b/i.test(lower)
@@ -694,8 +739,25 @@ export function deterministicPlanAdminInstruction(
     };
   }
 
-  // Default dashboard overview
-  return { toolName: 'get_admin_dashboard', arguments: {} };
+  // Explicit dashboard / overview / metrics query
+  if (
+    /\b(dashboard|overview|metrics|status|kitna content|total notes|kitne notes|kitne pyq|kya chal raha|report|summary)\b/i.test(
+      lower
+    )
+  ) {
+    return { toolName: 'get_admin_dashboard', arguments: {} };
+  }
+
+  // Fallback for unrecognized conversational or complex Hinglish commands:
+  // Respond clearly in human JARVIS Hinglish with actionable current-screen capabilities rather than dumping unrelated dashboard counts
+  const screenName = screenContext?.activeModuleLabel || 'Admin Portal';
+  const guidedReply = `Ji Sir, abhi aap "${screenName}" screen par hain. Main directly ye kaam kar sakta hoon: kisi bhi module ko kholna ("Notes kholo", "Video Center kholo", "Practice Tests kholo"), Class 10/12 filter lagana, form boxes bharna, Dark/Light mode ya text size badalna, page scroll/refresh karna, aur drafts/alerts/curriculum manage karna. Aap apna exact command batayein Sir!`;
+  return {
+    toolName: 'none',
+    arguments: {},
+    replyText: guidedReply,
+    spokenText: guidedReply,
+  };
 }
 
 function buildAutoNavigationIntent(
@@ -1365,6 +1427,37 @@ async function executeSinglePlannedTool(params: {
     };
   }
 
+  if (toolName === 'control_screen') {
+    const actions = sanitizeAiScreenActions(args.actions);
+    const actionNames = actions.map((a) => a.label).join(', ');
+    await appendAiAdminAuditLog(
+      {
+        actorType: ctx.actorType ?? 'vidya_ai_admin',
+        actorUid: ctx.adminUid,
+        actorEmail: ctx.adminEmail,
+        action: 'control_screen',
+        toolName: 'control_screen',
+        executionMode: 'automatic',
+        resourceType: 'ui_control',
+        resourceId: actions[0]?.type || 'screen',
+        summary: `Executed ${actions.length} UI action(s): ${actionNames || 'screen control'}.`,
+        reason: 'Live admin screen control instruction.',
+        approvalStatus: 'not_required',
+        outcome: actions.length > 0 ? 'success' : 'failed',
+      },
+      ctx.bearerToken
+    );
+    return {
+      ok: actions.length > 0,
+      reply:
+        actions.length > 0
+          ? `Ji Sir, screen par action execute kar diya hai: ${actionNames}.`
+          : 'Koi valid on-screen action match nahi hua — please batayein kaunsa button dabana hai ya kaunsa field bharna hai.',
+      executionMode: 'automatic',
+      structuredData: { uiActions: actions },
+    };
+  }
+
   return { ok: true, reply: 'Command processed.' };
 }
 
@@ -1372,6 +1465,7 @@ export async function processAdminAiChatCommand(params: {
   instruction: string;
   conversationId?: string;
   disableLiveLlm?: boolean;
+  screenContext?: AiScreenContext;
   ctx: AiAdminExecutionContext;
 }): Promise<AiAdminChatResponse> {
   const now = params.ctx.now ?? new Date();
@@ -1410,11 +1504,68 @@ export async function processAdminAiChatCommand(params: {
         }))
       : [];
 
+  const systemPrompt = buildAdminAgentSystemPrompt(config, memory, params.screenContext);
+
+  const parseLlmPlanObject = (parsed: Record<string, unknown> | null): PlannedToolCall | null => {
+    if (!parsed || typeof parsed.toolName !== 'string') return null;
+    const secRaw =
+      parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
+        ? (parsed.secondaryTool as Record<string, unknown>)
+        : null;
+    const followUpsRaw = Array.isArray(parsed.followUpTools) ? parsed.followUpTools : [];
+    const followUpTools: SecondaryToolCall[] = followUpsRaw
+      .filter(
+        (item): item is Record<string, unknown> =>
+          Boolean(
+            item &&
+              typeof item === 'object' &&
+              typeof (item as Record<string, unknown>).toolName === 'string' &&
+              (item as Record<string, unknown>).toolName !== 'none'
+          )
+      )
+      .slice(0, 3)
+      .map((item) => ({
+        toolName: item.toolName as AiAdminToolName,
+        arguments:
+          item.arguments && typeof item.arguments === 'object'
+            ? (item.arguments as Record<string, unknown>)
+            : {},
+      }));
+    const uiActions = sanitizeAiScreenActions(parsed.uiActions);
+    return {
+      toolName: parsed.toolName as AiAdminToolName | 'none',
+      arguments:
+        parsed.arguments && typeof parsed.arguments === 'object'
+          ? (parsed.arguments as Record<string, unknown>)
+          : {},
+      secondaryTool:
+        secRaw && typeof secRaw.toolName === 'string' && secRaw.toolName !== 'none'
+          ? {
+              toolName: secRaw.toolName as AiAdminToolName,
+              arguments:
+                secRaw.arguments && typeof secRaw.arguments === 'object'
+                  ? (secRaw.arguments as Record<string, unknown>)
+                  : {},
+            }
+          : undefined,
+      followUpTools: followUpTools.length > 0 ? followUpTools : undefined,
+      uiActions: uiActions.length > 0 ? uiActions : undefined,
+      planSteps: Array.isArray(parsed.planSteps)
+        ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 6)
+        : undefined,
+      replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
+      spokenText: typeof parsed.spokenText === 'string' ? parsed.spokenText : undefined,
+      missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
+        ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
+        : undefined,
+    };
+  };
+
   if (!params.disableLiveLlm && isGroqConfigured()) {
     try {
       const llm = await callGroqChatCompletion({
         messages: [
-          { role: 'system', content: buildAdminAgentSystemPrompt(config, memory) },
+          { role: 'system', content: systemPrompt },
           ...recentConversationMessages,
           { role: 'user', content: cleanInstruction },
         ],
@@ -1429,51 +1580,9 @@ export async function processAdminAiChatCommand(params: {
       latencyMs = llm.latencyMs;
       tokenUsage = llm.tokenUsage;
       const parsed = extractJsonObjectFromText(llm.rawText) as Record<string, unknown> | null;
-      if (parsed && typeof parsed.toolName === 'string') {
-        const secRaw =
-          parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
-            ? (parsed.secondaryTool as Record<string, unknown>)
-            : null;
-        const followUpsRaw = Array.isArray(parsed.followUpTools) ? parsed.followUpTools : [];
-        const followUpTools: SecondaryToolCall[] = followUpsRaw
-          .filter(
-            (item): item is Record<string, unknown> =>
-              Boolean(item && typeof item === 'object' && typeof (item as Record<string, unknown>).toolName === 'string' && (item as Record<string, unknown>).toolName !== 'none')
-          )
-          .slice(0, 3)
-          .map((item) => ({
-            toolName: item.toolName as AiAdminToolName,
-            arguments:
-              item.arguments && typeof item.arguments === 'object'
-                ? (item.arguments as Record<string, unknown>)
-                : {},
-          }));
-        planned = {
-          toolName: parsed.toolName as AiAdminToolName | 'none',
-          arguments:
-            parsed.arguments && typeof parsed.arguments === 'object'
-              ? (parsed.arguments as Record<string, unknown>)
-              : {},
-          secondaryTool:
-            secRaw && typeof secRaw.toolName === 'string' && secRaw.toolName !== 'none'
-              ? {
-                  toolName: secRaw.toolName as AiAdminToolName,
-                  arguments:
-                    secRaw.arguments && typeof secRaw.arguments === 'object'
-                      ? (secRaw.arguments as Record<string, unknown>)
-                      : {},
-                }
-              : undefined,
-          followUpTools: followUpTools.length > 0 ? followUpTools : undefined,
-          planSteps: Array.isArray(parsed.planSteps)
-            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 6)
-            : undefined,
-          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
-          spokenText: typeof parsed.spokenText === 'string' ? parsed.spokenText : undefined,
-          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
-            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
-            : undefined,
-        };
+      const nextPlan = parseLlmPlanObject(parsed);
+      if (nextPlan) {
+        planned = nextPlan;
         providerUsed = 'groq';
       }
     } catch (err: unknown) {
@@ -1483,77 +1592,36 @@ export async function processAdminAiChatCommand(params: {
     try {
       const ai = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY!.trim(),
-        apiVersion: 'v1beta',
         httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
       });
       const gemStart = Date.now();
-      const interaction = await (ai as any).interactions.create({
-        model: 'gemini-helium',
-        input: cleanInstruction,
-        system_instruction: buildAdminAgentSystemPrompt(config, memory),
-        response_format: { type: 'text', mime_type: 'application/json' },
-        generation_config: { thinking_level: 'minimal' },
-        store: false,
+      const conversationPrompt =
+        recentConversationMessages.length > 0
+          ? `Recent Conversation:\n${recentConversationMessages
+              .map((m) => `${m.role === 'user' ? 'Admin' : 'VIDYA AI'}: ${m.content}`)
+              .join('\n')}\n\nCurrent Admin Instruction: ${cleanInstruction}`
+          : cleanInstruction;
+
+      const geminiPromise = ai.models.generateContent({
+        model: 'gemini-4-hydrogen',
+        contents: conversationPrompt,
+        config: {
+          systemInstruction: systemPrompt,
+          responseMimeType: 'application/json',
+          thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
+        },
       });
-      const outputs = Array.isArray(interaction?.outputs) ? interaction.outputs : [];
-      const rawText = outputs
-        .filter((o: any) => o?.type === 'text' && typeof o?.text === 'string')
-        .map((o: any) => o.text)
-        .join('')
-        .trim();
+      const timeoutPromise = new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('TIMEOUT: Gemini Admin AI request exceeded 20s')), 20_000)
+      );
+      const response = await Promise.race([geminiPromise, timeoutPromise]);
+      const rawText = (response?.text ?? '').trim();
       const parsed = extractJsonObjectFromText(rawText) as Record<string, unknown> | null;
-      if (parsed && typeof parsed.toolName === 'string') {
-        const secRaw =
-          parsed.secondaryTool && typeof parsed.secondaryTool === 'object'
-            ? (parsed.secondaryTool as Record<string, unknown>)
-            : null;
-        const followUpsRaw = Array.isArray(parsed.followUpTools) ? parsed.followUpTools : [];
-        const followUpTools: SecondaryToolCall[] = followUpsRaw
-          .filter(
-            (item): item is Record<string, unknown> =>
-              Boolean(
-                item &&
-                  typeof item === 'object' &&
-                  typeof (item as Record<string, unknown>).toolName === 'string' &&
-                  (item as Record<string, unknown>).toolName !== 'none'
-              )
-          )
-          .slice(0, 3)
-          .map((item) => ({
-            toolName: item.toolName as AiAdminToolName,
-            arguments:
-              item.arguments && typeof item.arguments === 'object'
-                ? (item.arguments as Record<string, unknown>)
-                : {},
-          }));
-        planned = {
-          toolName: parsed.toolName as AiAdminToolName | 'none',
-          arguments:
-            parsed.arguments && typeof parsed.arguments === 'object'
-              ? (parsed.arguments as Record<string, unknown>)
-              : {},
-          secondaryTool:
-            secRaw && typeof secRaw.toolName === 'string' && secRaw.toolName !== 'none'
-              ? {
-                  toolName: secRaw.toolName as AiAdminToolName,
-                  arguments:
-                    secRaw.arguments && typeof secRaw.arguments === 'object'
-                      ? (secRaw.arguments as Record<string, unknown>)
-                      : {},
-                }
-              : undefined,
-          followUpTools: followUpTools.length > 0 ? followUpTools : undefined,
-          planSteps: Array.isArray(parsed.planSteps)
-            ? parsed.planSteps.filter((x): x is string => typeof x === 'string').slice(0, 6)
-            : undefined,
-          replyText: typeof parsed.replyText === 'string' ? parsed.replyText : undefined,
-          spokenText: typeof parsed.spokenText === 'string' ? parsed.spokenText : undefined,
-          missingFieldsPrompt: Array.isArray(parsed.missingFieldsPrompt)
-            ? parsed.missingFieldsPrompt.filter((x): x is string => typeof x === 'string')
-            : undefined,
-        };
+      const nextPlan = parseLlmPlanObject(parsed);
+      if (nextPlan) {
+        planned = nextPlan;
         providerUsed = 'gemini';
-        modelUsed = 'gemini-helium';
+        modelUsed = 'gemini-4-hydrogen';
         latencyMs = Math.max(1, Date.now() - gemStart);
       }
     } catch (err: unknown) {
@@ -1568,7 +1636,7 @@ export async function processAdminAiChatCommand(params: {
   }
 
   if (!planned) {
-    planned = deterministicPlanAdminInstruction(cleanInstruction, now);
+    planned = deterministicPlanAdminInstruction(cleanInstruction, now, params.screenContext);
     providerUsed = 'deterministic';
   }
 
@@ -1595,6 +1663,27 @@ export async function processAdminAiChatCommand(params: {
   let navigationIntent: AiNavigationIntent | undefined;
   let revisionId: string | undefined;
   let jarvisState: AiJarvisState = 'COMPLETED';
+  const collectedUiActions: AiScreenAction[] = [...(planned.uiActions ?? [])];
+  let primaryToolOk = true;
+  const mutatingTools = new Set<AiAdminToolName>([
+    'manage_videos',
+    'manage_content_lifecycle',
+    'manage_curriculum',
+    'manage_audio_lessons',
+    'manage_app_settings',
+    'manage_students_safe',
+    'manage_team_safe',
+    'undo_last_action',
+    'create_material_draft',
+    'organize_material',
+    'manage_tests',
+    'bulk_schedule_notes',
+    'create_notification_draft',
+    'edit_content_with_revision',
+    'restore_content_revision',
+    'manage_integration_policy',
+  ]);
+  let refreshRequired = false;
 
   if (planned.toolName !== 'none') {
     const execStart = Date.now();
@@ -1605,7 +1694,14 @@ export async function processAdminAiChatCommand(params: {
       now,
       ctx: params.ctx,
     });
-    reply = primaryRes.reply;
+    primaryToolOk = primaryRes.ok;
+    reply =
+      primaryRes.ok &&
+      (planned.toolName === 'navigate_app' || planned.toolName === 'control_screen') &&
+      typeof planned.replyText === 'string' &&
+      planned.replyText.trim().length >= 12
+        ? planned.replyText.trim()
+        : primaryRes.reply;
     executionMode = primaryRes.executionMode ?? executionMode;
     approvalCard = primaryRes.approvalCard;
     taskCreated = primaryRes.taskCreated;
@@ -1617,6 +1713,20 @@ export async function processAdminAiChatCommand(params: {
       primaryRes.navigationIntent
     );
     revisionId = primaryRes.revisionId;
+
+    if (
+      Array.isArray((primaryRes.structuredData as { uiActions?: unknown } | undefined)?.uiActions)
+    ) {
+      collectedUiActions.push(
+        ...sanitizeAiScreenActions(
+          (primaryRes.structuredData as { uiActions?: unknown }).uiActions
+        )
+      );
+    }
+
+    if (primaryRes.ok && mutatingTools.has(planned.toolName as AiAdminToolName)) {
+      refreshRequired = true;
+    }
 
     const primaryStepStatus: AiExecutionStep['status'] = approvalCard
       ? 'waiting_approval'
@@ -1671,6 +1781,18 @@ export async function processAdminAiChatCommand(params: {
           detail: secRes.reply.slice(0, 180),
           durationMs: Math.max(1, Date.now() - secStart),
         });
+        if (
+          Array.isArray((secRes.structuredData as { uiActions?: unknown } | undefined)?.uiActions)
+        ) {
+          collectedUiActions.push(
+            ...sanitizeAiScreenActions(
+              (secRes.structuredData as { uiActions?: unknown }).uiActions
+            )
+          );
+        }
+        if (secRes.ok && mutatingTools.has(nextStep.toolName)) {
+          refreshRequired = true;
+        }
         if (secRes.navigationIntent && !navigationIntent) {
           navigationIntent = secRes.navigationIntent;
         }
@@ -1689,7 +1811,57 @@ export async function processAdminAiChatCommand(params: {
     }
   }
 
-  const spokenText = planned.spokenText
+  // Ensure navigationIntent filters (Class 10/12, Subject, Search) also emit apply_filter UI actions on target screen
+  if (navigationIntent) {
+    if (navigationIntent.filterClassLevel) {
+      collectedUiActions.push({
+        id: 'ui-nav-class',
+        type: 'apply_filter',
+        label: `Filter Class ${navigationIntent.filterClassLevel}`,
+        target: 'classLevel',
+        value: String(navigationIntent.filterClassLevel),
+        delayMs: 320,
+      });
+    }
+    if (navigationIntent.filterSubject) {
+      collectedUiActions.push({
+        id: 'ui-nav-subject',
+        type: 'apply_filter',
+        label: `Filter Subject: ${navigationIntent.filterSubject}`,
+        target: 'subject',
+        value: navigationIntent.filterSubject,
+        delayMs: 380,
+      });
+    }
+    if (navigationIntent.filterSearchQuery) {
+      collectedUiActions.push({
+        id: 'ui-nav-search',
+        type: 'fill_field',
+        label: `Search: "${navigationIntent.filterSearchQuery}"`,
+        target: 'search',
+        value: navigationIntent.filterSearchQuery,
+        delayMs: 420,
+      });
+    }
+  }
+
+  // Deduplicate identical UI actions cleanly
+  const dedupedUiActions: AiScreenAction[] = [];
+  const seenActionKeys = new Set<string>();
+  for (const act of collectedUiActions) {
+    const key = `${act.type}:${act.target || ''}:${String(act.value ?? '')}:${act.direction || ''}`;
+    if (!seenActionKeys.has(key)) {
+      seenActionKeys.add(key);
+      dedupedUiActions.push(act);
+    }
+  }
+
+  // Guarantee truthful speech output: if a tool failed, never speak pre-tool optimistic LLM text
+  const spokenText = !primaryToolOk
+    ? buildAutoSpokenText(reply, config.personalityMode)
+    : planned.toolName === 'none' || planned.toolName === 'control_screen'
+    ? sanitizeSpokenText(planned.spokenText || reply)
+    : planned.spokenText && planned.spokenText.trim().length > 10
     ? sanitizeSpokenText(planned.spokenText)
     : buildAutoSpokenText(reply, config.personalityMode);
 
@@ -1706,6 +1878,8 @@ export async function processAdminAiChatCommand(params: {
     jarvisState,
     executionSteps,
     navigationIntent,
+    uiActions: dedupedUiActions.length > 0 ? dedupedUiActions : undefined,
+    refreshRequired: refreshRequired || undefined,
     approvalCard,
     structuredData,
     missingFieldsPrompt,
@@ -1735,6 +1909,8 @@ export async function processAdminAiChatCommand(params: {
     jarvisState,
     executionSteps,
     navigationIntent,
+    uiActions: dedupedUiActions.length > 0 ? dedupedUiActions : undefined,
+    refreshRequired: refreshRequired || undefined,
     toolExecuted,
     executionMode,
     approvalCard,

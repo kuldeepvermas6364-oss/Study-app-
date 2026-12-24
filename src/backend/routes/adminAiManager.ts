@@ -78,6 +78,11 @@ import {
   getGeminiTtsCircuitStatus,
   synthesizeSpeechWithGeminiTts,
 } from '../services/jarvisGeminiTts.ts';
+import {
+  getSarvamTtsCircuitStatus,
+  isSarvamConfigured,
+  synthesizeSpeechWithSarvam,
+} from '../services/sarvamTtsService.ts';
 import { listAllAnnouncementsForAdmin } from '../services/notificationsStore.ts';
 
 export const adminAiManagerRouter = Router();
@@ -87,8 +92,8 @@ function ensureOwnerControlPermission(req: AuthenticatedRequest): boolean {
   return Boolean(role && (canManageAdmins(role) || canManageAppSettings(role)));
 }
 
-// Allow Vercel Cron or Authenticated Admin to tick the IST Scheduler safely
-adminAiManagerRouter.post('/scheduler/tick', async (req, res, next) => {
+// Allow Vercel Cron (GET/POST) or Authenticated Admin to tick the IST Scheduler safely
+adminAiManagerRouter.all('/scheduler/tick', async (req, res, next) => {
   const cronSecret = process.env.CRON_SECRET?.trim();
   const authHeader = req.headers.authorization || '';
   if (cronSecret && authHeader === `Bearer ${cronSecret}`) {
@@ -314,17 +319,50 @@ adminAiManagerRouter.post('/voice/speak', async (req: AuthenticatedRequest, res)
     return;
   }
 
+  const hasSarvam = isSarvamConfigured();
+  const sarvamCircuit = getSarvamTtsCircuitStatus();
   const hasGroq = Boolean(process.env.GROQ_API_KEY?.trim());
   const hasGemini = Boolean(process.env.GEMINI_API_KEY?.trim());
   const geminiCircuit = getGeminiTtsCircuitStatus();
 
-  // Order providers: Gemini 3.8 Flash Lite TTS gives superior native Hindi/Hinglish/English human voice;
-  // Groq Orpheus excels for crisp free-tier English/Romanized Hinglish when configured.
+  // Order providers:
+  // 1) Sarvam AI Bulbul (best native Indian Hindi & Hinglish human voice)
+  // 2) Gemini 3.8 Flash Lite TTS (studio multilingual voice if billing enabled)
+  // 3) Groq Orpheus (fast English-only voice)
   let lastFail: { code: string; reason: string; circuitOpen?: boolean } = {
     code: 'AI_CONFIG_MISSING',
-    reason: 'Add free GROQ_API_KEY or enable billing on GEMINI_API_KEY in Settings > Secrets for studio human voice.',
+    reason: 'Add SARVAM_API_KEY in AI Studio Secrets for natural Indian Hindi/Hinglish voice (using device neural voice right now).',
     circuitOpen: true,
   };
+
+  if (ttsProvider !== 'groq_orpheus' && hasSarvam && !sarvamCircuit.open) {
+    const sarvamOut = await synthesizeSpeechWithSarvam({
+      text,
+      voice,
+      languageHint,
+      pace: config.voiceSettings?.speechRate ?? 1.0,
+    });
+    if (sarvamOut.ok) {
+      res.setHeader('Content-Type', sarvamOut.mimeType || 'audio/wav');
+      res.setHeader('X-TTS-Provider', 'sarvam_bulbul');
+      res.setHeader('X-TTS-Voice', sarvamOut.voice);
+      res.setHeader('X-TTS-Model', sarvamOut.model);
+      res.setHeader('X-TTS-Latency-Ms', String(sarvamOut.latencyMs));
+      res.send(sarvamOut.audioBuffer);
+      return;
+    }
+    lastFail = {
+      code: sarvamOut.code,
+      reason: sarvamOut.reason,
+      circuitOpen: sarvamOut.circuitOpen,
+    };
+  } else if (hasSarvam && sarvamCircuit.open) {
+    lastFail = {
+      code: sarvamCircuit.code || 'SARVAM_TTS_ERROR',
+      reason: sarvamCircuit.reason || 'Sarvam AI TTS cooling down after upstream error.',
+      circuitOpen: true,
+    };
+  }
 
   if (ttsProvider !== 'groq_orpheus' && hasGemini && !geminiCircuit.open) {
     const gemOut = await synthesizeSpeechWithGeminiTts({
@@ -342,7 +380,7 @@ adminAiManagerRouter.post('/voice/speak', async (req: AuthenticatedRequest, res)
       return;
     }
     lastFail = { code: gemOut.code, reason: gemOut.reason, circuitOpen: gemOut.circuitOpen };
-  } else if (hasGemini && geminiCircuit.open) {
+  } else if (hasGemini && geminiCircuit.open && !hasSarvam) {
     lastFail = {
       code: geminiCircuit.code || 'AI_BILLING_REQUIRED',
       reason: geminiCircuit.reason || 'Gemini API billing required for studio voice.',
@@ -369,12 +407,17 @@ adminAiManagerRouter.post('/voice/speak', async (req: AuthenticatedRequest, res)
     lastFail = { code: out.code, reason: out.reason, circuitOpen: out.code === 'AI_KEY_INVALID' || out.code === 'AI_CONFIG_MISSING' };
   }
 
+  const allCloudUnavailable =
+    (!hasSarvam || sarvamCircuit.open) &&
+    (!hasGemini || geminiCircuit.open) &&
+    !hasGroq;
+
   res.json({
     ok: false,
     fallback: 'browser',
     code: lastFail.code,
     reason: lastFail.reason,
-    circuitOpen: Boolean(lastFail.circuitOpen || (!hasGroq && (!hasGemini || geminiCircuit.open))),
+    circuitOpen: Boolean(lastFail.circuitOpen || allCloudUnavailable),
   });
 });
 
@@ -629,6 +672,10 @@ adminAiManagerRouter.post('/chat', async (req: AuthenticatedRequest, res) => {
   const instruction = typeof req.body?.instruction === 'string' ? req.body.instruction.trim() : '';
   const conversationId =
     typeof req.body?.conversationId === 'string' ? req.body.conversationId.trim() : undefined;
+  const screenContext =
+    req.body?.screenContext && typeof req.body.screenContext === 'object'
+      ? req.body.screenContext
+      : undefined;
   if (!instruction) {
     res.status(400).json({ error: 'Please enter an administrative instruction.' });
     return;
@@ -636,6 +683,7 @@ adminAiManagerRouter.post('/chat', async (req: AuthenticatedRequest, res) => {
   const response = await processAdminAiChatCommand({
     instruction,
     conversationId,
+    screenContext,
     ctx: {
       adminUid: admin.uid,
       adminEmail: admin.email,

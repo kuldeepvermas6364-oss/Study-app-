@@ -17,11 +17,14 @@ import {
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type FormEvent } from 'react';
 import type {
+  AiAdminChatResponse,
   AiJarvisState,
   AiNavigationIntent,
+  AiScreenContext,
   AiVoiceSettings,
 } from '../../shared/types/aiAdmin.ts';
 import { sendAiAdminChatCommand } from '../../services/apiClient.ts';
+import { collectJarvisScreenContext } from '../../services/jarvisScreenController.ts';
 import {
   DEFAULT_JARVIS_VOICE_PROFILE_ID,
   JARVIS_VOICE_PROFILES,
@@ -41,6 +44,12 @@ import { JarvisCoreVisual } from './JarvisCoreVisual.tsx';
 interface JarvisFloatingHudProps {
   token: string;
   activeModuleLabel: string;
+  screenContextMeta?: Omit<AiScreenContext, 'visibleControls' | 'visibleInputs'>;
+  sharedConversationId?: string;
+  sharedLastReply?: string;
+  sharedActionHint?: string;
+  defaultExpanded?: boolean;
+  onAiCommandExecuted?: (res: AiAdminChatResponse, autoNavigate?: boolean) => void;
   onNavigateIntent: (intent: AiNavigationIntent) => void;
   onExpandFullConsole: () => void;
   onFeedback: (msg: string, isError?: boolean) => void;
@@ -62,17 +71,24 @@ const HUD_DEFAULT_VOICE: AiVoiceSettings = {
 export function JarvisFloatingHud({
   token,
   activeModuleLabel,
+  screenContextMeta,
+  sharedConversationId,
+  sharedLastReply,
+  sharedActionHint,
+  defaultExpanded = false,
+  onAiCommandExecuted,
   onNavigateIntent,
   onExpandFullConsole,
   onFeedback,
 }: JarvisFloatingHudProps) {
-  const [expanded, setExpanded] = useState(false);
+  const [expanded, setExpanded] = useState(Boolean(defaultExpanded));
   const [jarvisState, setJarvisState] = useState<AiJarvisState>('IDLE');
   const [command, setCommand] = useState('');
   const [lastReply, setLastReply] = useState<string>(
-    `Active on ${activeModuleLabel}. Speak or type any command — I will switch screens & execute automatically.`
+    sharedLastReply ||
+      `Active on ${activeModuleLabel}. Speak or type any command — I will control this screen & execute automatically.`
   );
-  const [statusHint, setStatusHint] = useState('');
+  const [statusHint, setStatusHint] = useState(sharedActionHint || '');
   const [voiceLabel, setVoiceLabel] = useState('');
   const [busy, setBusy] = useState(false);
   const [handsFree, setHandsFree] = useState(false);
@@ -83,8 +99,25 @@ export function JarvisFloatingHud({
   const mountedRef = useRef(true);
   const handsFreeRef = useRef(false);
   handsFreeRef.current = handsFree;
-  const convIdRef = useRef<string | undefined>(undefined);
+  const convIdRef = useRef<string | undefined>(sharedConversationId);
   const restartLoopRef = useRef<(() => void) | null>(null);
+  const expandingConsoleRef = useRef(false);
+
+  useEffect(() => {
+    if (sharedConversationId) convIdRef.current = sharedConversationId;
+  }, [sharedConversationId]);
+
+  useEffect(() => {
+    if (sharedLastReply) setLastReply(sharedLastReply);
+  }, [sharedLastReply]);
+
+  useEffect(() => {
+    if (sharedActionHint) setStatusHint(sharedActionHint);
+  }, [sharedActionHint]);
+
+  useEffect(() => {
+    if (defaultExpanded) setExpanded(true);
+  }, [defaultExpanded]);
 
   useEffect(() => {
     mountedRef.current = true;
@@ -96,7 +129,10 @@ export function JarvisFloatingHud({
       handsFreeRef.current = false;
       unsubProfile();
       stopAllJarvisListening();
-      stopJarvisSpeaking();
+      if (!expandingConsoleRef.current) {
+        stopJarvisSpeaking();
+      }
+      expandingConsoleRef.current = false;
     };
   }, []);
 
@@ -116,18 +152,32 @@ export function JarvisFloatingHud({
       setStatusHint('Understanding command...');
 
       try {
-        const res = await sendAiAdminChatCommand(token, q, convIdRef.current);
+        const liveContext = collectJarvisScreenContext(
+          screenContextMeta || {
+            activeModuleLabel,
+            currentView: 'admin',
+          }
+        );
+        const res = await sendAiAdminChatCommand(token, q, convIdRef.current, liveContext);
         if (!mountedRef.current) return;
         convIdRef.current = res.conversationId;
         setLastReply(res.reply);
         const finalState = res.jarvisState || 'COMPLETED';
         setJarvisState(finalState);
 
-        if (res.navigationIntent) {
+        if (onAiCommandExecuted) {
+          onAiCommandExecuted(res, true);
+        } else if (res.navigationIntent) {
           setStatusHint(`Opening ${res.navigationIntent.label}...`);
           setTimeout(() => {
             if (mountedRef.current) onNavigateIntent(res.navigationIntent!);
           }, 260);
+        }
+
+        if (res.uiActions && res.uiActions.length > 0) {
+          setStatusHint(res.uiActions.map((a) => a.label).join(' · '));
+        } else if (res.navigationIntent) {
+          setStatusHint(`Opening ${res.navigationIntent.label}...`);
         } else {
           setStatusHint('');
         }
@@ -142,7 +192,9 @@ export function JarvisFloatingHud({
             if (!mountedRef.current) return;
             setJarvisState('SPEAKING');
             setVoiceLabel(
-              providerUsed === 'gemini_tts'
+              providerUsed === 'sarvam_bulbul'
+                ? 'Sarvam Hindi'
+                : providerUsed === 'gemini_tts'
                 ? 'Gemini Studio'
                 : providerUsed === 'groq_orpheus'
                 ? 'Groq Orpheus'
@@ -176,7 +228,16 @@ export function JarvisFloatingHud({
         if (mountedRef.current) setBusy(false);
       }
     },
-    [activeVoiceSettings, busy, onFeedback, onNavigateIntent, token]
+    [
+      activeModuleLabel,
+      activeVoiceSettings,
+      busy,
+      onAiCommandExecuted,
+      onFeedback,
+      onNavigateIntent,
+      screenContextMeta,
+      token,
+    ]
   );
 
   const startCapture = useCallback(
@@ -256,7 +317,7 @@ export function JarvisFloatingHud({
 
   if (!expanded) {
     return (
-      <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40">
+      <div className="fixed bottom-20 md:bottom-6 right-4 md:right-6 z-40" data-jarvis-hud="true">
         <button
           type="button"
           onClick={() => setExpanded(true)}
@@ -277,6 +338,7 @@ export function JarvisFloatingHud({
 
   return (
     <aside
+      data-jarvis-hud="true"
       aria-label="VIDYA AI quick control HUD"
       className="fixed bottom-20 md:bottom-6 right-3 md:right-6 z-40 w-[calc(100vw-1.5rem)] max-w-sm rounded-2xl border border-sky-300/80 dark:border-sky-800/80 bg-white/95 dark:bg-slate-950/95 backdrop-blur-xl shadow-2xl p-3.5 space-y-3 vidya-sheet-up"
     >
@@ -289,7 +351,10 @@ export function JarvisFloatingHud({
         <div className="flex items-center gap-1 shrink-0">
           <button
             type="button"
-            onClick={onExpandFullConsole}
+            onClick={() => {
+              expandingConsoleRef.current = true;
+              onExpandFullConsole();
+            }}
             aria-label="Open full VIDYA AI console"
             className="p-1.5 rounded-lg border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
           >

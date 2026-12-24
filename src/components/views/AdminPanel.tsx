@@ -65,7 +65,8 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import type { AdminAnnouncementRecord } from '../../shared/types/notifications.ts';
-import type { AiNavigationIntent } from '../../shared/types/aiAdmin.ts';
+import type { AiAdminChatResponse, AiNavigationIntent } from '../../shared/types/aiAdmin.ts';
+import { executeJarvisScreenActions } from '../../services/jarvisScreenController.ts';
 import { Button } from '../design-system/Button.tsx';
 import { AdminAuthGate } from '../admin/AdminAuthGate.tsx';
 import {
@@ -211,6 +212,11 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
 
 interface AdminPanelProps {
   highContrast: boolean;
+  theme?: 'light' | 'dark';
+  textScale?: 'standard' | 'large' | 'xlarge';
+  onSetTheme?: (nextTheme: 'light' | 'dark') => void;
+  onSetTextScale?: (nextScale: 'standard' | 'large' | 'xlarge') => void;
+  onToggleHighContrast?: (next?: boolean) => void;
   onAnnounce: (msg: string) => void;
   onReturnStudent?: () => void;
   onOpenStudentWorkspace?: (target: {
@@ -222,6 +228,11 @@ interface AdminPanelProps {
 
 export function AdminPanel({
   highContrast,
+  theme = 'light',
+  textScale = 'standard',
+  onSetTheme,
+  onSetTextScale,
+  onToggleHighContrast,
   onAnnounce,
   onReturnStudent,
   onOpenStudentWorkspace,
@@ -257,6 +268,13 @@ export function AdminPanel({
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [activeToken, setActiveToken] = useState<string>('');
   const [moduleFlash, setModuleFlash] = useState(false);
+  const [requestedAiTab, setRequestedAiTab] = useState<string | undefined>(undefined);
+  const [jarvisSharedSession, setJarvisSharedSession] = useState<{
+    conversationId?: string;
+    lastReply?: string;
+    lastActionHint?: string;
+    expandHud?: boolean;
+  }>({});
 
   const handleFeedback = useCallback(
     (msg: string, isError = false) => {
@@ -395,12 +413,104 @@ export function AdminPanel({
 
   const activeNav = visibleNavItems.find((n) => n.id === activeModule) ?? visibleNavItems[0];
 
-  const selectModule = (id: AdminModuleId) => {
-    setActiveModule(id);
-    setMobileDrawerOpen(false);
-    const label = ADMIN_NAV_ITEMS.find((n) => n.id === id)?.label ?? id;
-    onAnnounce(`Opened Admin module: ${label}.`);
-  };
+  const selectModule = useCallback(
+    (id: AdminModuleId) => {
+      setActiveModule(id);
+      setMobileDrawerOpen(false);
+      const label = ADMIN_NAV_ITEMS.find((n) => n.id === id)?.label ?? id;
+      onAnnounce(`Opened Admin module: ${label}.`);
+    },
+    [onAnnounce]
+  );
+
+  const handleNavigateIntentDirect = useCallback(
+    (intent: AiNavigationIntent) => {
+      if (intent.targetArea === 'admin_module' && intent.moduleId) {
+        const found = visibleNavItems.find((n) => n.id === intent.moduleId);
+        if (found) {
+          selectModule(found.id);
+          setModuleFlash(true);
+          setTimeout(() => setModuleFlash(false), 1150);
+          handleFeedback(`VIDYA AI switched screen to ${found.label}.`);
+        } else {
+          handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
+        }
+      } else if (onOpenStudentWorkspace) {
+        onOpenStudentWorkspace({
+          view: intent.studentView || 'normal',
+          section: intent.studentSection,
+          filterClassLevel: intent.filterClassLevel,
+        });
+      } else {
+        onReturnStudent?.();
+      }
+    },
+    [handleFeedback, onOpenStudentWorkspace, onReturnStudent, selectModule, visibleNavItems]
+  );
+
+  const handleAiCommandExecuted = useCallback(
+    (res: AiAdminChatResponse, autoNavigate = true) => {
+      setJarvisSharedSession({
+        conversationId: res.conversationId,
+        lastReply: res.reply,
+        lastActionHint: res.uiActions?.map((a) => a.label).join(' · ') || '',
+        expandHud: Boolean(res.navigationIntent && autoNavigate),
+      });
+
+      if (res.refreshRequired) {
+        void refreshAllData();
+      }
+
+      const willNavigateAway = Boolean(
+        res.navigationIntent &&
+          autoNavigate &&
+          !(res.navigationIntent.targetArea === 'admin_module' && res.navigationIntent.moduleId === activeModule)
+      );
+
+      if (res.navigationIntent && autoNavigate) {
+        const navTarget = res.navigationIntent;
+        setTimeout(() => {
+          handleNavigateIntentDirect(navTarget);
+        }, activeModule === 'personal_ai' ? 280 : 120);
+      }
+
+      if (res.uiActions && res.uiActions.length > 0) {
+        setTimeout(() => {
+          void executeJarvisScreenActions(res.uiActions, {
+            onSetTheme,
+            onSetTextScale,
+            onToggleHighContrast,
+            onRefreshData: refreshAllData,
+            onSwitchAiTab: (tabId) => {
+              setRequestedAiTab(tabId);
+              if (activeModule !== 'personal_ai') {
+                selectModule('personal_ai');
+              }
+            },
+          }).then((executed) => {
+            if (executed.length > 0) {
+              const summary = executed.join(' · ');
+              setJarvisSharedSession((prev) => ({
+                ...prev,
+                lastActionHint: summary,
+              }));
+              handleFeedback(`VIDYA AI executed on screen: ${summary}`);
+            }
+          });
+        }, willNavigateAway ? 480 : 90);
+      }
+    },
+    [
+      activeModule,
+      handleFeedback,
+      handleNavigateIntentDirect,
+      onSetTextScale,
+      onSetTheme,
+      onToggleHighContrast,
+      refreshAllData,
+      selectModule,
+    ]
+  );
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8 overflow-x-hidden space-y-5">
@@ -496,6 +606,7 @@ export function AdminPanel({
         </aside>
 
         <section
+          id="admin-workspace-content"
           className={`md:col-span-9 min-w-0 rounded-xl transition-shadow ${
             moduleFlash ? 'jarvis-module-flash' : ''
           }`}
@@ -717,27 +828,18 @@ export function AdminPanel({
               tests={tests}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
-              onNavigateIntent={(intent: AiNavigationIntent) => {
-                if (intent.targetArea === 'admin_module' && intent.moduleId) {
-                  const found = visibleNavItems.find((n) => n.id === intent.moduleId);
-                  if (found) {
-                    selectModule(found.id);
-                    setModuleFlash(true);
-                    setTimeout(() => setModuleFlash(false), 1150);
-                    handleFeedback(`VIDYA AI switched screen to ${found.label}.`);
-                  } else {
-                    handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
-                  }
-                } else if (onOpenStudentWorkspace) {
-                  onOpenStudentWorkspace({
-                    view: intent.studentView || 'normal',
-                    section: intent.studentSection,
-                    filterClassLevel: intent.filterClassLevel,
-                  });
-                } else {
-                  onReturnStudent?.();
-                }
+              screenContextMeta={{
+                activeModule,
+                activeModuleLabel: activeNav.label,
+                currentView: 'admin',
+                theme,
+                textScale,
+                highContrast,
               }}
+              requestedTab={requestedAiTab}
+              onConsumeRequestedTab={() => setRequestedAiTab(undefined)}
+              onAiCommandExecuted={handleAiCommandExecuted}
+              onNavigateIntent={handleNavigateIntentDirect}
             />
           )}
           {activeModule === 'integrations' && (
@@ -774,32 +876,23 @@ export function AdminPanel({
       {activeToken && activeModule !== 'personal_ai' && (
         <JarvisFloatingHud
           token={activeToken}
-          activeModuleLabel={
-            visibleNavItems.find((n) => n.id === activeModule)?.label || 'Dashboard'
-          }
+          activeModuleLabel={activeNav.label}
+          screenContextMeta={{
+            activeModule,
+            activeModuleLabel: activeNav.label,
+            currentView: 'admin',
+            theme,
+            textScale,
+            highContrast,
+          }}
+          sharedConversationId={jarvisSharedSession.conversationId}
+          sharedLastReply={jarvisSharedSession.lastReply}
+          sharedActionHint={jarvisSharedSession.lastActionHint}
+          defaultExpanded={jarvisSharedSession.expandHud}
           onExpandFullConsole={() => selectModule('personal_ai')}
           onFeedback={handleFeedback}
-          onNavigateIntent={(intent: AiNavigationIntent) => {
-            if (intent.targetArea === 'admin_module' && intent.moduleId) {
-              const found = visibleNavItems.find((n) => n.id === intent.moduleId);
-              if (found) {
-                selectModule(found.id);
-                setModuleFlash(true);
-                setTimeout(() => setModuleFlash(false), 1150);
-                handleFeedback(`VIDYA AI switched screen to ${found.label}.`);
-              } else {
-                handleFeedback(`Your admin role does not grant access to ${intent.moduleId}.`, true);
-              }
-            } else if (onOpenStudentWorkspace) {
-              onOpenStudentWorkspace({
-                view: intent.studentView || 'normal',
-                section: intent.studentSection,
-                filterClassLevel: intent.filterClassLevel,
-              });
-            } else {
-              onReturnStudent?.();
-            }
-          }}
+          onAiCommandExecuted={handleAiCommandExecuted}
+          onNavigateIntent={handleNavigateIntentDirect}
         />
       )}
 

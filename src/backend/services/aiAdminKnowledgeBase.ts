@@ -613,6 +613,13 @@ export const AI_ADMIN_TOOL_POLICIES: Record<AiAdminToolName, ToolPolicyEntry> = 
     targetModule: 'overview',
     description: 'Navigate inside VidyaSetu (Admin modules, Student Normal/Audio workspaces, Settings, Integrations) and apply context filters.',
   },
+  control_screen: {
+    toolName: 'control_screen',
+    defaultMode: 'automatic',
+    requiredPermission: null,
+    targetModule: 'personal_ai',
+    description: 'Perform safe real-time UI actions on the active VidyaSetu screen (theme, font size, high contrast, scroll, refresh, tab switch, filter, field fill, non-destructive button clicks).',
+  },
   manage_tests: {
     toolName: 'manage_tests',
     defaultMode: 'automatic',
@@ -876,6 +883,7 @@ export const VIDYASETU_APP_SCREENS: readonly VidyaSetuAppScreenInfo[] = [
 
 const TOOL_CATEGORY_MAP: Record<AiAdminToolName, ToolRegistryCatalogEntry['category']> = {
   navigate_app: 'navigation',
+  control_screen: 'navigation',
   get_admin_dashboard: 'analytics',
   generate_admin_report: 'analytics',
   inspect_students_summary: 'analytics',
@@ -922,7 +930,8 @@ const TOOL_CATEGORY_MAP: Record<AiAdminToolName, ToolRegistryCatalogEntry['categ
 };
 
 const TOOL_SCHEMA_MAP: Partial<Record<AiAdminToolName, string>> = {
-  navigate_app: '{ targetArea?: "admin_module"|"student_view", moduleId?: string, studentView?: "landing"|"normal"|"audio", studentSection?: string }',
+  navigate_app: '{ targetArea?: "admin_module"|"student_view"|"student_section", moduleId?: string, studentView?: "landing"|"normal"|"audio", studentSection?: string, filterClassLevel?: 10|12, filterSubject?: string, filterSearchQuery?: string }',
+  control_screen: '{ actions: Array<{ type: "set_theme"|"set_text_scale"|"toggle_high_contrast"|"scroll"|"refresh_data"|"switch_ai_tab"|"apply_filter"|"fill_field"|"click_control", target?: string, value?: string|number|boolean, direction?: "up"|"down"|"top"|"bottom" }> }',
   get_admin_dashboard: '{}',
   search_study_materials: '{ query?: string, classLevel?: 10|12, subjectName?: string, status?: "draft"|"published"|"all", resourceType?: "all"|"note"|"pdf_document"|"pyq"|"test" }',
   create_material_draft: '{ title?: string, contentText?: string, classLevel?: 10|12, subjectName?: string, chapterTitle?: string, language?: "en"|"hi" }',

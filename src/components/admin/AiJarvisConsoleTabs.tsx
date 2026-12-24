@@ -402,7 +402,7 @@ export function JarvisVoiceProviderTab({
                   }
                   className="w-full px-3 py-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900"
                 >
-                  <option value="auto_groq">Auto (Gemini Studio Hindi + Device Neural)</option>
+                  <option value="auto_groq">Auto (Sarvam Hindi + Gemini + Device Neural)</option>
                   <option value="groq_orpheus">Cloud Voice Preferred (with Fallback)</option>
                   <option value="browser">Device Neural Voice Only</option>
                 </select>
@@ -428,9 +428,9 @@ export function JarvisVoiceProviderTab({
               </div>
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400 leading-relaxed">
-              Hindi/Hinglish replies automatically use natural Devanagari script with pitch &amp; gender matching.
-              For studio-grade cloud Hindi voices (Kore, Aoede, Charon, Orus, Leda) on every device, enable billing on{' '}
-              <span className="font-mono">GEMINI_API_KEY</span>. Groq Orpheus supports English only.
+              Add <span className="font-mono">SARVAM_API_KEY</span> in AI Studio Secrets for natural Indian Hindi/Hinglish{' '}
+              <strong>Sarvam AI Bulbul</strong> voices (kavya, ishita, shubh, dev, priya, kabir) automatically.
+              Falls back cleanly to Gemini TTS or your device neural voice with Devanagari Hindi tuning.
             </p>
 
             <div>
