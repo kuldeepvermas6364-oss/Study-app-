@@ -39,8 +39,8 @@ export const DEFAULT_AI_ADMIN_PERMISSIONS: AiAdminPermissions = {
 export const DEFAULT_PROVIDER_GOVERNANCE_CONFIG: AiProviderGovernanceConfig = {
   preferredModel: 'openai/gpt-oss-20b',
   fallbackModel: 'llama-3.1-8b-instant',
-  temperature: 0.2,
-  maxTokens: 1200,
+  temperature: 0.35,
+  maxTokens: 2048,
   enableMultiStepPlanning: true,
   enableMemoryContext: true,
 };

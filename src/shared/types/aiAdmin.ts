@@ -441,6 +441,7 @@ export interface AiAdminChatMessage {
   missingFieldsPrompt?: string[];
   spokenText?: string;
   revisionId?: string;
+  providerUsed?: 'groq' | 'gemini' | 'deterministic';
   modelUsed?: string;
   latencyMs?: number;
   tokenUsage?: { promptTokens: number; completionTokens: number; totalTokens: number };

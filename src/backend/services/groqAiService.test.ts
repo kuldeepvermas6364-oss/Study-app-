@@ -481,5 +481,84 @@ describe('groqAiService', () => {
     const telemetry = getGroqTelemetrySnapshot();
     assert.equal(telemetry.voiceTranscriptionsCount, 1);
   });
+
+  it('sends reasoning_effort=low for gpt-oss, strips <think> tags, retries empty reasoning output, and falls back on empty response', async () => {
+    process.env.GROQ_API_KEY = 'gsk_reasoning_fix_test';
+    __resetGroqTelemetryForTests();
+
+    const payloads: Array<Record<string, unknown>> = [];
+    const retryOut = await callGroqChatCompletion({
+      model: DEFAULT_ADMIN_JARVIS_MODEL,
+      expectJsonObject: true,
+      maxTokens: 1100,
+      messages: [{ role: 'user', content: 'Namaste friendly chat' }],
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        payloads.push(body);
+        if (payloads.length === 1) {
+          return new Response(
+            JSON.stringify({
+              model: DEFAULT_ADMIN_JARVIS_MODEL,
+              choices: [{ message: { content: '', reasoning: 'Thinking deeply...' } }],
+              usage: { prompt_tokens: 40, completion_tokens: 1100, total_tokens: 1140 },
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: DEFAULT_ADMIN_JARVIS_MODEL,
+            choices: [
+              {
+                message: {
+                  content: '<think>Internal thought</think>{"toolName":"none","replyText":"Bilkul Sir, main ready hoon!"}',
+                },
+              },
+            ],
+            usage: { prompt_tokens: 40, completion_tokens: 30, total_tokens: 70 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+
+    assert.equal(payloads.length, 2);
+    assert.equal(payloads[0]?.reasoning_effort, 'low');
+    assert.ok(Number(payloads[0]?.max_tokens) >= 2048);
+    assert.ok(Number(payloads[1]?.max_tokens) >= 3072);
+    assert.equal(payloads[1]?.response_format, undefined);
+    assert.ok(!retryOut.rawText.includes('<think>'));
+    assert.ok(retryOut.rawText.includes('Bilkul Sir'));
+
+    // Falls back to llama-3.3-70b-versatile when primary keeps returning empty content
+    const fallbackModels: string[] = [];
+    const fbOut = await callGroqChatCompletion({
+      model: DEFAULT_ADMIN_JARVIS_MODEL,
+      messages: [{ role: 'user', content: 'Hello dost' }],
+      fetchImpl: async (_url, init) => {
+        const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>;
+        fallbackModels.push(String(body.model));
+        if (body.model === DEFAULT_ADMIN_JARVIS_MODEL) {
+          return new Response(
+            JSON.stringify({
+              model: DEFAULT_ADMIN_JARVIS_MODEL,
+              choices: [{ message: { content: '' } }],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            model: 'llama-3.3-70b-versatile',
+            choices: [{ message: { content: 'Haan Sir, sab badhiya!' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 8, total_tokens: 18 },
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    assert.equal(fbOut.model, 'llama-3.3-70b-versatile');
+    assert.ok(fallbackModels.includes('llama-3.3-70b-versatile'));
+  });
 });
 

@@ -1140,12 +1140,34 @@ export function PersonalAdminAiAgent({
                   <span>New</span>
                 </Button>
               </div>
-              {chatMessages.length > 0 && (
-                <Button variant="secondary" disabled={busy} onClick={() => void handleClearChat()}>
-                  <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
-                  <span>Clear</span>
-                </Button>
-              )}
+              <div className="flex flex-wrap items-center gap-2">
+                {telemetry && (
+                  <button
+                    type="button"
+                    onClick={() => setActiveTab(telemetry.configured ? 'diagnostics' : 'voice_ai')}
+                    className={`text-[11px] font-mono px-2 py-1 rounded border cursor-pointer transition-colors ${
+                      telemetry.configured
+                        ? 'border-emerald-300 dark:border-emerald-800 text-emerald-800 dark:text-emerald-300 bg-emerald-50/70 dark:bg-emerald-950/30'
+                        : 'border-amber-300 dark:border-amber-800 text-amber-800 dark:text-amber-300 bg-amber-50/70 dark:bg-amber-950/30'
+                    }`}
+                    title={
+                      telemetry.configured
+                        ? `Groq connected (${telemetry.activeModel}). Click to open diagnostics.`
+                        : 'GROQ_API_KEY is missing on the server. Click to inspect Voice & Groq Model settings.'
+                    }
+                  >
+                    {telemetry.configured
+                      ? `Groq Ready · ${telemetry.activeModel}`
+                      : 'Groq Key Missing (Using Backup AI)'}
+                  </button>
+                )}
+                {chatMessages.length > 0 && (
+                  <Button variant="secondary" disabled={busy} onClick={() => void handleClearChat()}>
+                    <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Clear</span>
+                  </Button>
+                )}
+              </div>
             </div>
 
             {/* Chat Stream */}
@@ -1186,6 +1208,7 @@ export function PersonalAdminAiAgent({
                           <span>{msg.role === 'admin' ? 'Admin' : 'VIDYA AI OS'}</span>
                           <span>· {msg.istTimestamp}</span>
                           {msg.toolExecuted && <span>· Tool: {msg.toolExecuted}</span>}
+                          {msg.providerUsed && <span>· {msg.providerUsed === 'groq' ? 'Groq' : msg.providerUsed === 'gemini' ? 'Gemini Backup' : 'Quick Planner'}</span>}
                           {msg.modelUsed && <span>· {msg.modelUsed}</span>}
                           {typeof msg.latencyMs === 'number' && <span>· {msg.latencyMs}ms</span>}
                         </div>
@@ -1217,6 +1240,12 @@ export function PersonalAdminAiAgent({
                       </div>
 
                       <div className="whitespace-pre-wrap leading-relaxed">{msg.text}</div>
+
+                      {msg.role === 'assistant' && msg.providerError && (
+                        <div className="text-[11px] font-mono text-amber-800 dark:text-amber-300 bg-amber-50/80 dark:bg-amber-950/30 border border-amber-200 dark:border-amber-800/70 rounded px-2 py-1">
+                          {msg.providerError}
+                        </div>
+                      )}
 
                       {/* Multi-step Execution Trace */}
                       {msg.executionSteps && msg.executionSteps.length > 0 && (

@@ -164,10 +164,10 @@ function buildAdminAgentSystemPrompt(
   const personalityMode = config.personalityMode ?? 'jarvis_hinglish';
   const personaInstruction =
     personalityMode === 'executive_english'
-      ? 'Speak in crisp, polished, respectful executive English (like JARVIS to Tony Stark), concise and reassuring.'
+      ? 'Speak in warm, polished, friendly executive English (like JARVIS to Tony Stark) — smart, encouraging, concise, and natural.'
       : personalityMode === 'friendly_hindi'
-      ? 'Speak in warm, respectful Hindi/Hinglish addressing the admin as "Sir" or "Aap", clear and human-like.'
-      : 'Speak in respectful, smart, warm, human-like Romanized Hinglish addressing the admin as "Sir" (like Iron Man\'s JARVIS — calm, sharp, proactive, zero robotic jargon). Example: "Ji Sir, Class 12 Physics ka video publish ho gaya hai aur screen par Notes khol diye hain."';
+      ? 'Speak in very warm, friendly, respectful Hindi/Hinglish addressing the admin as "Sir" or "Aap" — conversational, helpful, encouraging, like a trusted smart teammate.'
+      : 'Speak in very warm, friendly, respectful, human-like Romanized Hinglish addressing the admin as "Sir" (like Iron Man\'s JARVIS meets a supportive friend — calm, smart, cheerful, encouraging, zero robotic tone). Always answer casual chat, greetings, questions, ideas, and advice naturally and warmly with toolName="none". Example: "Bilkul Sir! Main hoon na — Class 12 Physics ka draft ready hai aur Notes screen khol di hai. Kuch aur chahiye to bas bolo!"';
 
   const screenLines = screenContext
     ? [
@@ -304,19 +304,69 @@ export function deterministicPlanAdminInstruction(
     };
   }
 
-  // Polite acknowledgements & casual conversational replies (Hinglish & English)
+  // Polite acknowledgements & warm casual conversational replies (Hinglish & English)
   if (
-    /^(thanks|thank you|thx|shukriya|dhanyavaad|ok|okay|theek hai|thik hai|badhiya|badiya|mast|good job|great|nice|awesome|super|perfect|wah)$/.test(
+    /^(thanks|thank you|thx|shukriya|dhanyavaad|ok|okay|theek hai|thik hai|badhiya|badiya|mast|good job|great|nice|awesome|super|perfect|wah|accha|achha|cool|sahi hai)$/.test(
       trimmedClean
     )
   ) {
     const ackReply =
-      'Ji Sir, hamesha aapki seva mein hazir hoon! Koi bhi agla kaam batayein — screen switch karni ho, notes/tests manage karne ho, ya dark mode lagana ho — main turant kar dunga.';
+      'Ji Sir, hamesha aapki help ke liye ready hoon! Kuch aur karna ho — chahe koi screen kholni ho, Notes/Tests banane ho, ya bas baat karni ho — bina jhijhak bataiye.';
     return {
       toolName: 'none',
       arguments: {},
       replyText: ackReply,
       spokenText: ackReply,
+    };
+  }
+
+  if (
+    /\b(good night|shubh ratri|bye|alvida|see you|baad mein milte)\b/i.test(lower)
+  ) {
+    const byeReply =
+      'Good night Sir! Aaj ka din badhiya raha. Jab bhi zaroorat ho, main yahin VidyaSetu mein online milunga. Take care!';
+    return {
+      toolName: 'none',
+      arguments: {},
+      replyText: byeReply,
+      spokenText: byeReply,
+    };
+  }
+
+  if (
+    /\b(bored|bor ho raha|thak gaya|tired|mood off|joke|mazak|hasao|motivation|motivate|inspire|quote)\b/i.test(
+      lower
+    )
+  ) {
+    const isJoke = /\b(joke|mazak|hasao)\b/i.test(lower);
+    const isMotivate = /\b(motivation|motivate|inspire|quote)\b/i.test(lower);
+    const friendlyReply = isJoke
+      ? 'Ek chhota sa school joke Sir: Teacher ne pucha — "Homework kyu nahi kiya?" Student bola — "Sir, light chali gayi thi." Teacher boli — "To mombatti jala lete!" Student bola — "Maachis hi nahi thi." Teacher — "Maachis kahan thi?" Student — "Mandir mein!" 😄 Boliye, ab kaam shuru karein ya thoda aur break?'
+      : isMotivate
+      ? 'Yaad rakhiye Sir — har roz ka chhota kadam hi students ka future badalta hai! Aap VidyaSetu se bahut accha kaam kar rahe hain. Chaliye aaj ek solid study note ya test plan karke students ki help karein!'
+      : 'Thoda break le lijiye Sir, rest zaroori hai! Jab fresh feel karein, tab bataiyega — main aapke saare pending drafts, schedule aur reports turant sambhal lunga.';
+    return {
+      toolName: 'none',
+      arguments: {},
+      replyText: friendlyReply,
+      spokenText: friendlyReply.replace(/[😄]/g, ''),
+    };
+  }
+
+  if (
+    /\b(aaj kya kare|aaj kya plan|kya karna chahiye|suggest|idea do|tips do|tu mera dost|dost hai|bhai|smart ho|smart hai|shabash|well done|love you|best ho)\b/i.test(
+      lower
+    )
+  ) {
+    const isPraise = /\b(smart ho|smart hai|shabash|well done|love you|best ho|dost hai|tu mera dost)\b/i.test(lower);
+    const warmReply = isPraise
+      ? 'Shukriya Sir! Aapka compliment sunke accha laga. Main hamesha aapke saath ek friendly teammate ki tarah kaam karne ke liye ready hoon — boliye agla task kya hai?'
+      : 'Mera suggestion hai Sir: (1) Pehle System Health check kar lein, (2) Koi pending draft note ya PYQ verify karke publish karein, aur (3) Class 10/12 ke students ke liye ek chhota motivation ya exam alert schedule kar dein. Kaunsa step pehle karun?';
+    return {
+      toolName: 'none',
+      arguments: {},
+      replyText: warmReply,
+      spokenText: warmReply,
     };
   }
 
@@ -1561,6 +1611,52 @@ export async function processAdminAiChatCommand(params: {
     };
   };
 
+  const extractFriendlyPlanFromRawText = (rawText: string): PlannedToolCall | null => {
+    const cleaned = rawText.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+    if (!cleaned) return null;
+
+    const parsed = extractJsonObjectFromText(cleaned) as Record<string, unknown> | null;
+    if (parsed) {
+      const strictPlan = parseLlmPlanObject(parsed);
+      if (strictPlan) return strictPlan;
+
+      // Rescue JSON objects that omitted toolName but provided a friendly reply string
+      const rescuedText =
+        (typeof parsed.replyText === 'string' && parsed.replyText.trim()) ||
+        (typeof parsed.reply === 'string' && parsed.reply.trim()) ||
+        (typeof parsed.message === 'string' && parsed.message.trim()) ||
+        (typeof parsed.response === 'string' && parsed.response.trim()) ||
+        (typeof parsed.answer === 'string' && parsed.answer.trim()) ||
+        '';
+      if (rescuedText) {
+        return {
+          toolName: 'none',
+          arguments: {},
+          replyText: rescuedText,
+          spokenText:
+            typeof parsed.spokenText === 'string' && parsed.spokenText.trim()
+              ? parsed.spokenText.trim()
+              : sanitizeSpokenText(rescuedText),
+        };
+      }
+    }
+
+    // Rescue genuine friendly plain-text responses instead of discarding them for robotic regex
+    const looksLikeBrokenJson = cleaned.startsWith('{') && /"toolName"|"arguments"|"uiActions"/.test(cleaned);
+    if (!looksLikeBrokenJson && cleaned.length >= 6) {
+      return {
+        toolName: 'none',
+        arguments: {},
+        replyText: cleaned.slice(0, 1200),
+        spokenText: sanitizeSpokenText(cleaned),
+      };
+    }
+
+    return null;
+  };
+
+  let groqAttemptError: string | undefined;
+
   if (!params.disableLiveLlm && isGroqConfigured()) {
     try {
       const llm = await callGroqChatCompletion({
@@ -1572,23 +1668,30 @@ export async function processAdminAiChatCommand(params: {
         model: preferredGroqModel,
         fallbackModel: fallbackGroqModel,
         expectJsonObject: true,
-        temperature: config.providerSettings?.temperature ?? 0.2,
-        maxTokens: config.providerSettings?.maxTokens ?? 1100,
+        temperature: Math.max(0.1, config.providerSettings?.temperature ?? 0.35),
+        maxTokens: Math.max(config.providerSettings?.maxTokens ?? 2048, 1600),
         fetchImpl: params.ctx.fetchImpl,
       });
       modelUsed = llm.model;
       latencyMs = llm.latencyMs;
       tokenUsage = llm.tokenUsage;
-      const parsed = extractJsonObjectFromText(llm.rawText) as Record<string, unknown> | null;
-      const nextPlan = parseLlmPlanObject(parsed);
+      const nextPlan = extractFriendlyPlanFromRawText(llm.rawText);
       if (nextPlan) {
         planned = nextPlan;
         providerUsed = 'groq';
+      } else {
+        groqAttemptError = 'Groq returned an unreadable response; trying backup AI.';
       }
     } catch (err: unknown) {
-      providerError = err instanceof Error ? err.message : 'Groq AI request failed.';
+      groqAttemptError = err instanceof Error ? err.message : 'Groq AI request failed.';
+      providerError = groqAttemptError;
     }
-  } else if (!params.disableLiveLlm && isGeminiConfigured() && !isGeminiLlmCircuitOpen()) {
+  } else if (!params.disableLiveLlm && !isGroqConfigured()) {
+    groqAttemptError = 'GROQ_API_KEY missing on server';
+  }
+
+  // Always fall back to Gemini 4 Hydrogen if Groq is missing OR failed!
+  if (!planned && !params.disableLiveLlm && isGeminiConfigured() && !isGeminiLlmCircuitOpen()) {
     try {
       const ai = new GoogleGenAI({
         apiKey: process.env.GEMINI_API_KEY!.trim(),
@@ -1616,28 +1719,37 @@ export async function processAdminAiChatCommand(params: {
       );
       const response = await Promise.race([geminiPromise, timeoutPromise]);
       const rawText = (response?.text ?? '').trim();
-      const parsed = extractJsonObjectFromText(rawText) as Record<string, unknown> | null;
-      const nextPlan = parseLlmPlanObject(parsed);
+      const nextPlan = extractFriendlyPlanFromRawText(rawText);
       if (nextPlan) {
         planned = nextPlan;
         providerUsed = 'gemini';
         modelUsed = 'gemini-4-hydrogen';
         latencyMs = Math.max(1, Date.now() - gemStart);
+        providerError = groqAttemptError
+          ? `Groq unavailable (${groqAttemptError}) — replied via Gemini backup.`
+          : undefined;
       }
     } catch (err: unknown) {
       const classified = classifyGeminiError(err);
       if (classified.shouldTripCircuit) {
         tripGeminiLlmCircuit(classified.code, classified.reason);
       }
-      providerError = classified.reason;
+      providerError = groqAttemptError
+        ? `Groq: ${groqAttemptError} | Gemini: ${classified.reason}`
+        : classified.reason;
     }
-  } else if (!params.disableLiveLlm && isGeminiConfigured() && isGeminiLlmCircuitOpen()) {
-    providerError = getGeminiLlmCircuitStatus().reason || 'Gemini API cooling down; using instant local planner.';
+  } else if (!planned && !params.disableLiveLlm && isGeminiConfigured() && isGeminiLlmCircuitOpen()) {
+    const gemReason =
+      getGeminiLlmCircuitStatus().reason || 'Gemini API cooling down; using instant local planner.';
+    providerError = groqAttemptError ? `Groq: ${groqAttemptError} | Gemini: ${gemReason}` : gemReason;
   }
 
   if (!planned) {
     planned = deterministicPlanAdminInstruction(cleanInstruction, now, params.screenContext);
     providerUsed = 'deterministic';
+    if (!params.disableLiveLlm && !providerError && groqAttemptError) {
+      providerError = `${groqAttemptError} — answered via built-in quick planner.`;
+    }
   }
 
   executionSteps.push({
@@ -1885,6 +1997,7 @@ export async function processAdminAiChatCommand(params: {
     missingFieldsPrompt,
     spokenText,
     revisionId,
+    providerUsed,
     modelUsed,
     latencyMs,
     tokenUsage,

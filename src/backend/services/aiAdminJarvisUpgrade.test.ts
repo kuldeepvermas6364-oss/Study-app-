@@ -693,5 +693,79 @@ describe('VIDYA AI JARVIS Upgrade', () => {
     });
     assert.equal(createRes.refreshRequired, true);
   });
+
+  it('rescues friendly plain-text or partial-JSON Groq responses and keeps warm Hinglish conversation', async () => {
+    const prevKey = process.env.GROQ_API_KEY;
+    process.env.GROQ_API_KEY = 'gsk_friendly_rescue_test';
+    try {
+      // 1. Plain-text friendly reply from Groq (no JSON wrapper) is preserved instead of thrown away
+      const plainRes = await processAdminAiChatCommand({
+        instruction: 'Aaj mood thoda off hai, kuch accha bolo',
+        ctx: {
+          ...CTX,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({
+                model: 'llama-3.3-70b-versatile',
+                choices: [
+                  {
+                    message: {
+                      content: 'Arre Sir, tension bilkul mat lo! Ek cup chai lo, sab sahi ho jayega — main yahin hoon.',
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 20, completion_tokens: 22, total_tokens: 42 },
+              }),
+              { status: 200 }
+            ),
+        },
+      });
+      assert.equal(plainRes.providerUsed, 'groq');
+      assert.ok(plainRes.reply.includes('chai lo'));
+
+      // 2. Partial JSON missing toolName is rescued as friendly toolName="none"
+      const partialRes = await processAdminAiChatCommand({
+        instruction: 'Kaisa chal raha hai?',
+        ctx: {
+          ...CTX,
+          fetchImpl: async () =>
+            new Response(
+              JSON.stringify({
+                model: 'openai/gpt-oss-20b',
+                choices: [
+                  {
+                    message: {
+                      content: '{"replyText":"Bilkul mast Sir! Saare VidyaSetu modules online hain."}',
+                    },
+                  },
+                ],
+                usage: { prompt_tokens: 20, completion_tokens: 15, total_tokens: 35 },
+              }),
+              { status: 200 }
+            ),
+        },
+      });
+      assert.equal(partialRes.providerUsed, 'groq');
+      assert.ok(partialRes.reply.includes('Bilkul mast Sir'));
+    } finally {
+      if (prevKey === undefined) delete process.env.GROQ_API_KEY;
+      else process.env.GROQ_API_KEY = prevKey;
+    }
+
+    // 3. Offline warm Hinglish conversational intents
+    const jokeRes = await processAdminAiChatCommand({
+      instruction: 'Ek joke sunao',
+      disableLiveLlm: true,
+      ctx: CTX,
+    });
+    assert.ok(jokeRes.reply.toLowerCase().includes('joke'));
+
+    const planRes = await processAdminAiChatCommand({
+      instruction: 'Aaj kya plan hai?',
+      disableLiveLlm: true,
+      ctx: CTX,
+    });
+    assert.ok(planRes.reply.includes('suggestion'));
+  });
 });
 

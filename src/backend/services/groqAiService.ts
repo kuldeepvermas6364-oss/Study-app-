@@ -564,16 +564,45 @@ export async function callGroqChatCompletion(params: {
     });
   };
 
+  const isGptOssReasoningModel = (modelId: string) =>
+    modelId.trim().toLowerCase().startsWith('openai/gpt-oss');
+
+  const isReasoningModel = (modelId: string) => {
+    const lower = modelId.trim().toLowerCase();
+    return (
+      lower.startsWith('openai/gpt-oss') ||
+      lower.includes('qwen3') ||
+      lower.includes('deepseek-r1')
+    );
+  };
+
+  const stripThinkBlocks = (text: string): string =>
+    text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim();
+
   const runForModel = async (
     targetModel: string,
-    allowJsonResponseFormat = Boolean(params.expectJsonObject && !params.hasVisionAttachment)
+    allowJsonResponseFormat = Boolean(params.expectJsonObject && !params.hasVisionAttachment),
+    allowReasoningEffort = isGptOssReasoningModel(targetModel),
+    minTokensOverride?: number,
+    allowEmptyRetry = true
   ): Promise<GroqCompletionResult> => {
+    const baseMaxTokens = params.maxTokens ?? 2048;
+    const effectiveMaxTokens = minTokensOverride
+      ? Math.max(baseMaxTokens, minTokensOverride)
+      : isReasoningModel(targetModel)
+      ? Math.max(baseMaxTokens, 2048)
+      : baseMaxTokens;
+
     const requestPayload: Record<string, unknown> = {
       model: targetModel,
       messages: prepareMessagesForModel(targetModel),
-      temperature: params.temperature ?? 0.25,
-      max_tokens: params.maxTokens ?? 2048,
+      temperature: params.temperature ?? 0.35,
+      max_tokens: effectiveMaxTokens,
     };
+
+    if (allowReasoningEffort) {
+      requestPayload.reasoning_effort = 'low';
+    }
 
     if (allowJsonResponseFormat) {
       requestPayload.response_format = { type: 'json_object' };
@@ -598,16 +627,26 @@ export async function callGroqChatCompletion(params: {
         const parsedBody = (await response.json().catch(() => ({}))) as Record<string, unknown>;
         if (!response.ok) {
           const mapped = mapGroqHttpError(response.status, parsedBody, targetModel);
+          const lowerMsg = mapped.message.toLowerCase();
           if (mapped.code === 'AI_RATE_LIMIT') {
             telemetryState.rateLimitCount += 1;
           }
           if (
+            allowReasoningEffort &&
+            mapped.code === 'AI_BAD_REQUEST' &&
+            (lowerMsg.includes('reasoning') || lowerMsg.includes('unsupported parameter'))
+          ) {
+            return runForModel(targetModel, allowJsonResponseFormat, false, minTokensOverride, allowEmptyRetry);
+          }
+          if (
             allowJsonResponseFormat &&
             mapped.code === 'AI_BAD_REQUEST' &&
-            (mapped.message.toLowerCase().includes('json') ||
-              mapped.message.toLowerCase().includes('response_format'))
+            (lowerMsg.includes('json') ||
+              lowerMsg.includes('response_format') ||
+              lowerMsg.includes('failed_generation') ||
+              lowerMsg.includes('schema'))
           ) {
-            return runForModel(targetModel, false);
+            return runForModel(targetModel, false, allowReasoningEffort, minTokensOverride, allowEmptyRetry);
           }
           if (mapped.statusCode === 401 || mapped.statusCode === 429 || mapped.statusCode === 400) {
             throw mapped;
@@ -620,9 +659,21 @@ export async function callGroqChatCompletion(params: {
         const choices = Array.isArray(parsedBody.choices) ? parsedBody.choices : [];
         const firstChoice = (choices[0] ?? {}) as Record<string, unknown>;
         const messageObj = (firstChoice.message ?? {}) as Record<string, unknown>;
-        const rawText = typeof messageObj.content === 'string' ? messageObj.content.trim() : '';
+        const rawContent = typeof messageObj.content === 'string' ? messageObj.content : '';
+        const rawText = stripThinkBlocks(rawContent);
         if (!rawText) {
-          throw new AiProviderRequestError('Groq returned an empty response. Please retry.', 502, 'AI_EMPTY_RESPONSE');
+          const hasReasoning =
+            typeof messageObj.reasoning === 'string' && messageObj.reasoning.trim().length > 0;
+          if (allowEmptyRetry && (hasReasoning || isReasoningModel(targetModel) || allowJsonResponseFormat)) {
+            return runForModel(targetModel, false, allowReasoningEffort, 3072, false);
+          }
+          throw new AiProviderRequestError(
+            hasReasoning
+              ? 'Groq reasoning model used its token limit before replying.'
+              : 'Groq returned an empty response. Please retry.',
+            502,
+            'AI_EMPTY_RESPONSE'
+          );
         }
 
         const usageRaw = (parsedBody.usage ?? {}) as Record<string, unknown>;
@@ -668,6 +719,18 @@ export async function callGroqChatCompletion(params: {
     throw lastErr ?? new AiProviderRequestError('Groq AI request failed.', 502);
   };
 
+  const isFallbackableGroqError = (err: unknown): boolean =>
+    err instanceof AiProviderRequestError &&
+    err.code !== 'AI_KEY_INVALID' &&
+    err.statusCode !== 401 &&
+    err.statusCode !== 403 &&
+    (err.code === 'AI_RATE_LIMIT' ||
+      err.code === 'AI_MODEL_UNAVAILABLE' ||
+      err.code === 'AI_EMPTY_RESPONSE' ||
+      err.code === 'AI_BAD_REQUEST' ||
+      err.code === 'AI_UPSTREAM_ERROR' ||
+      err.code === 'AI_TIMEOUT');
+
   const execute = async (): Promise<GroqCompletionResult> => {
     const overallStart = Date.now();
     telemetryState.totalRequests += 1;
@@ -704,10 +767,7 @@ export async function callGroqChatCompletion(params: {
     try {
       return finalizeSuccess(await runForModel(primaryModel));
     } catch (primaryErr: unknown) {
-      const canFallback =
-        primaryErr instanceof AiProviderRequestError &&
-        (primaryErr.code === 'AI_RATE_LIMIT' || primaryErr.code === 'AI_MODEL_UNAVAILABLE');
-      if (!canFallback) {
+      if (!isFallbackableGroqError(primaryErr)) {
         return finalizeError(primaryErr);
       }
 
@@ -727,11 +787,7 @@ export async function callGroqChatCompletion(params: {
             return finalizeSuccess(await runForModel(candidate));
           } catch (candidateErr: unknown) {
             lastErr = candidateErr;
-            if (
-              candidateErr instanceof AiProviderRequestError &&
-              candidateErr.code !== 'AI_RATE_LIMIT' &&
-              candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
-            ) {
+            if (!isFallbackableGroqError(candidateErr)) {
               return finalizeError(candidateErr);
             }
           }
@@ -739,31 +795,19 @@ export async function callGroqChatCompletion(params: {
         return finalizeError(lastErr);
       }
 
-      if (configuredFallback && !triedModels.has(configuredFallback)) {
-        triedModels.add(configuredFallback);
-        try {
-          return finalizeSuccess(await runForModel(configuredFallback));
-        } catch (cfgFallbackErr: unknown) {
-          lastErr = cfgFallbackErr;
-          if (
-            !(cfgFallbackErr instanceof AiProviderRequestError) ||
-            (cfgFallbackErr.code !== 'AI_RATE_LIMIT' && cfgFallbackErr.code !== 'AI_MODEL_UNAVAILABLE')
-          ) {
-            return finalizeError(cfgFallbackErr);
-          }
-        }
-      }
+      const staticTextFallbacks = [
+        configuredFallback,
+        DEFAULT_GROQ_TEXT_MODEL,
+        FREE_FALLBACK_TEXT_MODEL,
+      ].filter((m, idx, arr) => Boolean(m) && !triedModels.has(m) && arr.indexOf(m) === idx);
 
-      if (!triedModels.has(FREE_FALLBACK_TEXT_MODEL)) {
-        triedModels.add(FREE_FALLBACK_TEXT_MODEL);
+      for (const fallbackCandidate of staticTextFallbacks) {
+        triedModels.add(fallbackCandidate);
         try {
-          return finalizeSuccess(await runForModel(FREE_FALLBACK_TEXT_MODEL));
+          return finalizeSuccess(await runForModel(fallbackCandidate));
         } catch (fallbackErr: unknown) {
           lastErr = fallbackErr;
-          if (
-            !(fallbackErr instanceof AiProviderRequestError) ||
-            (fallbackErr.code !== 'AI_RATE_LIMIT' && fallbackErr.code !== 'AI_MODEL_UNAVAILABLE')
-          ) {
+          if (!isFallbackableGroqError(fallbackErr)) {
             return finalizeError(fallbackErr);
           }
         }
@@ -777,11 +821,7 @@ export async function callGroqChatCompletion(params: {
           return finalizeSuccess(await runForModel(candidate));
         } catch (candidateErr: unknown) {
           lastErr = candidateErr;
-          if (
-            candidateErr instanceof AiProviderRequestError &&
-            candidateErr.code !== 'AI_RATE_LIMIT' &&
-            candidateErr.code !== 'AI_MODEL_UNAVAILABLE'
-          ) {
+          if (!isFallbackableGroqError(candidateErr)) {
             return finalizeError(candidateErr);
           }
         }
