@@ -49,7 +49,12 @@ export default defineConfig(() => {
           maximumFileSizeToCacheInBytes: 10 * 1024 * 1024,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           importScripts: ['/sw-notifications.js'],
-          navigateFallbackDenylist: [/^\/api\//, /^\/google[a-z0-9]+\.html$/i],
+          navigateFallbackDenylist: [
+            /^\/api\//,
+            /^\/google[a-z0-9]+\.html$/i,
+            /^\/robots\.txt$/i,
+            /^\/sitemap\.xml$/i,
+          ],
           runtimeCaching: [
             {
               urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
