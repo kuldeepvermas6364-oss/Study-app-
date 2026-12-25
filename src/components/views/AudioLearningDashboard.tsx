@@ -1206,7 +1206,7 @@ export function AudioLearningDashboard({
   }`;
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-6">
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 pb-28 sm:pb-24 space-y-4 sm:space-y-6">
       {pdfModalTarget && (
         <PdfReaderModal
           assetId={pdfModalTarget.assetId}

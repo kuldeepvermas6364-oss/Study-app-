@@ -888,30 +888,33 @@ export function StudentProfilePanel({
       {/* =====================================================================
           1. HEADER SECTION (With Avatar, Name, Student ID, Verification & Quick Actions)
           ===================================================================== */}
-      <SurfacePanel highContrast={highContrast} className="space-y-5 p-5 sm:p-6 rounded-3xl shadow-sm border border-slate-200/80 dark:border-slate-800">
-        <div className="flex flex-col md:flex-row md:items-center justify-between gap-5 border-b border-slate-100 dark:border-slate-800/80 pb-5">
-          {/* Left: Avatar with Camera button + Student Info */}
-          <div className="flex items-start sm:items-center gap-4">
+      <SurfacePanel
+        highContrast={highContrast}
+        className="space-y-4 p-4 sm:p-6 rounded-3xl shadow-sm border border-slate-200/80 dark:border-slate-800 bg-gradient-to-b from-blue-50/70 via-white to-white dark:from-slate-900 dark:via-slate-900 dark:to-slate-950"
+      >
+        <div className="flex flex-col items-center text-center md:flex-row md:items-center md:text-left md:justify-between gap-4 pb-4 border-b border-slate-100 dark:border-slate-800/80">
+          {/* Avatar + Student Identity */}
+          <div className="flex flex-col items-center md:flex-row md:items-center gap-3 md:gap-4 min-w-0 w-full md:w-auto">
             <div className="relative group shrink-0">
               {activePhotoUrl ? (
                 <img
                   src={activePhotoUrl}
                   alt={`${displayName} profile`}
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl object-cover border-2 border-indigo-500/50 dark:border-indigo-400/50 shadow-md"
+                  className="w-20 h-20 sm:w-22 sm:h-22 rounded-full object-cover ring-4 ring-white dark:ring-slate-900 border border-indigo-400/50 dark:border-indigo-400/40 shadow-md"
                   referrerPolicy="no-referrer"
                 />
               ) : (
                 <div
-                  className="w-16 h-16 sm:w-20 sm:h-20 rounded-2xl bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-700 text-white font-display font-extrabold text-xl sm:text-2xl flex items-center justify-center shadow-md border-2 border-white/20"
+                  className="w-20 h-20 sm:w-22 sm:h-22 rounded-full bg-gradient-to-tr from-blue-600 via-indigo-600 to-purple-700 text-white font-display font-extrabold text-2xl flex items-center justify-center shadow-md ring-4 ring-white dark:ring-slate-900"
                   aria-hidden="true"
                 >
-                  {user ? getInitials(displayName) : <User className="w-8 h-8" />}
+                  {user ? getInitials(displayName) : <User className="w-9 h-9" />}
                 </div>
               )}
 
-              {/* Camera / Edit Photo quick badge */}
+              {/* Camera / Remove Photo badges cleanly placed on opposite corners */}
               {user && (
-                <div className="absolute -bottom-1 -right-1 flex gap-1">
+                <>
                   <button
                     type="button"
                     onClick={() => {
@@ -919,7 +922,7 @@ export function StudentProfilePanel({
                     }}
                     title="फोटो अपलोड करें"
                     aria-label="Upload profile picture"
-                    className="w-7 h-7 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                    className="absolute -bottom-0.5 -right-0.5 w-8 h-8 rounded-full bg-blue-600 hover:bg-blue-700 text-white flex items-center justify-center shadow-md border-2 border-white dark:border-slate-900 cursor-pointer transition-transform active:scale-95"
                   >
                     <Camera className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
@@ -929,54 +932,54 @@ export function StudentProfilePanel({
                       onClick={handleRemovePhoto}
                       title="फोटो हटाएं"
                       aria-label="Remove profile picture"
-                      className="w-7 h-7 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-lg border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-105 active:scale-95"
+                      className="absolute -bottom-0.5 -left-0.5 w-8 h-8 rounded-full bg-red-600 hover:bg-red-700 text-white flex items-center justify-center shadow-md border-2 border-white dark:border-slate-900 cursor-pointer transition-transform active:scale-95"
                     >
-                      <Trash2 className="w-3 h-3" aria-hidden="true" />
+                      <Trash2 className="w-3.5 h-3.5" aria-hidden="true" />
                     </button>
                   )}
-                </div>
+                </>
               )}
             </div>
 
-            <div className="space-y-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 truncate">
+            <div className="space-y-1.5 min-w-0 w-full md:w-auto">
+              <div className="flex flex-wrap items-center justify-center md:justify-start gap-2">
+                <h1 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 leading-snug max-w-full break-words">
                   {user ? displayName : 'विद्यार्थी प्रोफ़ाइल'}
                 </h1>
-                {user?.emailVerified ? (
-                  <span className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 dark:bg-emerald-950/70 dark:text-emerald-300 border border-emerald-300 dark:border-emerald-800">
-                    <CheckCircle2 className="w-3 h-3" aria-hidden="true" />
-                    <span>सत्यापित खाता</span>
-                  </span>
-                ) : user ? (
-                  <button
-                    type="button"
-                    onClick={handleResendVerification}
-                    className="inline-flex items-center gap-1 text-[11px] font-bold px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 dark:bg-amber-950/70 dark:text-amber-300 border border-amber-300 dark:border-amber-800 hover:underline cursor-pointer"
-                    title="सत्यापन ईमेल पुनः भेजें"
-                  >
-                    <AlertCircle className="w-3 h-3 text-amber-600" aria-hidden="true" />
-                    <span>असत्यापित (ईमेल भेजें)</span>
-                  </button>
-                ) : null}
               </div>
 
               {user ? (
-                <div className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-300">
-                  {usernameDisplay && (
-                    <span className="font-semibold text-indigo-600 dark:text-indigo-400">
-                      {usernameDisplay}
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center justify-center md:justify-start gap-x-2.5 gap-y-1 text-xs text-slate-600 dark:text-slate-300">
+                    {usernameDisplay && (
+                      <span className="font-semibold text-indigo-600 dark:text-indigo-400">
+                        {usernameDisplay}
+                      </span>
+                    )}
+                    <span className="font-mono text-[11px] tabular-nums text-slate-500 dark:text-slate-400">
+                      ID: {uniqueStudentId}
                     </span>
-                  )}
-                  <span>•</span>
-                  <span className="font-mono text-[11px] bg-slate-100 dark:bg-slate-800 px-2 py-0.5 rounded text-slate-700 dark:text-slate-300">
-                    ID: {uniqueStudentId}
-                  </span>
-                  <span>•</span>
-                  <span>
+                    {user.emailVerified ? (
+                      <span className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
+                        <CheckCircle2 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>सत्यापित खाता</span>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={handleResendVerification}
+                        className="inline-flex items-center gap-1 text-[11px] font-semibold text-amber-800 dark:text-amber-300 hover:underline cursor-pointer"
+                        title="सत्यापन ईमेल पुनः भेजें"
+                      >
+                        <AlertCircle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>असत्यापित · ईमेल भेजें</span>
+                      </button>
+                    )}
+                  </div>
+                  <p className="text-xs font-medium text-slate-700 dark:text-slate-200">
                     कक्षा {activeClassLevel} ({activeBoardName})
-                    {activeStreamName ? ` • ${activeStreamName}` : ''}
-                  </span>
+                    {activeStreamName ? ` · ${activeStreamName}` : ''}
+                  </p>
                 </div>
               ) : (
                 <p className="text-xs text-slate-500 dark:text-slate-400">
@@ -986,34 +989,38 @@ export function StudentProfilePanel({
             </div>
           </div>
 
-          {/* Right: Action Buttons */}
+          {/* Balanced Action Buttons (3-col strip on mobile, inline on desktop) */}
           {user && (
-            <div className="flex flex-wrap items-center gap-2">
+            <div className="grid grid-cols-3 gap-2 w-full md:w-auto md:flex md:items-center md:shrink-0 pt-1 md:pt-0">
               <Button
                 variant={activeTab === 'profile' ? 'primary' : 'secondary'}
                 size="sm"
                 onClick={() => setActiveTab('profile')}
+                className="min-h-11 px-2.5 sm:px-3.5 text-xs justify-center whitespace-nowrap"
               >
-                <Edit3 className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>प्रोफ़ाइल संपादित करें</span>
+                <Edit3 className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">संपादित</span>
+                <span className="hidden sm:inline">प्रोफ़ाइल संपादित करें</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={handleSyncToWorkspace}
                 title="वर्तमान कक्षा और बोर्ड को लर्निंग वर्कस्पेस से सिंक करें"
+                className="min-h-11 px-2.5 sm:px-3.5 text-xs justify-center whitespace-nowrap"
               >
-                <RotateCw className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>वर्कस्पेस सिंक</span>
+                <RotateCw className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span className="sm:hidden">सिंक</span>
+                <span className="hidden sm:inline">वर्कस्पेस सिंक</span>
               </Button>
               <Button
                 variant="secondary"
                 size="sm"
                 onClick={() => setSignOutModalOpen(true)}
                 disabled={authBusy}
-                className="text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50"
+                className="min-h-11 px-2.5 sm:px-3.5 text-xs justify-center whitespace-nowrap text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/50"
               >
-                <LogOut className="w-3.5 h-3.5" aria-hidden="true" />
+                <LogOut className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
                 <span>लॉग आउट</span>
               </Button>
             </div>
@@ -1063,21 +1070,21 @@ export function StudentProfilePanel({
             <div
               role="tablist"
               aria-label="Student authentication options"
-              className="inline-flex flex-wrap rounded-2xl border border-slate-300 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-1.5 gap-1.5"
+              className="grid grid-cols-3 w-full sm:inline-flex sm:w-auto rounded-2xl border border-slate-200 dark:border-slate-700 bg-slate-100 dark:bg-slate-900 p-1 gap-1"
             >
               <button
                 type="button"
                 role="tab"
                 aria-selected={authTab === 'login'}
                 onClick={() => setAuthTab('login')}
-                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                className={`min-h-11 px-2 sm:px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
                   authTab === 'login'
-                    ? 'bg-blue-600 text-white shadow'
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 shadow-xs'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
-                <LogIn className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>लॉग इन करें</span>
+                <LogIn className="w-3.5 h-3.5 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span>लॉग इन</span>
               </button>
 
               <button
@@ -1085,14 +1092,14 @@ export function StudentProfilePanel({
                 role="tab"
                 aria-selected={authTab === 'register'}
                 onClick={() => setAuthTab('register')}
-                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                className={`min-h-11 px-2 sm:px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
                   authTab === 'register'
-                    ? 'bg-blue-600 text-white shadow'
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 shadow-xs'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
-                <UserPlus className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>नया खाता बनाएं</span>
+                <UserPlus className="w-3.5 h-3.5 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span>नया खाता</span>
               </button>
 
               <button
@@ -1100,14 +1107,15 @@ export function StudentProfilePanel({
                 role="tab"
                 aria-selected={authTab === 'reset'}
                 onClick={() => setAuthTab('reset')}
-                className={`min-h-10 px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center gap-1.5 transition-colors ${
+                className={`min-h-11 px-2 sm:px-4 py-2 rounded-xl text-xs font-bold cursor-pointer inline-flex items-center justify-center gap-1 sm:gap-1.5 whitespace-nowrap transition-colors ${
                   authTab === 'reset'
-                    ? 'bg-blue-600 text-white shadow'
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 shadow-xs'
                     : 'text-slate-700 dark:text-slate-300 hover:bg-white/80 dark:hover:bg-slate-800'
                 }`}
               >
-                <KeyRound className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>पासवर्ड भूल गए?</span>
+                <KeyRound className="w-3.5 h-3.5 shrink-0 hidden sm:inline" aria-hidden="true" />
+                <span className="sm:hidden">रीसेट</span>
+                <span className="hidden sm:inline">पासवर्ड भूल गए?</span>
               </button>
             </div>
 
@@ -1225,47 +1233,53 @@ export function StudentProfilePanel({
             TAB NAVIGATION BAR (When Authenticated)
             ===================================================================== */}
         {user && (
-          <div
-            role="tablist"
-            aria-label="Profile navigation sections"
-            className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-1 border-t border-slate-100 dark:border-slate-800/80 no-scrollbar"
-          >
-            {workspaceTabs.map((t) => {
-              const Icon = t.icon;
-              const selected = activeTab === t.id;
-              return (
-                <button
-                  key={t.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={selected}
-                  onClick={() => {
-                    setActiveTab(t.id);
-                    setErrorMessage(null);
-                    setStatusMessage(null);
-                  }}
-                  className={`min-h-10 px-3.5 py-1.5 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-2 transition-all shrink-0 ${
-                    selected
-                      ? 'bg-blue-600 text-white shadow-sm'
-                      : 'text-slate-600 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800/80'
-                  }`}
-                >
-                  <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span>{t.label}</span>
-                  {typeof t.badge === 'number' && t.badge > 0 && (
-                    <span
-                      className={`text-[10px] font-extrabold px-1.5 py-0.2 rounded-full ${
-                        selected
-                          ? 'bg-white text-blue-700'
-                          : 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200'
-                      }`}
-                    >
-                      {t.badge}
-                    </span>
-                  )}
-                </button>
-              );
-            })}
+          <div className="relative -mx-1 px-1">
+            <div
+              role="tablist"
+              aria-label="Profile navigation sections"
+              className="flex items-center gap-1.5 overflow-x-auto pb-1 pt-0.5 no-scrollbar scroll-smooth snap-x"
+            >
+              {workspaceTabs.map((t) => {
+                const Icon = t.icon;
+                const selected = activeTab === t.id;
+                return (
+                  <button
+                    key={t.id}
+                    type="button"
+                    role="tab"
+                    aria-selected={selected}
+                    onClick={() => {
+                      setActiveTab(t.id);
+                      setErrorMessage(null);
+                      setStatusMessage(null);
+                    }}
+                    className={`min-h-11 px-3.5 py-2 rounded-xl text-xs font-bold whitespace-nowrap cursor-pointer inline-flex items-center gap-1.5 transition-colors shrink-0 snap-start ${
+                      selected
+                        ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 shadow-xs'
+                        : 'text-slate-600 dark:text-slate-300 bg-slate-100/80 dark:bg-slate-800/60 hover:bg-slate-200/80 dark:hover:bg-slate-800'
+                    }`}
+                  >
+                    <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>{t.label}</span>
+                    {typeof t.badge === 'number' && t.badge > 0 && (
+                      <span
+                        className={`text-[10px] font-extrabold tabular-nums px-1.5 py-0.5 rounded-full leading-none ${
+                          selected
+                            ? 'bg-white/95 text-blue-700 dark:bg-slate-950 dark:text-blue-300'
+                            : 'bg-white text-slate-800 dark:bg-slate-900 dark:text-slate-200'
+                        }`}
+                      >
+                        {t.badge}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+            <div
+              aria-hidden="true"
+              className="pointer-events-none md:hidden absolute right-1 top-0 bottom-1 w-6 bg-gradient-to-l from-white dark:from-slate-950 to-transparent"
+            />
           </div>
         )}
       </SurfacePanel>
@@ -1274,96 +1288,88 @@ export function StudentProfilePanel({
           TAB 1: DASHBOARD & LEARNING STATISTICS
           ===================================================================== */}
       {user && activeTab === 'dashboard' && (
-        <div className="space-y-6">
-          {/* Top 4 KPI Metrics */}
-          <div className="grid grid-cols-2 lg:grid-cols-4 gap-3.5">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
-              <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">कुल प्रगति</span>
-                <div className="w-8 h-8 rounded-xl bg-blue-50 dark:bg-blue-950 text-blue-600 flex items-center justify-center">
-                  <ClipboardCheck className="w-4 h-4" />
+        <div className="space-y-4">
+          {/* Unified Compact Progress Summary Card */}
+          <SurfacePanel highContrast={highContrast} className="p-4 sm:p-5 rounded-3xl space-y-4">
+            <div className="flex items-center justify-between gap-3">
+              <div className="space-y-1 min-w-0 flex-1">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                    <ClipboardCheck className="w-4 h-4 text-blue-600 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                    <span>कुल प्रगति</span>
+                  </span>
+                  <span className="font-display text-lg sm:text-xl font-extrabold tabular-nums text-slate-900 dark:text-slate-50">
+                    {overallProgressPercentage}%
+                  </span>
                 </div>
-              </div>
-              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
-                {overallProgressPercentage}%
-              </p>
-              <div className="w-full bg-slate-100 dark:bg-slate-800 h-2 rounded-full overflow-hidden">
-                <div
-                  className="bg-blue-600 h-full rounded-full transition-all"
-                  style={{ width: `${overallProgressPercentage}%` }}
-                />
+                <div className="w-full bg-slate-100 dark:bg-slate-800 h-2.5 rounded-full overflow-hidden">
+                  <div
+                    className="bg-gradient-to-r from-blue-600 to-indigo-600 h-full rounded-full transition-all"
+                    style={{ width: `${overallProgressPercentage}%` }}
+                  />
+                </div>
               </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
-              <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">औसत टेस्ट स्कोर</span>
-                <div className="w-8 h-8 rounded-xl bg-emerald-50 dark:bg-emerald-950 text-emerald-600 flex items-center justify-center">
-                  <Award className="w-4 h-4" />
+            {/* 3-Column Core Metrics Strip (compact, zero box clutter) */}
+            <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 pt-1 text-center">
+              <div className="px-1.5 space-y-0.5">
+                <div className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Award className="w-3.5 h-3.5 text-emerald-600 dark:text-emerald-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">टेस्ट स्कोर</span>
                 </div>
+                <p className="font-display text-base sm:text-lg font-extrabold tabular-nums text-slate-900 dark:text-slate-50">
+                  {averageTestScore !== null ? `${averageTestScore}%` : '—'}
+                </p>
               </div>
-              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
-                {averageTestScore !== null ? `${averageTestScore}%` : '—'}
-              </p>
-              <p className="text-[11px] text-slate-500 truncate">
-                {attempts.length > 0 ? `${attempts.length} टेस्ट दिए गए` : 'अभी कोई टेस्ट नहीं दिया'}
-              </p>
+              <div className="px-1.5 space-y-0.5">
+                <div className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Clock className="w-3.5 h-3.5 text-indigo-600 dark:text-indigo-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">समय</span>
+                </div>
+                <p className="font-display text-base sm:text-lg font-extrabold tabular-nums text-slate-900 dark:text-slate-50">
+                  {formatStudyDuration(metrics?.totalStudyTimeSeconds)}
+                </p>
+              </div>
+              <div className="px-1.5 space-y-0.5">
+                <div className="inline-flex items-center justify-center gap-1 text-[11px] font-medium text-slate-500 dark:text-slate-400">
+                  <Flame className="w-3.5 h-3.5 text-amber-600 dark:text-amber-400 shrink-0" aria-hidden="true" />
+                  <span className="truncate">स्ट्रीक</span>
+                </div>
+                <p className="font-display text-base sm:text-lg font-extrabold tabular-nums text-slate-900 dark:text-slate-50">
+                  {metrics?.learningStreakDays ? `${metrics.learningStreakDays} दिन` : '0 दिन'}
+                </p>
+              </div>
             </div>
 
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
-              <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">अध्ययन समय</span>
-                <div className="w-8 h-8 rounded-xl bg-purple-50 dark:bg-purple-950 text-purple-600 flex items-center justify-center">
-                  <Clock className="w-4 h-4" />
-                </div>
+            {/* 4-Column Activity Micro-Strip */}
+            <div className="grid grid-cols-4 divide-x divide-slate-200/80 dark:divide-slate-800 rounded-2xl bg-slate-50 dark:bg-slate-950/60 border border-slate-200/70 dark:border-slate-800 py-2.5 text-center">
+              <div className="px-1">
+                <p className="font-display text-sm sm:text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {metrics?.chaptersCompleted ?? 0}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">अध्याय</p>
               </div>
-              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
-                {formatStudyDuration(metrics?.totalStudyTimeSeconds)}
-              </p>
-              <p className="text-[11px] text-slate-500 truncate">कुल बिताया गया समय</p>
-            </div>
-
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-4 rounded-3xl shadow-xs space-y-2">
-              <div className="flex items-center justify-between text-slate-500">
-                <span className="text-xs font-semibold">अध्ययन स्ट्रीक</span>
-                <div className="w-8 h-8 rounded-xl bg-amber-50 dark:bg-amber-950 text-amber-600 flex items-center justify-center">
-                  <Flame className="w-4 h-4" />
-                </div>
+              <div className="px-1">
+                <p className="font-display text-sm sm:text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {totalTestsAttempted}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">टेस्ट</p>
               </div>
-              <p className="font-display text-2xl font-black text-slate-900 dark:text-slate-50">
-                {metrics?.learningStreakDays ? `${metrics.learningStreakDays} दिन` : '0 दिन'}
-              </p>
-              <p className="text-[11px] text-slate-500 truncate">लगातार सक्रियता</p>
+              <div className="px-1">
+                <p className="font-display text-sm sm:text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {metrics?.pyqsAttempted ?? 0}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">PYQs</p>
+              </div>
+              <div className="px-1">
+                <p className="font-display text-sm sm:text-base font-bold tabular-nums text-slate-900 dark:text-slate-100">
+                  {bookmarks.length}
+                </p>
+                <p className="text-[11px] text-slate-500 dark:text-slate-400 truncate">बुकमार्क</p>
+              </div>
             </div>
-          </div>
-
-          {/* Secondary Stats Grid */}
-          <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-center">
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
-              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {metrics?.chaptersCompleted ?? 0}
-              </p>
-              <p className="text-[11px] text-slate-500">अध्याय पूर्ण</p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
-              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {totalTestsAttempted}
-              </p>
-              <p className="text-[11px] text-slate-500">टेस्ट अटेम्प्ट</p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
-              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {metrics?.pyqsAttempted ?? 0}
-              </p>
-              <p className="text-[11px] text-slate-500">PYQs हल किए</p>
-            </div>
-            <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 p-3.5 rounded-2xl">
-              <p className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-                {bookmarks.length}
-              </p>
-              <p className="text-[11px] text-slate-500">बुकमार्क सहेजे</p>
-            </div>
-          </div>
+          </SurfacePanel>
 
           {/* Subject-Wise Progress Breakdown */}
           <SurfacePanel highContrast={highContrast} className="space-y-4 p-5 rounded-3xl">

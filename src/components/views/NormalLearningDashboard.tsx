@@ -490,7 +490,7 @@ export function NormalLearningDashboard({
     Boolean(previewPdf) || (activeSection === 'profile' && !user);
 
   return (
-    <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-8 pb-24 space-y-6">
+    <div className="max-w-7xl mx-auto px-3.5 sm:px-6 lg:px-8 py-5 sm:py-8 pb-28 sm:pb-24 space-y-4 sm:space-y-6">
       {previewPdf && (
         <PdfReaderModal
           assetId={previewPdf.assetId}
@@ -1175,26 +1175,32 @@ export function NormalLearningDashboard({
       {/* PYQ */}
       {activeSection === 'pyq' && (
         <SurfacePanel highContrast={highContrast} className="space-y-6">
-          <div className="grid grid-cols-1 sm:grid-cols-3 divide-y sm:divide-y-0 sm:divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-5">
-            <div className="py-2 sm:py-0 sm:pr-4 space-y-1">
-              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 01</p>
-              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Exact Repeats</p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.exactRepeat.length ?? 0} verified clusters
+          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-4 text-center sm:text-left">
+            <div className="pr-2 sm:pr-4 space-y-0.5">
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 01</p>
+              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
+                Exact Repeats
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.exactRepeat.length ?? 0} clusters
               </p>
             </div>
-            <div className="py-2 sm:py-0 sm:px-4 space-y-1">
-              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 02</p>
-              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Similar Wording</p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.similarWording.length ?? 0} verified clusters
+            <div className="px-2 sm:px-4 space-y-0.5">
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 02</p>
+              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
+                Similar Wording
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.similarWording.length ?? 0} clusters
               </p>
             </div>
-            <div className="py-2 sm:py-0 sm:pl-4 space-y-1">
-              <p className="text-xs font-mono text-slate-500 dark:text-slate-400">Category 03</p>
-              <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">Repeated Concepts</p>
-              <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.repeatedConcept.length ?? 0} verified clusters
+            <div className="pl-2 sm:pl-4 space-y-0.5">
+              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 03</p>
+              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
+                Repeated Concepts
+              </p>
+              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
+                {pyqState?.repeatedClusters.repeatedConcept.length ?? 0} clusters
               </p>
             </div>
           </div>
@@ -1238,72 +1244,72 @@ export function NormalLearningDashboard({
                 {verifiedPyqs.map((q) => (
                   <div
                     key={q.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-4 space-y-2"
+                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-3.5 sm:p-4 space-y-2.5"
                   >
-                    <div className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono text-blue-700 dark:text-blue-400">
-                      <span>{q.examYear} · {q.marks} Marks · {q.difficulty}</span>
-                      <div className="flex items-center gap-3">
+                    <p className="text-xs font-mono text-blue-700 dark:text-blue-400 tabular-nums">
+                      {q.examYear} · {q.marks} Marks · {q.difficulty}
+                    </p>
+                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
+                      {q.questionText}
+                    </p>
+                    {q.answerText && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        <strong>Answer:</strong> {q.answerText}
+                      </p>
+                    )}
+                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs font-medium">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleToggleBookmark(
+                            'pyq',
+                            q.id,
+                            `PYQ (${q.examYear}): ${q.questionText.slice(0, 80)}`,
+                            q.subjectId,
+                            q.chapterId
+                          )
+                        }
+                        className="min-h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
+                      >
+                        <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <span>
+                          {bookmarks.some((b) => b.resourceType === 'pyq' && b.resourceId === q.id)
+                            ? 'Bookmarked'
+                            : 'Bookmark'}
+                        </span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setAiSubjectId(q.subjectId);
+                          setAiChapterId(q.chapterId);
+                          setAiMaterialContext(null);
+                          setAiQuestionContext(q);
+                          setQuickAiOpen(true);
+                          onAnnounce(`Opened AI Teacher to explain ${q.examYear} PYQ.`, 'navigation');
+                        }}
+                        className="min-h-10 px-3 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 inline-flex items-center whitespace-nowrap cursor-pointer"
+                      >
+                        Explain with AI
+                      </button>
+                      {prefs.ttsEnabled && (
                         <button
                           type="button"
                           onClick={() =>
-                            void handleToggleBookmark(
-                              'pyq',
-                              q.id,
-                              `PYQ (${q.examYear}): ${q.questionText.slice(0, 80)}`,
+                            handleListenWithProgress(
+                              `pyq-${q.id}`,
+                              `PYQ ${q.examYear}`,
+                              `Question (${q.examYear}, ${q.marks} marks): ${q.questionText}. Answer: ${q.answerText}`,
                               q.subjectId,
                               q.chapterId
                             )
                           }
-                          className="inline-flex items-center gap-1 text-slate-600 dark:text-slate-300 hover:text-blue-700 dark:hover:text-blue-400 cursor-pointer"
+                          className="min-h-10 px-3 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 inline-flex items-center whitespace-nowrap cursor-pointer"
                         >
-                          <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
-                          <span>
-                            {bookmarks.some((b) => b.resourceType === 'pyq' && b.resourceId === q.id)
-                              ? 'Bookmarked'
-                              : 'Bookmark'}
-                          </span>
+                          Listen
                         </button>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            setAiSubjectId(q.subjectId);
-                            setAiChapterId(q.chapterId);
-                            setAiMaterialContext(null);
-                            setAiQuestionContext(q);
-                            setQuickAiOpen(true);
-                            onAnnounce(`Opened AI Teacher to explain ${q.examYear} PYQ.`, 'navigation');
-                          }}
-                          className="text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
-                        >
-                          Explain with AI
-                        </button>
-                        {prefs.ttsEnabled && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              handleListenWithProgress(
-                                `pyq-${q.id}`,
-                                `PYQ ${q.examYear}`,
-                                `Question (${q.examYear}, ${q.marks} marks): ${q.questionText}. Answer: ${q.answerText}`,
-                                q.subjectId,
-                                q.chapterId
-                              )
-                            }
-                            className="text-teal-700 dark:text-teal-400 hover:underline cursor-pointer"
-                          >
-                            Listen to Question
-                          </button>
-                        )}
-                      </div>
+                      )}
                     </div>
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100">
-                      {q.questionText}
-                    </p>
-                    {q.answerText && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        <strong>Answer:</strong> {q.answerText}
-                      </p>
-                    )}
                   </div>
                 ))}
               </div>

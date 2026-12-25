@@ -927,7 +927,7 @@ export default function App() {
 
       <OfflineIndicator />
 
-      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-24">
+      <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-28 sm:pb-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
           <p>
             VidyaSetu · Accessible Smart Education Platform for Class 10 &amp; Class 12

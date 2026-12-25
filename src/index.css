@@ -132,6 +132,15 @@
   line-height: var(--reading-line-height);
 }
 
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
 @keyframes vidyaMsgEnter {
   from {
     opacity: 0;

@@ -67,11 +67,16 @@ const WELCOME_MSG: FloatingMessage = {
   text: 'Namaste! I am **Vidya AI**, your study assistant.\n\nAsk any question in **English or हिन्दी**, attach textbook photos, or capture a problem with your camera.',
 };
 
+const LAUNCHER_SIZE = 48;
+const BOTTOM_BAR_CLEARANCE = 84;
+
 function clampMascotPosition(x: number, y: number): { x: number; y: number } {
   if (typeof window === 'undefined') return { x, y };
+  const maxX = Math.max(12, window.innerWidth - LAUNCHER_SIZE - 12);
+  const maxY = Math.max(76, window.innerHeight - LAUNCHER_SIZE - BOTTOM_BAR_CLEARANCE);
   return {
-    x: Math.max(12, Math.min(Math.max(12, window.innerWidth - 76), x)),
-    y: Math.max(76, Math.min(Math.max(76, window.innerHeight - 156), y)),
+    x: Math.max(12, Math.min(maxX, x)),
+    y: Math.max(76, Math.min(maxY, y)),
   };
 }
 
@@ -94,17 +99,17 @@ export function FloatingAiAssistant({
   const { getFreshToken } = useAuth();
   const [isOpen, setIsOpen] = useState(false);
   const [isMinimized, setIsMinimized] = useState(false);
-  const [position, setPosition] = useState<{ x: number; y: number }>(() => {
+  const [position, setPosition] = useState<{ x: number; y: number } | null>(() => {
     try {
       const saved = sessionStorage.getItem('vidyasetu_mascot_pos');
       if (saved) {
         const parsed = JSON.parse(saved);
-        if (typeof parsed.x === 'number' && typeof parsed.y === 'number') {
+        if (typeof parsed?.x === 'number' && typeof parsed?.y === 'number') {
           return clampMascotPosition(parsed.x, parsed.y);
         }
       }
     } catch {}
-    return clampMascotPosition(window.innerWidth - 84, window.innerHeight - 148);
+    return null;
   });
 
   const [isDragging, setIsDragging] = useState(false);
@@ -138,13 +143,17 @@ export function FloatingAiAssistant({
 
   useEffect(() => {
     try {
-      sessionStorage.setItem('vidyasetu_mascot_pos', JSON.stringify(position));
+      if (position) {
+        sessionStorage.setItem('vidyasetu_mascot_pos', JSON.stringify(position));
+      } else {
+        sessionStorage.removeItem('vidyasetu_mascot_pos');
+      }
     } catch {}
   }, [position]);
 
   useEffect(() => {
     const onResize = () => {
-      setPosition((prev) => clampMascotPosition(prev.x, prev.y));
+      setPosition((prev) => (prev ? clampMascotPosition(prev.x, prev.y) : null));
     };
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
@@ -185,13 +194,14 @@ export function FloatingAiAssistant({
   }, [conversation.length, loading, isOpen, reducedMotion]);
 
   const handlePointerDown = (e: React.PointerEvent) => {
+    const rect = (e.currentTarget as HTMLElement).getBoundingClientRect();
     setIsDragging(true);
     hasMovedRef.current = false;
     dragStartRef.current = {
       startX: e.clientX,
       startY: e.clientY,
-      posX: position.x,
-      posY: position.y,
+      posX: position?.x ?? rect.left,
+      posY: position?.y ?? rect.top,
     };
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
   };
@@ -203,9 +213,11 @@ export function FloatingAiAssistant({
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
       hasMovedRef.current = true;
     }
-    const nextX = Math.max(16, Math.min(window.innerWidth - 80, dragStartRef.current.posX + dx));
-    const nextY = Math.max(80, Math.min(window.innerHeight - 80, dragStartRef.current.posY + dy));
-    setPosition({ x: nextX, y: nextY });
+    const clamped = clampMascotPosition(
+      dragStartRef.current.posX + dx,
+      dragStartRef.current.posY + dy
+    );
+    setPosition(clamped);
   };
 
   const handlePointerUp = (e: React.PointerEvent) => {
@@ -453,12 +465,13 @@ export function FloatingAiAssistant({
 
   if (isMinimized) {
     return (
-      <aside aria-label="Minimized Vidya AI Assistant" className="fixed z-50 bottom-20 right-4">
+      <aside aria-label="Minimized Vidya AI Assistant" className="fixed z-40 bottom-24 right-3.5">
         <button
           type="button"
           onClick={() => setIsMinimized(false)}
           aria-label="Open Vidya AI"
-          className="w-12 h-12 rounded-2xl bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-lg flex items-center justify-center border border-white/20 cursor-pointer hover:scale-105 transition-transform"
+          title="Vidya AI"
+          className="w-12 h-12 rounded-full bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-lg flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer hover:scale-105 active:scale-95 transition-transform"
         >
           <Sparkles className="w-5 h-5" aria-hidden="true" />
         </button>
@@ -470,11 +483,16 @@ export function FloatingAiAssistant({
     <>
       <aside
         aria-label="Floating Vidya AI Launcher"
-        style={{ left: `${position.x}px`, top: `${position.y}px` }}
-        className="fixed z-50 select-none touch-none"
+        style={
+          position
+            ? { left: `${position.x}px`, top: `${position.y}px` }
+            : { right: '14px', bottom: `${BOTTOM_BAR_CLEARANCE}px` }
+        }
+        className="fixed z-40 select-none touch-none"
       >
         <button
           type="button"
+          title="Vidya AI"
           aria-label="Open Vidya AI assistant. Drag to reposition or click to toggle."
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
@@ -488,14 +506,9 @@ export function FloatingAiAssistant({
               );
             }
           }}
-          className="group flex flex-col items-center cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-[var(--vidya-primary)] rounded-2xl"
+          className="group w-12 h-12 rounded-full bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-xl flex items-center justify-center border-2 border-white dark:border-slate-900 cursor-pointer transition-transform hover:scale-105 active:scale-95 focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-[var(--vidya-primary)]"
         >
-          <div className="w-14 h-14 rounded-2xl bg-[var(--vidya-primary)] text-[var(--vidya-primary-foreground)] shadow-xl flex items-center justify-center border-2 border-white dark:border-slate-900 transition-transform group-hover:scale-105">
-            <Sparkles className="w-6 h-6" aria-hidden="true" />
-          </div>
-          <span className="mt-1 px-2 py-0.5 rounded-lg bg-slate-900/90 dark:bg-slate-800 text-white text-[11px] font-semibold shadow-sm whitespace-nowrap">
-            Vidya AI
-          </span>
+          <Sparkles className="w-5 h-5" aria-hidden="true" />
         </button>
       </aside>
 
