@@ -961,7 +961,8 @@ export function VideoLibraryManager({
                         {v.thumbnailUrl ? (
                           <img
                             src={v.thumbnailUrl}
-                            alt=""
+                            alt={v.title ? `${v.title} video thumbnail` : 'Video thumbnail'}
+                            loading="lazy"
                             className="w-20 h-11 rounded object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                           />
                         ) : (

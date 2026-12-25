@@ -1257,7 +1257,7 @@ export function AudioLearningDashboard({
         <div className="space-y-1">
           <p className="text-xs font-mono text-teal-700 dark:text-teal-400">{activeContextBanner}</p>
           <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-            Audio Learning &amp; Voice Navigation Workspace
+            Class 10 &amp; 12 Audio Learning &amp; Voice Navigation
           </h1>
         </div>
 

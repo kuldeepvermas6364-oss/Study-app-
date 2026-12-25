@@ -353,7 +353,12 @@ export function StudentVideoWatchPage({
               >
                 <div className="aspect-video bg-slate-100 dark:bg-slate-800 relative">
                   {rv.thumbnailUrl ? (
-                    <img src={rv.thumbnailUrl} alt="" className="w-full h-full object-cover" />
+                    <img
+                      src={rv.thumbnailUrl}
+                      alt={rv.title ? `${rv.title} video thumbnail` : 'Related video thumbnail'}
+                      loading="lazy"
+                      className="w-full h-full object-cover"
+                    />
                   ) : (
                     <div className="w-full h-full flex items-center justify-center">
                       <Play className="w-7 h-7 text-slate-400" />

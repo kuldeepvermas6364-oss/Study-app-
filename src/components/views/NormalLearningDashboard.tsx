@@ -540,7 +540,7 @@ export function NormalLearningDashboard({
           Normal Learning Mode · {breadcrumb}
         </p>
         <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-          Student Learning Dashboard
+          Class 10 &amp; 12 Student Learning Dashboard
         </h1>
       </div>
 

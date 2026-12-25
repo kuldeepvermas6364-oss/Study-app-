@@ -479,7 +479,7 @@ export function VideoUploadStudio({
                     {item.localThumbDataUrl ? (
                       <img
                         src={item.localThumbDataUrl}
-                        alt=""
+                        alt={item.title ? `${item.title} thumbnail preview` : 'Uploaded video thumbnail preview'}
                         className="w-24 h-14 object-cover rounded-lg border border-slate-200 dark:border-slate-700 shrink-0"
                       />
                     ) : (

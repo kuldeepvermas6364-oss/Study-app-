@@ -335,7 +335,8 @@ export function PlaylistManager({
                   {pl.thumbnailUrl ? (
                     <img
                       src={pl.thumbnailUrl}
-                      alt=""
+                      alt={pl.title ? `${pl.title} playlist thumbnail` : 'Playlist thumbnail'}
+                      loading="lazy"
                       className="w-24 h-14 rounded-lg object-cover border border-slate-200 dark:border-slate-700 shrink-0"
                     />
                   ) : (

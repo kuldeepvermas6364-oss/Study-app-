@@ -1,7 +1,7 @@
 import { Lock, Menu, X } from 'lucide-react';
-import { useState } from 'react';
+import { useState, type MouseEvent } from 'react';
+import { getRoutePath, isPlainLeftClick } from '../../shared/domain/seo.ts';
 import type { TextScaleOption, ThemeMode } from '../../shared/types/accessibility.ts';
-import { Button } from '../design-system/Button.tsx';
 import { ThemeAndTextControls } from '../design-system/ThemeAndTextControls.tsx';
 
 export type AppViewRoute = 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
@@ -43,35 +43,48 @@ export function TopBar({
     },
   ];
 
-  const handleSelect = (view: AppViewRoute) => {
+  const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>, view: AppViewRoute) => {
+    if (!isPlainLeftClick(event)) return;
+    event.preventDefault();
     setMenuOpen(false);
     onNavigate(view);
   };
+
+  const modeSwitchTarget: AppViewRoute = currentView === 'normal' ? 'audio' : 'normal';
+  const modeSwitchLabel =
+    currentView === 'normal'
+      ? 'Switch to Audio Mode'
+      : currentView === 'audio'
+      ? 'Switch to Normal Mode'
+      : 'Open Normal Mode';
+  const modeSwitchClass =
+    currentView === 'normal'
+      ? 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-400 dark:text-slate-950 dark:hover:bg-teal-300'
+      : 'bg-blue-700 text-white hover:bg-blue-800 dark:bg-blue-400 dark:text-slate-950 dark:hover:bg-blue-300';
 
   return (
     <header className="bg-white dark:bg-slate-950 border-b border-slate-200 dark:border-slate-800 relative z-30">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4 sm:gap-8">
         {/* Zone 1: Brand wordmark */}
         <a
-          href="#overview"
-          onClick={(e) => {
-            e.preventDefault();
-            handleSelect('landing');
-          }}
+          href={getRoutePath('landing')}
+          onClick={(e) => handleLinkClick(e, 'landing')}
           className="font-display text-xl font-bold tracking-tight text-slate-900 dark:text-slate-50 whitespace-nowrap shrink-0"
         >
           VidyaSetu
         </a>
 
-        {/* Zone 2: Concise single-line navigation links */}
+        {/* Zone 2: Concise single-line crawlable navigation links */}
         <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7">
           {navItems.map((item) => {
             const isActive = item.isActiveCheck(currentView);
+            const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
             return (
-              <button
+              <a
                 key={item.label}
-                type="button"
-                onClick={() => handleSelect(item.id)}
+                href={getRoutePath(item.id)}
+                rel={isAdminEntry ? 'nofollow' : undefined}
+                onClick={(e) => handleLinkClick(e, item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`text-sm font-medium whitespace-nowrap shrink-0 py-2 border-b-2 transition-colors cursor-pointer ${
                   isActive
@@ -80,7 +93,7 @@ export function TopBar({
                 }`}
               >
                 {item.label}
-              </button>
+              </a>
             );
           })}
         </nav>
@@ -88,16 +101,13 @@ export function TopBar({
         {/* Zone 3: Mode switch CTA + Main Hamburger Navigation Menu (desktop & mobile) */}
         <div className="flex items-center gap-2.5 shrink-0">
           <div className="hidden sm:block">
-            <Button
-              variant={currentView === 'normal' ? 'audio' : 'primary'}
-              onClick={() => handleSelect(currentView === 'normal' ? 'audio' : 'normal')}
+            <a
+              href={getRoutePath(modeSwitchTarget)}
+              onClick={(e) => handleLinkClick(e, modeSwitchTarget)}
+              className={`inline-flex items-center justify-center gap-2 min-h-11 px-4 py-2.5 rounded-lg text-sm font-semibold whitespace-nowrap transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-blue-600 ${modeSwitchClass}`}
             >
-              {currentView === 'normal'
-                ? 'Switch to Audio Mode'
-                : currentView === 'audio'
-                ? 'Switch to Normal Mode'
-                : 'Open Normal Mode'}
-            </Button>
+              {modeSwitchLabel}
+            </a>
           </div>
           <button
             type="button"
@@ -124,10 +134,11 @@ export function TopBar({
               const isActive = item.isActiveCheck(currentView);
               const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
               return (
-                <button
+                <a
                   key={item.label}
-                  type="button"
-                  onClick={() => handleSelect(item.id)}
+                  href={getRoutePath(item.id)}
+                  rel={isAdminEntry ? 'nofollow' : undefined}
+                  onClick={(e) => handleLinkClick(e, item.id)}
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 ${
                     isActive
@@ -137,7 +148,7 @@ export function TopBar({
                 >
                   {isAdminEntry && <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />}
                   <span>{item.label}</span>
-                </button>
+                </a>
               );
             })}
           </div>

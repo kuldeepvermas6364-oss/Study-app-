@@ -507,7 +507,12 @@ export function LandingPage({
                 id="welcome-banner-heading"
                 className="font-display text-xl sm:text-2xl font-extrabold text-slate-900 dark:text-slate-50 leading-tight"
               >
-                नमस्ते, {firstName}! <span aria-hidden="true">👋</span>
+                <span>
+                  नमस्ते, {firstName}! <span aria-hidden="true">👋</span>
+                </span>
+                <span className="block text-xs sm:text-sm font-medium text-slate-600 dark:text-slate-300 mt-0.5">
+                  VidyaSetu — Class 10 &amp; 12 NCERT Notes, PYQs &amp; Audio Learning
+                </span>
               </h1>
               <div className="flex flex-wrap items-center gap-2">
                 <button

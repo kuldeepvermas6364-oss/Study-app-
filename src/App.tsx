@@ -1,5 +1,5 @@
 import { Compass, FileText, Headphones, Home, Layers, Menu, Plus, Sparkles, User, X } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.tsx';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
@@ -21,7 +21,9 @@ import {
   saveAudioResumePosition,
   subscribeVoicesChanged,
 } from './services/audioPlaybackController.ts';
+import { applyRouteSeoMeta } from './services/seoHeadManager.ts';
 import { stopExplicitVoiceRecognition } from './services/voiceRecognitionBridge.ts';
+import { getRoutePath, isPlainLeftClick } from './shared/domain/seo.ts';
 import {
   clampAudioVolume,
   createDefaultAccessibilityPreferences,
@@ -298,6 +300,10 @@ export default function App() {
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
+
+  useEffect(() => {
+    applyRouteSeoMeta(currentView);
+  }, [currentView]);
 
   useEffect(() => {
     if (typeof window === 'undefined' || !('serviceWorker' in navigator)) return;
@@ -693,6 +699,15 @@ export default function App() {
     window.scrollTo({ top: 0, behavior: 'auto' });
   }, [announce]);
 
+  const handleAnchorNavigate = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>, view: AppViewRoute) => {
+      if (!isPlainLeftClick(event)) return;
+      event.preventDefault();
+      handleNavigate(view);
+    },
+    [handleNavigate]
+  );
+
   const handleOpenStudentWorkspace = useCallback(
     (
       mode: 'normal' | 'audio',
@@ -919,27 +934,35 @@ export default function App() {
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <PWAInstallButton compact />
-            <button
-              type="button"
-              onClick={() => handleNavigate('normal')}
+            <a
+              href={getRoutePath('landing')}
+              onClick={(e) => handleAnchorNavigate(e, 'landing')}
+              className="hover:underline cursor-pointer"
+            >
+              Overview
+            </a>
+            <a
+              href={getRoutePath('normal')}
+              onClick={(e) => handleAnchorNavigate(e, 'normal')}
               className="hover:underline cursor-pointer"
             >
               Normal Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => handleNavigate('audio')}
+            </a>
+            <a
+              href={getRoutePath('audio')}
+              onClick={(e) => handleAnchorNavigate(e, 'audio')}
               className="hover:underline cursor-pointer"
             >
               Audio Mode
-            </button>
-            <button
-              type="button"
-              onClick={() => handleNavigate(adminProfile ? 'admin' : 'admin-login')}
+            </a>
+            <a
+              href={getRoutePath(adminProfile ? 'admin' : 'admin-login')}
+              rel="nofollow"
+              onClick={(e) => handleAnchorNavigate(e, adminProfile ? 'admin' : 'admin-login')}
               className="font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
             >
               {adminProfile ? 'Admin Panel' : 'Admin Login'}
-            </button>
+            </a>
           </div>
         </div>
       </footer>
@@ -951,9 +974,9 @@ export default function App() {
             aria-label="Main bottom navigation"
             className="fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-slate-950/95 backdrop-blur-md border-t border-slate-200 dark:border-slate-800 grid grid-cols-6 items-center px-1 shadow-2xl"
           >
-            <button
-              type="button"
-              onClick={() => handleNavigate('landing')}
+            <a
+              href={getRoutePath('landing')}
+              onClick={(e) => handleAnchorNavigate(e, 'landing')}
               aria-current={currentView === 'landing' ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
                 currentView === 'landing'
@@ -963,7 +986,7 @@ export default function App() {
             >
               <Home className="w-5 h-5" aria-hidden="true" />
               <span>होम</span>
-            </button>
+            </a>
 
             <button
               type="button"
@@ -1108,11 +1131,12 @@ export default function App() {
                   </div>
                 </button>
 
-                <button
-                  type="button"
-                  onClick={() => {
+                <a
+                  href={getRoutePath('audio')}
+                  onClick={(e) => {
+                    if (!isPlainLeftClick(e)) return;
                     setBottomStudyMenuOpen(false);
-                    handleNavigate('audio');
+                    handleAnchorNavigate(e, 'audio');
                   }}
                   aria-current={currentView === 'audio' ? 'page' : undefined}
                   className={`w-full min-h-12 px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer ${
@@ -1128,7 +1152,7 @@ export default function App() {
                       Hands-free audio lessons &amp; voice mode
                     </p>
                   </div>
-                </button>
+                </a>
 
                 <button
                   type="button"
@@ -1216,16 +1240,17 @@ export default function App() {
                   >
                     Mock Tests
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
+                  <a
+                    href={getRoutePath('audio')}
+                    onClick={(e) => {
+                      if (!isPlainLeftClick(e)) return;
                       setMobileCreateSheetOpen(false);
-                      handleNavigate('audio');
+                      handleAnchorNavigate(e, 'audio');
                     }}
-                    className="min-h-12 p-3 rounded-2xl bg-purple-100 dark:bg-purple-950/60 text-purple-950 dark:text-purple-100 font-bold text-xs text-left cursor-pointer"
+                    className="min-h-12 p-3 rounded-2xl bg-purple-100 dark:bg-purple-950/60 text-purple-950 dark:text-purple-100 font-bold text-xs text-left flex items-center cursor-pointer"
                   >
                     Audio Learning Mode
-                  </button>
+                  </a>
                 </div>
               </div>
             </div>
