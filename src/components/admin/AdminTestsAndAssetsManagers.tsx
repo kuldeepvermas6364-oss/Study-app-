@@ -2062,12 +2062,15 @@ export function AssetsManager({
                   className={INPUT_CLASS}
                 >
                   <option value="">Auto-detect from file type</option>
+                  <option value="pyq">PYQ (Previous Year Question)</option>
+                  <option value="previous_papers">Previous Papers</option>
+                  <option value="model_paper">Model Paper</option>
+                  <option value="sample_paper">Sample Paper</option>
                   <option value="video_lessons">Video Lessons</option>
                   <option value="recorded_lectures">Recorded Lectures</option>
                   <option value="audio_lessons">Audio Lessons</option>
                   <option value="pdf">PDF / Study Document</option>
                   <option value="ncert_books">NCERT Books</option>
-                  <option value="sample_paper">Sample Paper</option>
                   <option value="formula_sheets">Formula Sheets</option>
                   <option value="diagrams">Diagrams / Visual Aids</option>
                   <option value="worksheets">Worksheets</option>

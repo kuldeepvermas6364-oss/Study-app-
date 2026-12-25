@@ -261,6 +261,13 @@ export function StudyMaterialHub({
           if (item.category !== 'pdf') return false;
         } else if (activeCategory === 'mcq' || activeCategory === 'practice') {
           if (item.category !== 'pyq') return false;
+        } else if (activeCategory === 'previous_papers' || activeCategory === 'pyq') {
+          const isPyqMatch =
+            item.category === 'pyq' ||
+            item.category === 'previous_papers' ||
+            ((item.category === 'pdf' || item.category === 'notes') &&
+              /\b(pyq|previous|board\s*exam|sample\s*paper|model\s*paper)\b/i.test(`${item.title} ${item.subtitle}`));
+          if (!isPyqMatch) return false;
         } else if (activeCategory === 'recorded_lectures') {
           if (item.category !== 'video_lessons') return false;
         } else {

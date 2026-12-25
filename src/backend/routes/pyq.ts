@@ -101,13 +101,13 @@ pyqRouter.get('/records', async (req, res) => {
       (q) =>
         q.boardId === boardId &&
         Number(q.classLevel) === classLevel &&
-        (!streamId || q.streamId === streamId)
+        (!streamId || !q.streamId || q.streamId === streamId || q.streamId === 'all')
     );
     const boardClassPapers = allPapers.filter(
       (p) =>
         p.boardId === boardId &&
         Number(p.classLevel) === classLevel &&
-        (!streamId || p.streamId === streamId)
+        (!streamId || !p.streamId || p.streamId === streamId || p.streamId === 'all')
     );
 
     const fiveYearWindow = computeBoardLatestFiveYears({

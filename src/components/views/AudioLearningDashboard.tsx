@@ -116,6 +116,7 @@ import { NotificationCenterHub } from '../student/NotificationCenterHub.tsx';
 import { SmartScannerWorkspace } from '../student/SmartScannerWorkspace.tsx';
 import { StudentProfilePanel } from '../student/StudentProfilePanel.tsx';
 import { StudentVideoHub } from '../student/VideoLearning/StudentVideoHub.tsx';
+import { SubjectYearPyqBank } from '../student/SubjectYearPyqBank.tsx';
 import { ProfileFooterAdSlot } from '../ads/AdManager.tsx';
 
 interface AudioNavEntry {
@@ -2073,91 +2074,72 @@ export function AudioLearningDashboard({
           )}
         </SurfacePanel>
       ) : audioTab === 'pyq' ? (
-        <SurfacePanel highContrast={highContrast} className="space-y-5">
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-              Verified Previous Year Questions ({pyqs.length})
-            </h2>
-            {pyqs.length > 0 && (
-              <span className="text-xs font-mono text-teal-700 dark:text-teal-400">
-                Question {activePyqIdx + 1} of {pyqs.length}
-              </span>
-            )}
-          </div>
-
-          {pyqs.length === 0 || !activePyq ? (
-            <EmptyState
-              icon={<History className="w-5 h-5" />}
-              readinessLabel="Verified PYQs: 0 Published"
-              title="No Verified Previous Year Questions Published"
-              description="Verified PYQs for this board and class will appear here with full question & answer audio reading."
-            />
-          ) : (
-            <div className="space-y-4">
-              <div className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3">
-                <p className="text-xs font-mono text-teal-700 dark:text-teal-400">
-                  Year {activePyq.examYear} · {activePyq.marks} Marks · {activePyq.difficulty}
-                </p>
-                <p className="text-base font-medium text-slate-900 dark:text-slate-100">
-                  {activePyq.questionText}
-                </p>
-                {activePyq.answerText && (
-                  <p className="text-sm text-slate-700 dark:text-slate-300 border-t border-slate-200 dark:border-slate-800 pt-3">
-                    <strong>Verified Answer:</strong> {activePyq.answerText}
-                  </p>
-                )}
-
-                <div className="flex flex-wrap gap-2 pt-2">
-                  <Button
-                    variant="audio"
-                    onClick={() =>
-                      onStartAudio(
-                        `pyq-q-${activePyq.id}`,
-                        `PYQ ${activePyq.examYear}`,
-                        `Question (${activePyq.examYear}, ${activePyq.marks} marks): ${activePyq.questionText}`,
-                        undefined,
-                        'pyq'
-                      )
-                    }
-                  >
-                    <Play className="w-4 h-4" aria-hidden="true" />
-                    <span>Listen to Question</span>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={!activePyq.answerText}
-                    onClick={() =>
-                      onStartAudio(
-                        `pyq-a-${activePyq.id}`,
-                        `PYQ Answer ${activePyq.examYear}`,
-                        activePyq.answerText,
-                        undefined,
-                        'explanation'
-                      )
-                    }
-                  >
-                    <Volume2 className="w-4 h-4" aria-hidden="true" />
-                    <span>Listen to Answer</span>
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={activePyqIdx === 0}
-                    onClick={() => setActivePyqIdx((i) => Math.max(0, i - 1))}
-                  >
-                    Previous PYQ
-                  </Button>
-                  <Button
-                    variant="secondary"
-                    disabled={activePyqIdx >= pyqs.length - 1}
-                    onClick={() => setActivePyqIdx((i) => Math.min(pyqs.length - 1, i + 1))}
-                  >
-                    Next PYQ
-                  </Button>
-                </div>
-              </div>
-            </div>
-          )}
-        </SurfacePanel>
+        <SubjectYearPyqBank
+          highContrast={highContrast}
+          mode="audio"
+          ttsEnabled={prefs.ttsEnabled}
+          boardId={selectedBoardId}
+          classLevel={selectedClass}
+          subjects={subjects}
+          pyqState={pyqState}
+          pdfDocuments={pdfDocuments}
+          mediaAssets={contentState?.mediaAssets ?? []}
+          notes={notes}
+          bookmarks={bookmarks}
+          onOpenPdf={(doc) => {
+            setPdfModalTarget({
+              assetId: doc.assetId,
+              title: doc.title,
+              extractedOcrText: doc.extractedOcrText,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              initialPage: 1,
+            });
+          }}
+          onPreviewAsset={(asset) => {
+            if (asset.kind === 'pdf') {
+              setPdfModalTarget({
+                assetId: asset.id,
+                title: asset.title || asset.fileName,
+                subjectId: asset.subjectId,
+                chapterId: asset.chapterId,
+                initialPage: 1,
+              });
+            }
+          }}
+          onOpenNote={(_note) => {
+            navigateAudioTab('notes');
+          }}
+          onAskAiQuestion={(q) => {
+            setScannerAiHandoff({
+              title: `PYQ (${q.examYear}) Question`,
+              text: `Question: ${q.questionText}\nVerified Answer: ${q.answerText || 'None'}\nExplanation: ${q.explanationText || 'None'}`,
+            });
+            navigateAudioTab('ai_teacher');
+          }}
+          onAskAiMaterial={(title, text) => {
+            setScannerAiHandoff({
+              title,
+              text,
+            });
+            navigateAudioTab('ai_teacher');
+          }}
+          onToggleBookmark={(resType, resId, title, subId, chId) =>
+            void handleToggleAudioBookmark(resType as any, resId, title, subId, chId ?? '')
+          }
+          onStartAudio={(id, title, text, audioUrl, sourceType) =>
+            trackAndStartAudio(
+              id,
+              title,
+              text ?? title,
+              audioUrl,
+              sourceType ?? 'pyq',
+              '',
+              ''
+            )
+          }
+          onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
+        />
       ) : audioTab === 'practice' ? (
         <SurfacePanel highContrast={highContrast} className="space-y-5">
           <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">

@@ -11,6 +11,7 @@ import {
 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { StudyMaterialHub } from '../student/StudyMaterialHub.tsx';
+import { SubjectYearPyqBank } from '../student/SubjectYearPyqBank.tsx';
 import {
   DesktopSidebarAdSlot,
   ExplorePageAdSlot,
@@ -197,7 +198,7 @@ export function NormalLearningDashboard({
         }
         return Promise.all([
           fetchCurriculumContent(selectedBoardId, selectedClass, nextStreamId),
-          fetchPyqRecords(selectedBoardId, selectedClass),
+          fetchPyqRecords(selectedBoardId, selectedClass, nextStreamId),
         ]);
       })
       .then((results) => {
@@ -1172,165 +1173,86 @@ export function NormalLearningDashboard({
         </div>
       )}
 
-      {/* PYQ */}
+      {/* PYQ BANK (SUBJECT -> YEAR -> PYQ) */}
       {activeSection === 'pyq' && (
-        <SurfacePanel highContrast={highContrast} className="space-y-6">
-          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border-b border-slate-200 dark:border-slate-800 pb-4 text-center sm:text-left">
-            <div className="pr-2 sm:pr-4 space-y-0.5">
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 01</p>
-              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-                Exact Repeats
-              </p>
-              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.exactRepeat.length ?? 0} clusters
-              </p>
-            </div>
-            <div className="px-2 sm:px-4 space-y-0.5">
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 02</p>
-              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-                Similar Wording
-              </p>
-              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.similarWording.length ?? 0} clusters
-              </p>
-            </div>
-            <div className="pl-2 sm:pl-4 space-y-0.5">
-              <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 03</p>
-              <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-                Repeated Concepts
-              </p>
-              <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-                {pyqState?.repeatedClusters.repeatedConcept.length ?? 0} clusters
-              </p>
-            </div>
-          </div>
-
-          {verifiedPapers.length > 0 && (
-            <div className="space-y-3">
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Verified Board Question Papers ({verifiedPapers.length})
-              </h2>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                {verifiedPapers.map((p) => (
-                  <div
-                    key={p.id}
-                    className="rounded-lg border border-slate-200 dark:border-slate-800 p-3.5 flex items-center justify-between gap-3"
-                  >
-                    <div>
-                      <p className="font-semibold text-sm text-slate-900 dark:text-slate-100">{p.title}</p>
-                      <p className="text-xs text-slate-600 dark:text-slate-300">
-                        Year: {p.examYear} · {p.language}
-                      </p>
-                    </div>
-                    <Button
-                      variant="secondary"
-                      onClick={() => setPreviewPdf({ assetId: p.pdfAssetId, title: p.title })}
-                    >
-                      <Eye className="w-4 h-4" aria-hidden="true" />
-                      <span>Open PDF</span>
-                    </Button>
-                  </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {verifiedPyqs.length > 0 ? (
-            <div className="space-y-3">
-              <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-                Verified Previous Year Questions ({verifiedPyqs.length})
-              </h2>
-              <div className="space-y-2.5">
-                {verifiedPyqs.map((q) => (
-                  <div
-                    key={q.id}
-                    className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 p-3.5 sm:p-4 space-y-2.5"
-                  >
-                    <p className="text-xs font-mono text-blue-700 dark:text-blue-400 tabular-nums">
-                      {q.examYear} · {q.marks} Marks · {q.difficulty}
-                    </p>
-                    <p className="text-sm font-medium text-slate-900 dark:text-slate-100 leading-relaxed">
-                      {q.questionText}
-                    </p>
-                    {q.answerText && (
-                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
-                        <strong>Answer:</strong> {q.answerText}
-                      </p>
-                    )}
-                    <div className="flex flex-wrap items-center gap-2 pt-2 border-t border-slate-100 dark:border-slate-800/80 text-xs font-medium">
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleToggleBookmark(
-                            'pyq',
-                            q.id,
-                            `PYQ (${q.examYear}): ${q.questionText.slice(0, 80)}`,
-                            q.subjectId,
-                            q.chapterId
-                          )
-                        }
-                        className="min-h-10 px-3 rounded-lg border border-slate-200 dark:border-slate-700 inline-flex items-center gap-1.5 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap cursor-pointer"
-                      >
-                        <Bookmark className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                        <span>
-                          {bookmarks.some((b) => b.resourceType === 'pyq' && b.resourceId === q.id)
-                            ? 'Bookmarked'
-                            : 'Bookmark'}
-                        </span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setAiSubjectId(q.subjectId);
-                          setAiChapterId(q.chapterId);
-                          setAiMaterialContext(null);
-                          setAiQuestionContext(q);
-                          setQuickAiOpen(true);
-                          onAnnounce(`Opened AI Teacher to explain ${q.examYear} PYQ.`, 'navigation');
-                        }}
-                        className="min-h-10 px-3 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 hover:bg-blue-100 dark:hover:bg-blue-900/60 inline-flex items-center whitespace-nowrap cursor-pointer"
-                      >
-                        Explain with AI
-                      </button>
-                      {prefs.ttsEnabled && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            handleListenWithProgress(
-                              `pyq-${q.id}`,
-                              `PYQ ${q.examYear}`,
-                              `Question (${q.examYear}, ${q.marks} marks): ${q.questionText}. Answer: ${q.answerText}`,
-                              q.subjectId,
-                              q.chapterId
-                            )
-                          }
-                          className="min-h-10 px-3 rounded-lg bg-teal-50 dark:bg-teal-950/60 text-teal-700 dark:text-teal-300 hover:bg-teal-100 dark:hover:bg-teal-900/60 inline-flex items-center whitespace-nowrap cursor-pointer"
-                        >
-                          Listen
-                        </button>
-                      )}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            </div>
-          ) : (
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-6">
-              <EmptyState
-                icon={<History className="w-5 h-5" />}
-                readinessLabel={`Verified Papers: ${pyqState?.verifiedPaperCount ?? 0} · Window: 5 Years`}
-                title="5-Year Verified PYQ Archive Empty"
-                description="No fabricated exam papers or frequencies are shown. Verified previous year questions published by administrators appear here."
-              />
-              <EmptyState
-                icon={<Repeat className="w-5 h-5" />}
-                readinessLabel="Strict Repetition Separation Enforced"
-                title="Repeated Question Analysis Standby"
-                description="Exact repeats, similar-wording questions, and repeated concepts remain separated in dedicated records and require verified paper evidence."
-              />
-            </div>
-          )}
-        </SurfacePanel>
+        <SubjectYearPyqBank
+          highContrast={highContrast}
+          mode="normal"
+          ttsEnabled={prefs.ttsEnabled}
+          boardId={selectedBoardId}
+          classLevel={selectedClass}
+          subjects={publishedSubjects}
+          pyqState={pyqState}
+          pdfDocuments={publishedPdfDocuments}
+          mediaAssets={contentState?.mediaAssets ?? []}
+          notes={publishedNotes}
+          bookmarks={bookmarks}
+          onOpenPdf={(doc) => {
+            setPreviewPdf({
+              assetId: doc.assetId,
+              title: doc.title,
+              extractedOcrText: doc.extractedOcrText,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              initialPage: 1,
+            });
+            logNormalActivity({
+              activityType: 'pdf_viewed',
+              resourceId: doc.assetId,
+              title: doc.title,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              pageNumber: 1,
+            });
+          }}
+          onPreviewAsset={(asset) => {
+            if (asset.kind === 'pdf') {
+              setPreviewPdf({
+                assetId: asset.id,
+                title: asset.title || asset.fileName,
+                subjectId: asset.subjectId,
+                chapterId: asset.chapterId,
+                initialPage: 1,
+              });
+            }
+          }}
+          onOpenNote={(note) => {
+            setSelectedNoteId(note.id);
+            onSelectSection('notes');
+            onAnnounce(`Opened note: ${note.title}`, 'navigation');
+          }}
+          onAskAiQuestion={(q) => {
+            setAiSubjectId(q.subjectId);
+            setAiChapterId(q.chapterId);
+            setAiMaterialContext(null);
+            setAiQuestionContext(q);
+            setQuickAiOpen(true);
+            onAnnounce(`Opened AI Teacher to explain ${q.examYear} PYQ.`, 'navigation');
+          }}
+          onAskAiMaterial={(title, text, subjectId, chapterId) => {
+            setAiSubjectId(subjectId ?? '');
+            setAiChapterId(chapterId ?? '');
+            setAiMaterialContext({ title, text });
+            setAiQuestionContext(null);
+            setQuickAiOpen(true);
+            onAnnounce(`Opened AI Teacher for ${title}.`, 'navigation');
+          }}
+          onToggleBookmark={(resType, resId, title, subId, chId) =>
+            void handleToggleBookmark(resType as any, resId, title, subId, chId ?? '')
+          }
+          onStartAudio={(id, title, text, audioUrl, sourceType) =>
+            handleListenWithProgress(
+              id,
+              title,
+              text ?? title,
+              '',
+              '',
+              audioUrl,
+              sourceType ?? 'pyq'
+            )
+          }
+          onAnnounce={onAnnounce}
+        />
       )}
 
       {/* PRACTICE */}

@@ -318,12 +318,16 @@ export async function fetchPublishedTestQuestions(
 
 export async function fetchPyqRecords(
   boardId: string,
-  classLevel: ClassLevel
+  classLevel: ClassLevel,
+  streamId?: string
 ): Promise<PyqRecordsResponse> {
   const params = new URLSearchParams({
     boardId,
     classLevel: String(classLevel),
   });
+  if (streamId) {
+    params.set('streamId', streamId);
+  }
   return apiJson(`/api/pyq/records?${params.toString()}`);
 }
 
