@@ -13,10 +13,10 @@
       "status": "draft",
       "visibility": "logged_in_students",
       "createdByUid": "admin-1",
-      "id": "vpl-course-lrts6l",
+      "id": "vpl-course-rmeuu1",
       "viewCount": 0,
-      "createdAt": "2026-12-25T16:28:29.620Z",
-      "updatedAt": "2026-12-25T16:28:29.620Z"
+      "createdAt": "2026-12-26T08:10:48.336Z",
+      "updatedAt": "2026-12-26T08:10:48.336Z"
     }
   ],
   "images": [],
@@ -44,7 +44,7 @@
     ],
     "retryPolicyMaxAttempts": 3,
     "rememberStudentPreferences": true,
-    "updatedAt": "2026-12-25T16:28:29.620Z",
+    "updatedAt": "2026-12-26T08:10:48.336Z",
     "updatedByUid": "super-1"
   },
   "systemSettings": {
@@ -200,7 +200,7 @@
         "Completions"
       ]
     },
-    "updatedAt": "2026-12-25T16:28:29.620Z",
+    "updatedAt": "2026-12-26T08:10:48.336Z",
     "updatedByUid": "super-1"
   },
   "watchProgress": [],
@@ -208,14 +208,14 @@
   "issueReports": [],
   "auditLogs": [
     {
-      "id": "vaud-system-settings-changed-4zfk4y",
+      "id": "vaud-system-settings-changed-w3ov56",
       "adminUid": "admin-1",
       "adminEmail": "admin@example.com",
       "role": "super_admin",
       "action": "system_settings_changed",
       "resourceType": "settings",
       "resourceId": "storage",
-      "timestamp": "2026-12-25T16:28:29.621Z",
+      "timestamp": "2026-12-26T08:10:48.338Z",
       "result": "success",
       "summary": "Updated settings cleanly",
       "metadata": {
@@ -226,6 +226,5 @@
   ],
   "uploadSessions": [],
   "idempotencyVideoMap": {},
-  "recentViewerTimestamps": {},
-  "lastSchedulerTickAt": "2026-12-26T06:50:15.477Z"
+  "recentViewerTimestamps": {}
 }

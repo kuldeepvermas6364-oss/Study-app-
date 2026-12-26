@@ -3,6 +3,7 @@ import {
   ChevronLeft,
   ChevronRight,
   Download,
+  ExternalLink,
   FileSearch,
   Maximize2,
   Minimize2,
@@ -26,11 +27,13 @@ import {
   type SpeechSegment,
 } from '../../shared/domain/speechPreparation.ts';
 import {
+  buildPdfExternalViewUrl,
   clampPdfPage,
   computeReadingProgressPercent,
   formatPdfLoadErrorMessage,
 } from '../../shared/domain/studyMaterials.ts';
 import type { OcrPageExtraction, OcrProcessingStatus } from '../../shared/types/academic.ts';
+import { ErrorBoundary } from '../common/ErrorBoundary.tsx';
 import { Button } from '../design-system/Button.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
@@ -74,7 +77,21 @@ interface SearchPageMatch {
   snippet: string;
 }
 
-export function PdfReaderModal({
+export function PdfReaderModal(props: PdfReaderModalProps) {
+  return (
+    <ErrorBoundary
+      fullScreen
+      title="PDF viewer hit a snag"
+      description="The rest of VidyaSetu is safe. Close the viewer or reload to continue studying."
+      resetLabel="Close PDF Viewer"
+      onReset={props.onClose}
+    >
+      <PdfReaderModalInner {...props} />
+    </ErrorBoundary>
+  );
+}
+
+function PdfReaderModalInner({
   assetId,
   title,
   allowDownload = true,
@@ -100,11 +117,21 @@ export function PdfReaderModal({
   const modalRootRef = useRef<HTMLDivElement | null>(null);
   const canvasWrapRef = useRef<HTMLDivElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const loadingTaskRef = useRef<pdfjsLib.PDFDocumentLoadingTask | null>(null);
   const pdfDocRef = useRef<pdfjsLib.PDFDocumentProxy | null>(null);
   const renderTaskRef = useRef<pdfjsLib.RenderTask | null>(null);
   const pageTextCacheRef = useRef<Map<number, string>>(new Map());
+  const closingRef = useRef(false);
 
   const auth = useOptionalAuth();
+  const getFreshTokenRef = useRef(auth?.getFreshToken);
+  getFreshTokenRef.current = auth?.getFreshToken;
+  const initialPageRef = useRef(initialPage);
+  initialPageRef.current = initialPage;
+  const onPageChangeRef = useRef(onPageChange);
+  onPageChangeRef.current = onPageChange;
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [reloadAttempt, setReloadAttempt] = useState(0);
@@ -126,12 +153,43 @@ export function PdfReaderModal({
   const [currentPageText, setCurrentPageText] = useState('');
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
+  const handleSafeClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    try {
+      if (renderTaskRef.current) {
+        renderTaskRef.current.cancel();
+        renderTaskRef.current = null;
+      }
+    } catch {
+      // ignore cancel errors during teardown
+    }
+    try {
+      if (typeof document !== 'undefined' && document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    } catch {
+      // ignore fullscreen exit errors
+    }
+    try {
+      onCloseRef.current();
+    } finally {
+      closingRef.current = false;
+    }
+  }, []);
+
   useEffect(() => {
+    if (typeof document === 'undefined') return;
+    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     return () => {
-      document.body.style.overflow = '';
-      if (document.fullscreenElement) {
-        void document.exitFullscreen().catch(() => {});
+      document.body.style.overflow = prevOverflow;
+      try {
+        if (document.fullscreenElement) {
+          void document.exitFullscreen().catch(() => {});
+        }
+      } catch {
+        // ignore fullscreen exit errors
       }
     };
   }, []);
@@ -146,8 +204,8 @@ export function PdfReaderModal({
     const loadPdf = async () => {
       try {
         let resolvedToken = token ?? null;
-        if (!resolvedToken && auth) {
-          resolvedToken = await auth.getFreshToken().catch(() => null);
+        if (!resolvedToken && getFreshTokenRef.current) {
+          resolvedToken = await getFreshTokenRef.current().catch(() => null);
         }
 
         const headers: Record<string, string> = {};
@@ -156,8 +214,8 @@ export function PdfReaderModal({
         }
 
         let res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, { headers });
-        if (res.status === 401 && auth) {
-          const refreshedToken = await auth.getFreshToken().catch(() => null);
+        if (res.status === 401 && getFreshTokenRef.current) {
+          const refreshedToken = await getFreshTokenRef.current().catch(() => null);
           if (refreshedToken && refreshedToken !== resolvedToken) {
             res = await fetch(`/api/files/${encodeURIComponent(assetId)}`, {
               headers: { Authorization: `Bearer ${refreshedToken}` },
@@ -181,15 +239,27 @@ export function PdfReaderModal({
         }
 
         const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+        loadingTaskRef.current = loadingTask;
         const doc = await loadingTask.promise;
         if (!active) {
-          await (doc as unknown as { destroy: () => void }).destroy();
+          loadingTaskRef.current = null;
+          try {
+            await Promise.resolve(doc.cleanup?.()).catch(() => {});
+          } catch {
+            // ignore teardown error
+          }
+          try {
+            await Promise.resolve(loadingTask.destroy()).catch(() => {});
+          } catch {
+            // ignore teardown error
+          }
           return;
         }
 
+        loadingTaskRef.current = null;
         pdfDocRef.current = doc;
         setNumPages(doc.numPages);
-        const startPage = clampPdfPage(initialPage, doc.numPages);
+        const startPage = clampPdfPage(initialPageRef.current, doc.numPages);
         setCurrentPage(startPage);
         setJumpInput(String(startPage));
         setLoading(false);
@@ -214,16 +284,57 @@ export function PdfReaderModal({
         } catch {
           // ignore
         }
+        renderTaskRef.current = null;
+      }
+      if (loadingTaskRef.current) {
+        const taskToDestroy = loadingTaskRef.current;
+        loadingTaskRef.current = null;
+        try {
+          void Promise.resolve(taskToDestroy.destroy()).catch(() => {});
+        } catch {
+          // ignore
+        }
       }
       if (pdfDocRef.current) {
-        void (pdfDocRef.current as unknown as { destroy: () => void }).destroy();
+        const docToDestroy = pdfDocRef.current;
         pdfDocRef.current = null;
+        try {
+          void Promise.resolve(docToDestroy.cleanup?.()).catch(() => {});
+        } catch {
+          // ignore
+        }
+        try {
+          const task = docToDestroy.loadingTask;
+          if (task && typeof task.destroy === 'function') {
+            void Promise.resolve(task.destroy()).catch(() => {});
+          }
+        } catch {
+          // ignore
+        }
+      }
+      // Free Android GPU backing canvas memory immediately on close
+      const canvasEl = canvasRef.current;
+      if (canvasEl) {
+        try {
+          canvasEl.width = 0;
+          canvasEl.height = 0;
+        } catch {
+          // ignore
+        }
       }
       if (objectUrl) {
-        URL.revokeObjectURL(objectUrl);
+        const urlToRevoke = objectUrl;
+        objectUrl = null;
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(urlToRevoke);
+          } catch {
+            // ignore
+          }
+        }, 1500);
       }
     };
-  }, [assetId, token, auth, allowDownload, initialPage, reloadAttempt]);
+  }, [assetId, token, allowDownload, reloadAttempt]);
 
   useEffect(() => {
     const doc = pdfDocRef.current;
@@ -251,15 +362,28 @@ export function PdfReaderModal({
           ? Math.max(0.5, Math.min(2.5, (containerWidth / baseViewport.width) * zoomScale))
           : Math.max(0.6, Math.min(2.5, zoomScale * 1.2));
 
-        const dpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
+        const rawDpr = typeof window !== 'undefined' ? Math.min(2, window.devicePixelRatio || 1) : 1;
         const viewport = page.getViewport({ scale: effectiveScale });
+        // Cap canvas backing buffer size to prevent Android WebView / GPU white-screen crashes
+        const MAX_CANVAS_SIDE = 2400;
+        const MAX_CANVAS_PIXELS = 4_000_000;
+        const sideCap = Math.min(
+          1,
+          MAX_CANVAS_SIDE / Math.max(1, viewport.width * rawDpr),
+          MAX_CANVAS_SIDE / Math.max(1, viewport.height * rawDpr)
+        );
+        const areaCap = Math.min(
+          1,
+          Math.sqrt(MAX_CANVAS_PIXELS / Math.max(1, viewport.width * rawDpr * viewport.height * rawDpr))
+        );
+        const dpr = Math.max(0.5, rawDpr * Math.min(sideCap, areaCap));
         const context = canvas.getContext('2d');
-        if (!context) return;
+        if (!context || cancelled) return;
 
-        canvas.width = Math.floor(viewport.width * dpr);
-        canvas.height = Math.floor(viewport.height * dpr);
-        canvas.style.width = `${Math.floor(viewport.width)}px`;
-        canvas.style.height = `${Math.floor(viewport.height)}px`;
+        canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
+        canvas.height = Math.max(1, Math.floor(viewport.height * dpr));
+        canvas.style.width = `${Math.max(1, Math.floor(viewport.width))}px`;
+        canvas.style.height = `${Math.max(1, Math.floor(viewport.height))}px`;
 
         const renderContext = {
           canvasContext: context,
@@ -271,6 +395,9 @@ export function PdfReaderModal({
         const task = page.render(renderContext);
         renderTaskRef.current = task;
         await task.promise;
+        if (renderTaskRef.current === task) {
+          renderTaskRef.current = null;
+        }
         if (cancelled) return;
 
         if (!pageTextCacheRef.current.has(currentPage)) {
@@ -306,9 +433,9 @@ export function PdfReaderModal({
 
   useEffect(() => {
     if (!loading && !error && numPages >= 1) {
-      onPageChange?.(currentPage, numPages);
+      onPageChangeRef.current?.(currentPage, numPages);
     }
-  }, [currentPage, numPages, loading, error, onPageChange]);
+  }, [currentPage, numPages, loading, error]);
 
   const goToPage = useCallback(
     (target: number) => {
@@ -323,7 +450,9 @@ export function PdfReaderModal({
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        onClose();
+        e.preventDefault();
+        e.stopPropagation();
+        handleSafeClose();
         return;
       }
       const tag = (e.target as HTMLElement | null)?.tagName;
@@ -336,7 +465,7 @@ export function PdfReaderModal({
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [currentPage, goToPage, onClose]);
+  }, [currentPage, goToPage, handleSafeClose]);
 
   const handleJumpSubmit = (e: FormEvent) => {
     e.preventDefault();
@@ -622,6 +751,17 @@ export function PdfReaderModal({
               </>
             )}
 
+            <a
+              href={buildPdfExternalViewUrl(assetId)}
+              target="_blank"
+              rel="noopener noreferrer"
+              aria-label="Open PDF in new tab or Google Drive viewer"
+              className="min-h-11 inline-flex items-center gap-1.5 rounded-lg px-2.5 py-2 text-xs font-medium bg-slate-100 text-slate-900 border border-slate-300 hover:bg-slate-200 dark:bg-slate-800 dark:text-slate-100 dark:border-slate-700"
+            >
+              <ExternalLink className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden md:inline">Open Tab</span>
+            </a>
+
             {allowDownload && downloadUrl && (
               <a
                 href={downloadUrl}
@@ -646,7 +786,7 @@ export function PdfReaderModal({
               )}
             </Button>
 
-            <Button variant="secondary" onClick={onClose} aria-label="Close PDF reader" className="px-2.5">
+            <Button variant="secondary" onClick={handleSafeClose} aria-label="Close PDF reader" className="px-2.5">
               <X className="w-4 h-4" aria-hidden="true" />
             </Button>
           </div>

@@ -14,6 +14,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useMemo,
   useState,
   type ReactNode,
 } from 'react';
@@ -300,30 +301,52 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
   }, []);
 
+  const contextValue = useMemo<AuthContextValue>(
+    () => ({
+      user,
+      authReady,
+      authBusy,
+      idToken,
+      adminProfile,
+      adminChecked,
+      adminError,
+      studentProfile,
+      studentError,
+      signInWithGoogle,
+      loginWithEmail,
+      registerStudentWithEmail,
+      sendPasswordReset,
+      resendVerificationEmail,
+      logout,
+      getFreshToken,
+      refreshAdminSession,
+      refreshStudentProfile,
+      setStudentProfile,
+    }),
+    [
+      user,
+      authReady,
+      authBusy,
+      idToken,
+      adminProfile,
+      adminChecked,
+      adminError,
+      studentProfile,
+      studentError,
+      signInWithGoogle,
+      loginWithEmail,
+      registerStudentWithEmail,
+      sendPasswordReset,
+      resendVerificationEmail,
+      logout,
+      getFreshToken,
+      refreshAdminSession,
+      refreshStudentProfile,
+    ]
+  );
+
   return (
-    <AuthContext.Provider
-      value={{
-        user,
-        authReady,
-        authBusy,
-        idToken,
-        adminProfile,
-        adminChecked,
-        adminError,
-        studentProfile,
-        studentError,
-        signInWithGoogle,
-        loginWithEmail,
-        registerStudentWithEmail,
-        sendPasswordReset,
-        resendVerificationEmail,
-        logout,
-        getFreshToken,
-        refreshAdminSession,
-        refreshStudentProfile,
-        setStudentProfile,
-      }}
-    >
+    <AuthContext.Provider value={contextValue}>
       {children}
     </AuthContext.Provider>
   );

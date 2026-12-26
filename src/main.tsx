@@ -1,5 +1,6 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
+import { ErrorBoundary } from './components/common/ErrorBoundary.tsx';
 import { AuthProvider } from './context/AuthContext.tsx';
 import './index.css';
 
@@ -25,7 +26,12 @@ if (typeof window !== 'undefined') {
 }
 
 createRoot(document.getElementById('root')!).render(
-  <AuthProvider>
-    <App />
-  </AuthProvider>
+  <ErrorBoundary
+    title="VidyaSetu encountered an unexpected error"
+    description="Please tap Try Again or Reload App to return to your study dashboard."
+  >
+    <AuthProvider>
+      <App />
+    </AuthProvider>
+  </ErrorBoundary>
 );

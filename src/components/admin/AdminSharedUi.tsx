@@ -1,4 +1,4 @@
-import { AlertTriangle, Eye, Loader2, X } from 'lucide-react';
+import { AlertTriangle, ExternalLink, Eye, Loader2, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { fetchProtectedAssetObjectUrl } from '../../services/apiClient.ts';
 import type { PublishStatus, VerificationStatus } from '../../shared/types/academic.ts';
@@ -130,11 +130,29 @@ export function AssetPreviewModal({
   const mediaRef = useRef<HTMLAudioElement | HTMLVideoElement | null>(null);
 
   useEffect(() => {
+    const previousOverflow =
+      typeof document !== 'undefined' ? document.body.style.overflow : '';
+    if (typeof document !== 'undefined') {
+      document.body.style.overflow = 'hidden';
+    }
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
+      if (e.key === 'Escape') {
+        e.preventDefault();
+        e.stopPropagation();
+        onClose();
+      }
     };
     window.addEventListener('keydown', handleKeyDown);
-    return () => window.removeEventListener('keydown', handleKeyDown);
+    return () => {
+      window.removeEventListener('keydown', handleKeyDown);
+      if (typeof document !== 'undefined') {
+        try {
+          document.body.style.overflow = previousOverflow;
+        } catch {
+          // ignore
+        }
+      }
+    };
   }, [onClose]);
 
   useEffect(() => {
@@ -149,7 +167,11 @@ export function AssetPreviewModal({
     fetchProtectedAssetObjectUrl(assetId, token)
       .then((url) => {
         if (!active) {
-          URL.revokeObjectURL(url);
+          try {
+            URL.revokeObjectURL(url);
+          } catch {
+            // ignore
+          }
           return;
         }
         createdUrl = url;
@@ -161,7 +183,17 @@ export function AssetPreviewModal({
 
     return () => {
       active = false;
-      if (createdUrl) URL.revokeObjectURL(createdUrl);
+      if (createdUrl) {
+        const urlToRevoke = createdUrl;
+        createdUrl = null;
+        window.setTimeout(() => {
+          try {
+            URL.revokeObjectURL(urlToRevoke);
+          } catch {
+            // ignore
+          }
+        }, 1500);
+      }
     };
   }, [assetId, token]);
 
@@ -202,6 +234,18 @@ export function AssetPreviewModal({
                   </button>
                 ))}
               </div>
+            )}
+            {kind === 'pdf' && objectUrl && (
+              <a
+                href={objectUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 min-h-9 px-3 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 hover:bg-blue-100 dark:hover:bg-blue-900/60 text-xs font-semibold shrink-0"
+              >
+                <ExternalLink className="w-3.5 h-3.5" aria-hidden="true" />
+                <span className="hidden sm:inline">Open in New Tab</span>
+                <span className="sm:hidden">Open Tab</span>
+              </a>
             )}
             <button
               type="button"

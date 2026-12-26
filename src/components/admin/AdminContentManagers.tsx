@@ -10,7 +10,6 @@ import {
   RefreshCw,
   Sparkles,
   Trash2,
-  Upload,
 } from 'lucide-react';
 import { useEffect, useState, type FormEvent } from 'react';
 import {
@@ -49,7 +48,10 @@ import {
   getAudioLessonSaveReadiness,
   getNoteSaveReadiness,
 } from '../../shared/domain/publishReadiness.ts';
-import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
+import {
+  detectUploadAssetKind,
+  normalizeConfiguredMaxMegabytes,
+} from '../../shared/domain/uploadSecurity.ts';
 import type {
   AudioContentItem,
   DifficultyLevel,
@@ -157,8 +159,34 @@ export function NotesManager({
     hasDocumentOrText: Boolean(documentAssetId || contentMarkdown.trim()),
   });
 
-  const handleDocUpload = async (file: File | null, kind: 'pdf' | 'docx') => {
+  const resolveNoteFileKind = (
+    file: File,
+    fallback: 'pdf' | 'docx' = 'pdf'
+  ): { kind: 'pdf' | 'docx' | null; detectedLabel: string } => {
+    const detected = detectUploadAssetKind(file.name, file.type);
+    if (detected === 'pdf' || detected === 'docx') {
+      return { kind: detected, detectedLabel: detected.toUpperCase() };
+    }
+    if (detected === null) {
+      const extMatch = file.name.trim().toLowerCase().match(/\.[a-z0-9]+$/);
+      if (extMatch && extMatch[0] !== '.pdf' && extMatch[0] !== '.docx') {
+        return { kind: null, detectedLabel: extMatch[0] };
+      }
+      return { kind: fallback, detectedLabel: fallback.toUpperCase() };
+    }
+    return { kind: null, detectedLabel: detected.toUpperCase() };
+  };
+
+  const handleDocUpload = async (file: File | null, fallbackKind: 'pdf' | 'docx' = 'pdf') => {
     if (!file) return;
+    const resolved = resolveNoteFileKind(file, fallbackKind);
+    if (!resolved.kind) {
+      const msg = `Unsupported file type (${resolved.detectedLabel}). Please select a PDF or DOCX file.`;
+      setUploadError(msg);
+      onFeedback(msg, true);
+      return;
+    }
+    const kind = resolved.kind;
     setUploading(true);
     setUploadProgress(5);
     setUploadError(null);
@@ -173,10 +201,10 @@ export function NotesManager({
         if (res.extractedText && !contentMarkdown.trim()) {
           setContentMarkdown(res.extractedText);
         }
-        onFeedback(`Uploaded DOCX "${res.fileName}" and extracted readable text.`);
+        onFeedback(`Auto-detected DOCX — uploaded "${res.fileName}" and extracted readable text.`);
       } else {
         setContentType('pdf_note');
-        onFeedback(`Uploaded PDF "${res.fileName}" cleanly.`);
+        onFeedback(`Auto-detected PDF — uploaded "${res.fileName}" cleanly.`);
       }
       if (!title.trim()) {
         setTitle(file.name.replace(/\.(pdf|docx)$/i, ''));
@@ -191,12 +219,41 @@ export function NotesManager({
     }
   };
 
-  const handleDocFilesSelected = (fileList: FileList | null, kind: 'pdf' | 'docx') => {
+  const handleDocFilesSelected = (
+    fileList: FileList | null,
+    fallbackKind: 'pdf' | 'docx' = 'pdf'
+  ) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    const items = files.map((file, idx) => createBatchQueueItem(file, kind, idx));
+    let pdfCount = 0;
+    let docxCount = 0;
+    let unsupportedCount = 0;
+    const items: BatchQueueItem[] = files.map((file, idx) => {
+      const resolved = resolveNoteFileKind(file, fallbackKind);
+      if (resolved.kind === 'pdf') pdfCount += 1;
+      else if (resolved.kind === 'docx') docxCount += 1;
+      else unsupportedCount += 1;
+
+      const safeKind: 'pdf' | 'docx' = resolved.kind ?? fallbackKind;
+      const item = createBatchQueueItem(file, safeKind, idx);
+      if (resolved.kind) {
+        item.meta = `${resolved.detectedLabel} (auto)`;
+      } else {
+        item.status = 'error';
+        item.error = `Unsupported file (${resolved.detectedLabel}). Upload PDF or DOCX files only.`;
+        item.meta = resolved.detectedLabel;
+      }
+      return item;
+    });
     setDocQueue((prev) => [...prev, ...items]);
-    onFeedback(`Added ${items.length} ${kind.toUpperCase()} note file(s) to batch upload queue.`);
+    const parts: string[] = [];
+    if (pdfCount > 0) parts.push(`${pdfCount} PDF`);
+    if (docxCount > 0) parts.push(`${docxCount} DOCX`);
+    if (unsupportedCount > 0) parts.push(`${unsupportedCount} unsupported`);
+    onFeedback(
+      `Added ${items.length} file(s) to queue (${parts.join(', ')} — auto-detected).`,
+      unsupportedCount > 0 && pdfCount === 0 && docxCount === 0
+    );
   };
 
   const uploadQueuedNoteItem = async (item: BatchQueueItem): Promise<boolean> => {
@@ -208,9 +265,35 @@ export function NotesManager({
       );
       return false;
     }
-    const kind: 'pdf' | 'docx' = item.kind === 'docx' ? 'docx' : 'pdf';
+    const resolved = resolveNoteFileKind(item.file, item.kind === 'docx' ? 'docx' : 'pdf');
+    if (!resolved.kind) {
+      setDocQueue((prev) =>
+        prev.map((q) =>
+          q.id === item.id
+            ? {
+                ...q,
+                status: 'error',
+                error: `Unsupported file (${resolved.detectedLabel}). Upload PDF or DOCX files only.`,
+              }
+            : q
+        )
+      );
+      return false;
+    }
+    const kind: 'pdf' | 'docx' = resolved.kind;
     setDocQueue((prev) =>
-      prev.map((q) => (q.id === item.id ? { ...q, status: 'uploading', progress: 4, error: undefined } : q))
+      prev.map((q) =>
+        q.id === item.id
+          ? {
+              ...q,
+              kind,
+              meta: `${kind.toUpperCase()} (auto)`,
+              status: 'uploading',
+              progress: 4,
+              error: undefined,
+            }
+          : q
+      )
     );
     try {
       const res = await uploadAdminAsset(token, kind, item.file, {
@@ -245,7 +328,7 @@ export function NotesManager({
       setDocQueue((prev) =>
         prev.map((q) =>
           q.id === item.id
-            ? { ...q, status: 'done', progress: 100, meta: kind.toUpperCase() }
+            ? { ...q, status: 'done', progress: 100, kind, meta: `${kind.toUpperCase()} saved` }
             : q
         )
       );
@@ -535,51 +618,26 @@ export function NotesManager({
             </div>
           </div>
 
-          {/* Safe PDF & DOCX Upload */}
+          {/* Auto-Detect PDF & DOCX Multi-File Upload */}
           <div className="sm:col-span-2 space-y-2">
             <div className="flex flex-wrap items-center gap-3">
               <label
-                htmlFor="note-pdf-upload"
-                className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
+                htmlFor="note-auto-upload"
+                className="inline-flex items-center gap-2 min-h-11 px-4 py-2 rounded-lg bg-blue-700 text-white hover:bg-blue-800 text-xs font-semibold cursor-pointer"
               >
-                <FileUp className="w-4 h-4" aria-hidden="true" />
+                <FileUp className="w-4 h-4 shrink-0" aria-hidden="true" />
                 <span>
                   {uploading
                     ? `Uploading (${uploadProgress}%)`
-                    : `Attach PDF Note(s) (up to ${activeMaxMb} MB)`}
+                    : `Select PDF or DOCX File(s) · Auto-detect (up to ${activeMaxMb} MB)`}
                 </span>
                 <input
-                  id="note-pdf-upload"
+                  id="note-auto-upload"
                   type="file"
                   multiple
-                  accept="application/pdf,.pdf"
                   disabled={uploading || queueUploading}
                   onChange={(e) => {
                     handleDocFilesSelected(e.target.files, 'pdf');
-                    e.target.value = '';
-                  }}
-                  className="sr-only"
-                />
-              </label>
-
-              <label
-                htmlFor="note-docx-upload"
-                className="inline-flex items-center gap-2 min-h-11 px-3.5 py-2 rounded-lg border border-slate-300 dark:border-slate-700 text-xs font-medium cursor-pointer hover:bg-slate-100 dark:hover:bg-slate-800"
-              >
-                <Upload className="w-4 h-4" aria-hidden="true" />
-                <span>
-                  {uploading
-                    ? `Extracting (${uploadProgress}%)`
-                    : `Upload DOCX (Single or Multiple · up to ${activeMaxMb} MB)`}
-                </span>
-                <input
-                  id="note-docx-upload"
-                  type="file"
-                  multiple
-                  accept=".docx,application/vnd.openxmlformats-officedocument.wordprocessingml.document"
-                  disabled={uploading || queueUploading}
-                  onChange={(e) => {
-                    handleDocFilesSelected(e.target.files, 'docx');
                     e.target.value = '';
                   }}
                   className="sr-only"
@@ -592,6 +650,9 @@ export function NotesManager({
                 </span>
               )}
             </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              File extension (.pdf / .docx) is detected automatically for every selected file — no need to set the Type manually.
+            </p>
 
             {uploading && (
               <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden" role="status" aria-label={`Upload ${uploadProgress}%`}>
@@ -1684,9 +1745,28 @@ export function QuestionPaperManager({
   const handlePaperFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
+    let pdfCount = 0;
+    let invalidCount = 0;
+    const items = files.map((file, idx) => {
+      const detected = detectUploadAssetKind(file.name, file.type);
+      const item = createBatchQueueItem(file, 'pdf', idx);
+      if (detected === 'pdf') {
+        pdfCount += 1;
+        item.meta = 'PDF (auto)';
+      } else {
+        invalidCount += 1;
+        item.status = 'error';
+        item.error = `Unsupported file (${detected ? detected.toUpperCase() : file.name.split('.').pop() || 'unknown'}). Select PDF question papers.`;
+      }
+      return item;
+    });
     setPaperQueue((prev) => [...prev, ...items]);
-    onFeedback(`Added ${items.length} question paper PDF(s) to batch upload queue.`);
+    onFeedback(
+      invalidCount > 0
+        ? `Added ${pdfCount} PDF(s); ${invalidCount} non-PDF file(s) flagged.`
+        : `Added ${items.length} question paper PDF(s) to batch upload queue.`,
+      invalidCount > 0 && pdfCount === 0
+    );
   };
 
   const uploadQueuedPaperItem = async (item: BatchQueueItem): Promise<boolean> => {
@@ -2030,7 +2110,6 @@ export function QuestionPaperManager({
                     id="qp-pdf-file"
                     type="file"
                     multiple
-                    accept="application/pdf,.pdf"
                     disabled={uploading || queueUploading}
                     onChange={(e) => {
                       handlePaperFilesSelected(e.target.files);
@@ -2713,9 +2792,28 @@ export function AudioContentManager({
   const handleAudioFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    const items = files.map((file, idx) => createBatchQueueItem(file, 'audio', idx));
+    let audioCount = 0;
+    let invalidCount = 0;
+    const items = files.map((file, idx) => {
+      const detected = detectUploadAssetKind(file.name, file.type);
+      const item = createBatchQueueItem(file, 'audio', idx);
+      if (detected === 'audio') {
+        audioCount += 1;
+        item.meta = 'Audio (auto)';
+      } else {
+        invalidCount += 1;
+        item.status = 'error';
+        item.error = `Unsupported file (${detected ? detected.toUpperCase() : file.name.split('.').pop() || 'unknown'}). Select audio files (MP3/WAV/OGG/M4A/WEBM).`;
+      }
+      return item;
+    });
     setAudioQueue((prev) => [...prev, ...items]);
-    onFeedback(`Added ${items.length} audio file(s) to batch upload queue.`);
+    onFeedback(
+      invalidCount > 0
+        ? `Added ${audioCount} audio file(s); ${invalidCount} non-audio file(s) flagged.`
+        : `Added ${items.length} audio file(s) to batch upload queue.`,
+      invalidCount > 0 && audioCount === 0
+    );
   };
 
   const uploadQueuedAudioItem = async (item: BatchQueueItem): Promise<boolean> => {
@@ -3029,7 +3127,6 @@ export function AudioContentManager({
                   id="aud-file-input"
                   type="file"
                   multiple
-                  accept="audio/mpeg,audio/wav,audio/ogg,audio/mp4,audio/webm,.mp3,.wav,.ogg,.m4a,.webm"
                   disabled={uploading || queueUploading}
                   onChange={(e) => {
                     handleAudioFilesSelected(e.target.files);

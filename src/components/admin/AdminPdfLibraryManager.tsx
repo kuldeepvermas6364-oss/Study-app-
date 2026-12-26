@@ -32,7 +32,10 @@ import {
 } from '../../shared/domain/adminValidation.ts';
 import { getPdfDocumentSaveReadiness } from '../../shared/domain/publishReadiness.ts';
 import { combineOcrPagesToMarkdown } from '../../shared/domain/studyMaterials.ts';
-import { normalizeConfiguredMaxMegabytes } from '../../shared/domain/uploadSecurity.ts';
+import {
+  detectUploadAssetKind,
+  normalizeConfiguredMaxMegabytes,
+} from '../../shared/domain/uploadSecurity.ts';
 import type {
   ClassLevel,
   OcrPageExtraction,
@@ -72,11 +75,12 @@ async function loadPdfJs() {
 export async function readLocalPdfPageCount(file: File): Promise<number> {
   const pdfjsLib = await loadPdfJs();
   const buf = await file.arrayBuffer();
-  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+  const doc = await loadingTask.promise;
   try {
     return doc.numPages;
   } finally {
-    await (doc as unknown as { destroy: () => void }).destroy();
+    await loadingTask.destroy().catch(() => {});
   }
 }
 
@@ -98,7 +102,8 @@ export async function extractTextLayerFromPdfAsset(params: {
     throw new Error(`Unable to fetch PDF asset (${res.status}) for text extraction.`);
   }
   const buf = await res.arrayBuffer();
-  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+  const doc = await loadingTask.promise;
   try {
     const limit = Math.min(doc.numPages, Math.max(1, params.maxPages ?? 15));
     const pageTexts: string[] = [];
@@ -122,7 +127,7 @@ export async function extractTextLayerFromPdfAsset(params: {
       hasReadableText: combined.replace(/--- Page \d+ ---/g, '').trim().length >= 80,
     };
   } finally {
-    await (doc as unknown as { destroy: () => void }).destroy();
+    await loadingTask.destroy().catch(() => {});
   }
 }
 
@@ -147,7 +152,8 @@ export async function runGeminiOcrOnPdfPages(params: {
     throw new Error(`Unable to fetch PDF asset (${res.status}) for OCR rendering.`);
   }
   const buf = await res.arrayBuffer();
-  const doc = await pdfjsLib.getDocument({ data: new Uint8Array(buf) }).promise;
+  const loadingTask = pdfjsLib.getDocument({ data: new Uint8Array(buf) });
+  const doc = await loadingTask.promise;
 
   try {
     const start = Math.max(1, Math.min(doc.numPages, Math.floor(params.startPage) || 1));
@@ -202,7 +208,7 @@ export async function runGeminiOcrOnPdfPages(params: {
       ocrStatus,
     };
   } finally {
-    await (doc as unknown as { destroy: () => void }).destroy();
+    await loadingTask.destroy().catch(() => {});
   }
 }
 
@@ -349,9 +355,31 @@ export function PdfDocumentsManager({
   const handlePdfFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
+    let pdfCount = 0;
+    let invalidCount = 0;
+    const items = files.map((file, idx) => {
+      const detected = detectUploadAssetKind(file.name, file.type);
+      const item = createBatchQueueItem(file, 'pdf', idx);
+      if (detected === 'pdf') {
+        pdfCount += 1;
+        item.meta = 'PDF (auto)';
+      } else {
+        invalidCount += 1;
+        item.status = 'error';
+        item.error =
+          detected === 'docx'
+            ? 'DOCX detected — upload DOCX files in the Notes tab instead.'
+            : `Unsupported file (${detected ? detected.toUpperCase() : file.name.split('.').pop() || 'unknown'}). Upload PDF files here.`;
+      }
+      return item;
+    });
     setPdfQueue((prev) => [...prev, ...items]);
-    onFeedback(`Added ${items.length} PDF file(s) to batch upload queue.`);
+    onFeedback(
+      invalidCount > 0
+        ? `Added ${pdfCount} PDF(s); ${invalidCount} non-PDF file(s) flagged.`
+        : `Added ${items.length} PDF file(s) to batch upload queue.`,
+      invalidCount > 0 && pdfCount === 0
+    );
   };
 
   const uploadQueuedPdfItem = async (item: BatchQueueItem): Promise<boolean> => {
