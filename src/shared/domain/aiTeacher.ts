@@ -24,6 +24,7 @@ import type {
   AiToolMode,
   AiVerifiedSourceRef,
 } from '../types/ai.ts';
+import { hasRomanizedHinglishCues } from './jarvisVoiceProfiles.ts';
 
 export const DEFAULT_AI_FEATURE_CONFIG: AiFeatureConfig = {
   aiEnabled: true,
@@ -44,7 +45,27 @@ export const DEFAULT_AI_FEATURE_CONFIG: AiFeatureConfig = {
 };
 
 export function normalizeAiLanguage(val: unknown): AiLanguage {
+  if (val === 'hinglish' || val === 'hi-en' || val === 'en-hi') return 'hinglish';
   return val === 'hi' || val === 'hi-IN' ? 'hi' : 'en';
+}
+
+/**
+ * Auto-detects when a student writes in Hindi or Romanized Hinglish even if
+ * the language toggle was left on English, so replies stay naturally matched.
+ */
+export function detectStudentLanguageIntent(
+  prompt: string,
+  explicitLanguage: AiLanguage
+): AiLanguage {
+  if (explicitLanguage === 'hinglish' || explicitLanguage === 'hi') {
+    return explicitLanguage;
+  }
+  const text = (prompt || '').trim();
+  if (!text) return explicitLanguage;
+  if (/[\u0900-\u097F]/.test(text) || hasRomanizedHinglishCues(text)) {
+    return 'hinglish';
+  }
+  return explicitLanguage;
 }
 
 export function sanitizePromptInput(raw: string, maxChars = 3500): string {
@@ -60,6 +81,15 @@ export function getFollowUpInstruction(intent: AiFollowUpIntent, language: AiLan
     give_practice_questions: 'कृपया इस विषय पर अभ्यास के लिए 3 प्रश्न और उनके उत्तर दें (AI-generated practice)।',
     explain_my_mistake: 'कृपया मेरे उत्तर में हुई गलती को पहचानें और सही तरीका समझाएँ।',
   };
+  const hinglishMap: Record<AiFollowUpIntent, string> = {
+    explain_simpler: 'Isko aur bhi aasan Hinglish mein ek daily-life example ke saath samjhao.',
+    another_example: 'Is topic ka ek naya solved example do easy Hinglish mein.',
+    step_by_step: 'Isko chhote-chhote step-by-step points mein clearly samjhao.',
+    summarize_topic: 'Is topic ka short aur yaad rakhne layak revision summary do Hinglish mein.',
+    give_practice_questions:
+      'Is topic par 3 practice questions aur unke explanations do (AI-generated practice).',
+    explain_my_mistake: 'Mere answer mein kya galti hui hai wo batao aur sahi tarika samjhao.',
+  };
   const enMap: Record<AiFollowUpIntent, string> = {
     explain_simpler: 'Please explain this concept in much simpler language with an everyday example.',
     another_example: 'Please give a fresh worked example for this topic.',
@@ -69,7 +99,9 @@ export function getFollowUpInstruction(intent: AiFollowUpIntent, language: AiLan
       'Please generate 3 practice questions on this topic with explanations (labeled AI-generated practice).',
     explain_my_mistake: 'Please analyze my mistake and show the correct reasoning step by step.',
   };
-  return language === 'hi' ? hiMap[intent] : enMap[intent];
+  if (language === 'hi') return hiMap[intent];
+  if (language === 'hinglish') return hinglishMap[intent];
+  return enMap[intent];
 }
 
 export interface GroundingBundleInput {
@@ -245,7 +277,9 @@ export function buildTeacherSystemInstruction(params: {
 }): string {
   const { context, toolMode, notesFormat, practiceType, difficulty, studentProgressSummary } = params;
   const langLabel =
-    context.language === 'hi'
+    context.language === 'hinglish'
+      ? 'Natural conversational Hinglish (warm Romanized Hindi using Latin letters mixed naturally with exact English scientific/math/exam terms, like a friendly Indian tutor saying "Bilkul aasaan hai! Dekho is formula ka matlab hai..."). Do NOT write stiff textbook Hindi or pure formal English. Write spokenSummary in natural spoken Hinglish without Markdown symbols so a Hindi TTS voice can read it smoothly.'
+      : context.language === 'hi'
       ? 'Hindi (Devanagari script, keeping standard scientific/English technical terms clearly paired when helpful)'
       : 'clear, student-friendly Indian academic English';
 

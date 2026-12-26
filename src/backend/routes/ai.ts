@@ -8,6 +8,7 @@ import { Router } from 'express';
 import { createSafeId, isValidEntityId } from '../../shared/domain/adminValidation.ts';
 import {
   assembleVerifiedCurriculumGrounding,
+  detectStudentLanguageIntent,
   normalizeAiLanguage,
   sanitizePromptInput,
 } from '../../shared/domain/aiTeacher.ts';
@@ -400,6 +401,8 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
         ? `Please examine these ${imageAttachments.length} uploaded educational images and explain the question/solution clearly.`
         : 'Please examine this uploaded educational image and explain the question/solution clearly.'
       : 'Please explain the selected question clearly.');
+
+  context.language = detectStudentLanguageIntent(effectivePrompt, context.language);
 
   // Load real published VidyaSetu grounding data & calling student's own authorized progress
   let boards: EducationBoard[] = [];

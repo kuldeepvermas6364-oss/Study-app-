@@ -475,49 +475,22 @@ const HINGLISH_WORDS: Record<string, string> = {
 /**
  * Checks whether a sentence contains meaningful Romanized Hindi/Hinglish cues.
  */
+const ROMANIZED_HINGLISH_CUES = new Set([
+  'hai', 'hain', 'hoon', 'kya', 'aap', 'main', 'mein', 'ji', 'namaste',
+  'boliye', 'dikhao', 'khol', 'kholo', 'kaam', 'nahin', 'nahi', 'nhi',
+  'gaya', 'gayi', 'raha', 'rahi', 'karo', 'karna', 'karke', 'kardo', 'krdo', 'kro',
+  'aur', 'sab', 'sabhi', 'saare', 'bilkul', 'aaj', 'kal', 'abhi', 'theek', 'badhiya',
+  'samjha', 'samjhao', 'samajh', 'batao', 'bata', 'kaise', 'kyu', 'kyun', 'bhai',
+  'iska', 'iske', 'isko', 'mujhe', 'matlab', 'aasan', 'asaan', 'padh', 'padhai',
+  'likho', 'sunao', 'chahiye', 'kitna', 'kitne', 'kahan', 'yeh', 'woh', 'unka',
+  'uska', 'mere', 'meri', 'apna', 'apni', 'dijiye', 'yaad', 'rakhna', 'bhi',
+  'wala', 'wali', 'wale', 'sakte', 'sakta', 'sakti', 'hota', 'hoti', 'hote',
+]);
+
 export function hasRomanizedHinglishCues(text: string): boolean {
   const tokens = text.toLowerCase().match(/[a-z]+/g) ?? [];
-  if (tokens.length === 0) return false;
-  let hits = 0;
   for (const t of tokens) {
-    if (
-      t === 'hai' ||
-      t === 'hain' ||
-      t === 'hoon' ||
-      t === 'kya' ||
-      t === 'aap' ||
-      t === 'main' ||
-      t === 'mein' ||
-      t === 'ji' ||
-      t === 'namaste' ||
-      t === 'boliye' ||
-      t === 'dikhao' ||
-      t === 'khol' ||
-      t === 'kholo' ||
-      t === 'kaam' ||
-      t === 'nahin' ||
-      t === 'nahi' ||
-      t === 'ho' ||
-      t === 'gaya' ||
-      t === 'gayi' ||
-      t === 'raha' ||
-      t === 'rahi' ||
-      t === 'karo' ||
-      t === 'karna' ||
-      t === 'aur' ||
-      t === 'sab' ||
-      t === 'sabhi' ||
-      t === 'saare' ||
-      t === 'bilkul' ||
-      t === 'aaj' ||
-      t === 'kal' ||
-      t === 'abhi' ||
-      t === 'theek' ||
-      t === 'badhiya'
-    ) {
-      hits += 1;
-      if (hits >= 1) return true;
-    }
+    if (ROMANIZED_HINGLISH_CUES.has(t)) return true;
   }
   return false;
 }

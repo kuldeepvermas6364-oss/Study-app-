@@ -15,6 +15,10 @@ import {
   type SpeechSegment,
   type VoiceResolutionResult,
 } from '../shared/domain/speechPreparation.ts';
+import {
+  convertHinglishToSpokenHindi,
+  hasRomanizedHinglishCues,
+} from '../shared/domain/jarvisVoiceProfiles.ts';
 import type { PlaybackSpeed, ReadingPreference } from '../shared/types/accessibility.ts';
 
 export interface VoiceOptionSummary {
@@ -662,10 +666,16 @@ export const coordinatedSpeechBridge: SpeechSynthesisBridge = {
       return;
     }
 
+    const textHasHinglish = hasRomanizedHinglishCues(text);
     const requestedLang: 'en-IN' | 'hi-IN' =
-      lang.toLowerCase().startsWith('hi') ? 'hi-IN' : detectSpeechLanguage(text, 'en-IN');
+      lang.toLowerCase().startsWith('hi') || textHasHinglish
+        ? 'hi-IN'
+        : detectSpeechLanguage(text, 'en-IN');
 
-    const segments = prepareSpeechSegments(text, {
+    const speechText =
+      requestedLang === 'hi-IN' ? convertHinglishToSpokenHindi(text) : text;
+
+    const segments = prepareSpeechSegments(speechText, {
       preferredLang: requestedLang,
       mode: readingPreference,
     });

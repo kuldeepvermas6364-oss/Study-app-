@@ -5,7 +5,7 @@
 
 import type { ClassLevel, DifficultyLevel } from './academic.ts';
 
-export type AiLanguage = 'en' | 'hi';
+export type AiLanguage = 'en' | 'hinglish' | 'hi';
 
 export type AiExplanationLevel = 'very_simple' | 'standard' | 'detailed';
 

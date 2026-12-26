@@ -406,7 +406,7 @@ export function getAggregatedAiUsageStats(): AiUsageStatistics {
     doubt_solver: 0,
     practice_generator: 0,
   };
-  const byLanguage: Record<AiLanguage, number> = { en: 0, hi: 0 };
+  const byLanguage: Record<AiLanguage, number> = { en: 0, hinglish: 0, hi: 0 };
   let requestsToday = 0;
   let outOfSyllabusCount = 0;
   let totalPromptTokens = 0;

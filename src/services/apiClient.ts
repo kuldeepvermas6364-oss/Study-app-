@@ -2266,7 +2266,7 @@ export async function runScannerPageOcr(
     mimeType: string;
     pageNumber: number;
     category: ScanCaptureCategory;
-    language: 'en' | 'hi';
+    language: 'en' | 'hinglish' | 'hi';
     boardName?: string;
     classLevel?: ClassLevel;
     subjectName?: string;
@@ -2288,7 +2288,7 @@ export async function solveScannedQuestion(
     images: Array<{ imageBase64: string; mimeType: string; pageNumber: number }>;
     correctedOcrText: string;
     studentQuestion?: string;
-    language: 'en' | 'hi';
+    language: 'en' | 'hinglish' | 'hi';
     boardId?: string;
     boardName?: string;
     classLevel: ClassLevel;
@@ -2326,7 +2326,7 @@ export async function saveStudentScan(
     subjectName?: string;
     chapterId?: string;
     chapterTitle?: string;
-    language: 'en' | 'hi';
+    language: 'en' | 'hinglish' | 'hi';
     combinedOriginalText?: string;
     combinedCorrectedText?: string;
     aiExplanationMarkdown?: string;

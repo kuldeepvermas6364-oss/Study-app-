@@ -4,6 +4,7 @@ import {
   assembleVerifiedCurriculumGrounding,
   buildSelectedQuestionPayload,
   buildTeacherSystemInstruction,
+  detectStudentLanguageIntent,
   getFollowUpInstruction,
   normalizeAiLanguage,
   sanitizePromptInput,
@@ -230,8 +231,32 @@ test('buildTeacherSystemInstruction enforces Hindi/English, depth levels, and AI
 test('language normalization, sanitization, and follow-up helpers work reliably', () => {
   assert.equal(normalizeAiLanguage('hi-IN'), 'hi');
   assert.equal(normalizeAiLanguage('hi'), 'hi');
+  assert.equal(normalizeAiLanguage('hinglish'), 'hinglish');
+  assert.equal(normalizeAiLanguage('hi-en'), 'hinglish');
   assert.equal(normalizeAiLanguage('en-IN'), 'en');
   assert.equal(sanitizePromptInput('  hello world  ', 120).length, 11);
   assert.match(getFollowUpInstruction('explain_simpler', 'hi'), /सरल/);
+  assert.match(getFollowUpInstruction('explain_simpler', 'hinglish'), /Hinglish/);
   assert.match(getFollowUpInstruction('step_by_step', 'en'), /step by step/i);
 });
+
+test('detectStudentLanguageIntent auto-matches Hinglish and Devanagari prompts', () => {
+  assert.equal(detectStudentLanguageIntent('bhai ye question samjha do', 'en'), 'hinglish');
+  assert.equal(detectStudentLanguageIntent('ये प्रश्न कैसे हल करें?', 'en'), 'hinglish');
+  assert.equal(detectStudentLanguageIntent('Explain Gauss law briefly.', 'en'), 'en');
+  assert.equal(detectStudentLanguageIntent('Explain Gauss law briefly.', 'hi'), 'hi');
+  assert.equal(detectStudentLanguageIntent('Explain Gauss law briefly.', 'hinglish'), 'hinglish');
+
+  const hinglishPrompt = buildTeacherSystemInstruction({
+    context: {
+      boardId: 'board-cbse',
+      classLevel: 12,
+      language: 'hinglish',
+      explanationLevel: 'standard',
+    },
+    toolMode: 'doubt_solver',
+  });
+  assert.match(hinglishPrompt, /Hinglish/);
+  assert.match(hinglishPrompt, /spokenSummary/);
+});
+

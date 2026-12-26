@@ -37,7 +37,7 @@ interface FloatingAiAssistantProps {
   boardId?: string;
   classLevel?: 10 | 12;
   streamId?: string;
-  language?: 'en' | 'hi';
+  language?: 'en' | 'hinglish' | 'hi';
   currentContextTitle?: string;
   currentContextText?: string;
   onAnnounce: (msg: string, priority?: 'critical' | 'playback' | 'navigation') => void;
@@ -447,7 +447,7 @@ export function FloatingAiAssistant({
       setIsListening(true);
       setVoiceNotice('Listening...');
       void startExplicitVoiceRecognition({
-        language: language === 'hi' ? 'hi-IN' : 'en-IN',
+        language: language === 'en' ? 'en-IN' : 'hi-IN',
         onStatusChange: (st) => setVoiceNotice(st),
         onResult: (transcript) => {
           setPrompt((prev) => (prev ? `${prev} ${transcript}` : transcript));

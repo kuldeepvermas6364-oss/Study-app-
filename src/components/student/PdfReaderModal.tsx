@@ -11,6 +11,7 @@ import {
   Play,
   RotateCcw,
   ScanText,
+  Sparkles,
   Square,
   Volume2,
   X,
@@ -32,9 +33,22 @@ import {
   computeReadingProgressPercent,
   formatPdfLoadErrorMessage,
 } from '../../shared/domain/studyMaterials.ts';
-import type { OcrPageExtraction, OcrProcessingStatus } from '../../shared/types/academic.ts';
+import type { ClassLevel, OcrPageExtraction, OcrProcessingStatus } from '../../shared/types/academic.ts';
+import {
+  loadPdfPageNotes,
+  loadPdfTimerSettings,
+  playStudyTimerChime,
+  savePdfPageNote,
+  savePdfTimerSettings,
+  type PdfPageNote,
+  type PdfTimerPhase,
+  type PdfTimerSettings,
+} from '../../shared/domain/pdfStudyTools.ts';
 import { ErrorBoundary } from '../common/ErrorBoundary.tsx';
 import { Button } from '../design-system/Button.tsx';
+import { PdfCropOverlay } from './PdfCropOverlay.tsx';
+import { PdfFloatingStudyPill } from './PdfFloatingStudyPill.tsx';
+import { PdfStudySheet, type PdfStudySheetTab } from './PdfStudySheet.tsx';
 
 pdfjsLib.GlobalWorkerOptions.workerSrc = new URL(
   'pdfjs-dist/build/pdf.worker.min.mjs',
@@ -50,6 +64,13 @@ export interface PdfReaderModalProps {
   ocrStatus?: OcrProcessingStatus;
   initialPage?: number;
   token?: string | null;
+  boardId?: string;
+  classLevel?: ClassLevel;
+  streamId?: string;
+  subjectId?: string;
+  subjectName?: string;
+  chapterId?: string;
+  chapterTitle?: string;
   bookmarkedPages?: number[];
   ttsEnabled?: boolean;
   audioStatus?: 'idle' | 'playing' | 'paused' | 'stopped';
@@ -100,6 +121,13 @@ function PdfReaderModalInner({
   ocrStatus = 'none',
   initialPage = 1,
   token,
+  boardId,
+  classLevel,
+  streamId,
+  subjectId,
+  subjectName,
+  chapterId,
+  chapterTitle,
   bookmarkedPages = [],
   ttsEnabled = true,
   audioStatus = 'idle',
@@ -152,6 +180,143 @@ function PdfReaderModalInner({
   const [showTextView, setShowTextView] = useState(false);
   const [currentPageText, setCurrentPageText] = useState('');
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
+
+  // Study workspace state: sheet, crop mode, selection doubt, per-page notes, Pomodoro timer
+  const [studySheetOpen, setStudySheetOpen] = useState(false);
+  const [studySheetTab, setStudySheetTab] = useState<PdfStudySheetTab>('ai');
+  const [cropMode, setCropMode] = useState(false);
+  const [pendingCrop, setPendingCrop] = useState<{ dataUrl: string; mimeType: string } | null>(null);
+  const [pendingSelectionText, setPendingSelectionText] = useState('');
+  const [textSelectionCandidate, setTextSelectionCandidate] = useState('');
+  const [notesMap, setNotesMap] = useState<Record<number, PdfPageNote>>(() => loadPdfPageNotes(assetId));
+
+  const [timerSettings, setTimerSettings] = useState<PdfTimerSettings>(() => loadPdfTimerSettings());
+  const [timerPhase, setTimerPhase] = useState<PdfTimerPhase>('focus');
+  const [timerSeconds, setTimerSeconds] = useState<number>(() => loadPdfTimerSettings().focusMinutes * 60);
+  const [timerRunning, setTimerRunning] = useState(false);
+  const [timerAlert, setTimerAlert] = useState<string | null>(null);
+  const timerEndAtRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    setNotesMap(loadPdfPageNotes(assetId));
+  }, [assetId]);
+
+  useEffect(() => {
+    if (!timerRunning) {
+      timerEndAtRef.current = null;
+      return;
+    }
+    if (timerEndAtRef.current === null) {
+      timerEndAtRef.current = Date.now() + timerSeconds * 1000;
+    }
+    const id = window.setInterval(() => {
+      if (timerEndAtRef.current === null) return;
+      const remain = Math.max(0, Math.ceil((timerEndAtRef.current - Date.now()) / 1000));
+      setTimerSeconds(remain);
+      if (remain <= 0) {
+        window.clearInterval(id);
+        timerEndAtRef.current = null;
+        setTimerRunning(false);
+        if (timerSettings.soundEnabled) {
+          playStudyTimerChime();
+        }
+        if (timerPhase === 'focus') {
+          const nextSettings = {
+            ...timerSettings,
+            completedSessions: timerSettings.completedSessions + 1,
+          };
+          setTimerSettings(nextSettings);
+          savePdfTimerSettings(nextSettings);
+          setTimerPhase('break');
+          setTimerSeconds(nextSettings.breakMinutes * 60);
+          setTimerAlert(`Focus session complete! ${nextSettings.breakMinutes} min break lein.`);
+        } else {
+          setTimerPhase('focus');
+          setTimerSeconds(timerSettings.focusMinutes * 60);
+          setTimerAlert('Break khatam! Agla focus session start karein.');
+        }
+      }
+    }, 500);
+    return () => window.clearInterval(id);
+  }, [timerRunning, timerPhase, timerSettings]);
+
+  const handleToggleTimer = useCallback(() => {
+    setTimerAlert(null);
+    setTimerRunning((prev) => {
+      if (!prev) {
+        timerEndAtRef.current = Date.now() + timerSeconds * 1000;
+        return true;
+      }
+      timerEndAtRef.current = null;
+      return false;
+    });
+  }, [timerSeconds]);
+
+  const handleResetTimer = useCallback(() => {
+    timerEndAtRef.current = null;
+    setTimerRunning(false);
+    setTimerAlert(null);
+    setTimerSeconds(
+      (timerPhase === 'focus' ? timerSettings.focusMinutes : timerSettings.breakMinutes) * 60
+    );
+  }, [timerPhase, timerSettings.breakMinutes, timerSettings.focusMinutes]);
+
+  const handleSkipTimerPhase = useCallback(() => {
+    timerEndAtRef.current = null;
+    setTimerRunning(false);
+    setTimerAlert(null);
+    const nextPhase: PdfTimerPhase = timerPhase === 'focus' ? 'break' : 'focus';
+    setTimerPhase(nextPhase);
+    setTimerSeconds(
+      (nextPhase === 'focus' ? timerSettings.focusMinutes : timerSettings.breakMinutes) * 60
+    );
+  }, [timerPhase, timerSettings.breakMinutes, timerSettings.focusMinutes]);
+
+  const handleUpdateTimerSettings = useCallback(
+    (next: PdfTimerSettings) => {
+      setTimerSettings(next);
+      savePdfTimerSettings(next);
+      if (!timerRunning) {
+        setTimerSeconds((timerPhase === 'focus' ? next.focusMinutes : next.breakMinutes) * 60);
+      }
+    },
+    [timerPhase, timerRunning]
+  );
+
+  const handleSavePageNote = useCallback(
+    (pageNum: number, text: string) => {
+      setNotesMap(savePdfPageNote(assetId, pageNum, text));
+    },
+    [assetId]
+  );
+
+  const handleCaptureFullPageSnapshot = useCallback((): { dataUrl: string; mimeType: string } | null => {
+    const src = canvasRef.current;
+    if (!src || src.width === 0 || src.height === 0) return null;
+    try {
+      const maxDim = 1400;
+      const ratio = Math.min(1, maxDim / Math.max(src.width, src.height));
+      const out = document.createElement('canvas');
+      out.width = Math.max(1, Math.round(src.width * ratio));
+      out.height = Math.max(1, Math.round(src.height * ratio));
+      const ctx = out.getContext('2d');
+      if (!ctx) return null;
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, out.width, out.height);
+      ctx.drawImage(src, 0, 0, out.width, out.height);
+      return { dataUrl: out.toDataURL('image/jpeg', 0.85), mimeType: 'image/jpeg' };
+    } catch {
+      return null;
+    }
+  }, []);
+
+  const handleCheckTextSelection = useCallback(() => {
+    if (typeof window === 'undefined') return;
+    const picked = window.getSelection()?.toString().trim() ?? '';
+    setTextSelectionCandidate(picked.length >= 3 ? picked.slice(0, 1800) : '');
+  }, []);
+
+  const effectiveToken = token ?? auth?.idToken ?? null;
 
   const handleSafeClose = useCallback(() => {
     if (closingRef.current) return;
@@ -899,6 +1064,31 @@ function PdfReaderModalInner({
           </div>
         </div>
 
+        {timerAlert && (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 px-4 py-2 bg-teal-50 dark:bg-teal-950/60 border-b border-teal-200 dark:border-teal-800 text-xs text-teal-900 dark:text-teal-100"
+          >
+            <span className="font-semibold">{timerAlert}</span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleToggleTimer}
+                className="min-h-8 px-3 rounded-lg bg-teal-700 text-white text-xs font-semibold cursor-pointer"
+              >
+                {timerPhase === 'break' ? 'Start Break' : 'Start Focus'}
+              </button>
+              <button
+                type="button"
+                onClick={() => setTimerAlert(null)}
+                className="min-h-8 px-2 text-xs underline cursor-pointer"
+              >
+                Dismiss
+              </button>
+            </div>
+          </div>
+        )}
+
         {audioNotice && (
           <div
             role="status"
@@ -982,7 +1172,32 @@ function PdfReaderModalInner({
               </div>
             </div>
           ) : showTextView ? (
-            <article className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4">
+            <article
+              onMouseUp={handleCheckTextSelection}
+              onTouchEnd={handleCheckTextSelection}
+              className="w-full max-w-3xl rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-4"
+            >
+              {textSelectionCandidate && (
+                <div className="sticky top-0 z-10 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-blue-200 dark:border-blue-800 bg-blue-50 dark:bg-blue-950/90 px-3 py-2 text-xs">
+                  <span className="text-blue-900 dark:text-blue-100 truncate max-w-[60%]">
+                    Selected: &ldquo;{textSelectionCandidate}&rdquo;
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setPendingSelectionText(textSelectionCandidate);
+                      setTextSelectionCandidate('');
+                      setStudySheetTab('ai');
+                      setStudySheetOpen(true);
+                    }}
+                    className="min-h-8 px-3 rounded-lg bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 cursor-pointer"
+                  >
+                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                    <span>Ask AI</span>
+                  </button>
+                </div>
+              )}
+
               <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
                 Accessible Text / OCR Layer — Page {currentPage}
               </h3>
@@ -1028,13 +1243,87 @@ function PdfReaderModalInner({
               )}
             </article>
           ) : (
-            <canvas
-              ref={canvasRef}
-              aria-label={`${title} page ${currentPage} of ${numPages}`}
-              className="rounded-lg shadow-md border border-slate-300 dark:border-slate-700 bg-white max-w-none"
-            />
+            <div className="relative inline-block">
+              <canvas
+                ref={canvasRef}
+                aria-label={`${title} page ${currentPage} of ${numPages}`}
+                className="rounded-lg shadow-md border border-slate-300 dark:border-slate-700 bg-white max-w-none block"
+              />
+              {cropMode && (
+                <PdfCropOverlay
+                  canvasRef={canvasRef}
+                  onCancel={() => setCropMode(false)}
+                  onCapture={(dataUrl, mimeType) => {
+                    setPendingCrop({ dataUrl, mimeType });
+                    setCropMode(false);
+                    setStudySheetTab('ai');
+                    setStudySheetOpen(true);
+                  }}
+                />
+              )}
+            </div>
           )}
         </div>
+
+        {!loading && !error && !cropMode && !studySheetOpen && (
+          <PdfFloatingStudyPill
+            timerSeconds={timerSeconds}
+            timerRunning={timerRunning}
+            timerPhase={timerPhase}
+            hasPageNote={Boolean(notesMap[currentPage]?.text?.trim())}
+            onToggleTimer={handleToggleTimer}
+            onOpenSheet={(tab) => {
+              if (tab) setStudySheetTab(tab);
+              setStudySheetOpen(true);
+            }}
+          />
+        )}
+
+        <PdfStudySheet
+          open={studySheetOpen}
+          activeTab={studySheetTab}
+          onTabChange={setStudySheetTab}
+          onClose={() => setStudySheetOpen(false)}
+          title={title}
+          currentPage={currentPage}
+          numPages={numPages}
+          currentPageText={currentPageText || currentOcrPage?.text || ''}
+          token={effectiveToken}
+          boardId={boardId}
+          classLevel={classLevel}
+          streamId={streamId}
+          subjectId={subjectId}
+          subjectName={subjectName}
+          chapterId={chapterId}
+          chapterTitle={chapterTitle}
+          pendingCrop={pendingCrop}
+          pendingSelectionText={pendingSelectionText}
+          onClearPendingCrop={() => setPendingCrop(null)}
+          onClearPendingSelection={() => setPendingSelectionText('')}
+          onStartCropMode={() => {
+            if (showTextView) setShowTextView(false);
+            setCropMode(true);
+          }}
+          onCaptureFullPageSnapshot={handleCaptureFullPageSnapshot}
+          onJumpToPage={(pageNum) => goToPage(pageNum)}
+          notesMap={notesMap}
+          onSaveNote={handleSavePageNote}
+          timerPhase={timerPhase}
+          timerSeconds={timerSeconds}
+          timerRunning={timerRunning}
+          timerSettings={timerSettings}
+          onToggleTimer={handleToggleTimer}
+          onResetTimer={handleResetTimer}
+          onSkipTimerPhase={handleSkipTimerPhase}
+          onUpdateTimerSettings={handleUpdateTimerSettings}
+          onSpeakText={
+            onStartAudio
+              ? (id, heading, text) => onStartAudio(id, heading, text)
+              : undefined
+          }
+          onStopAudio={onStopAudio}
+          isSpeakingId={audioStatus === 'playing' ? activeAudioId : null}
+        />
       </div>
     </div>
   );

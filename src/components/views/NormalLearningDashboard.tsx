@@ -513,6 +513,11 @@ export function NormalLearningDashboard({
           allowDownload={previewPdf.allowDownload}
           initialPage={previewPdf.initialPage}
           token={idToken}
+          boardId={selectedBoardId}
+          classLevel={selectedClass}
+          streamId={selectedStreamId}
+          subjectId={previewPdf.subjectId}
+          chapterId={previewPdf.chapterId}
           bookmarkedPages={bookmarks
             .filter(
               (b) =>

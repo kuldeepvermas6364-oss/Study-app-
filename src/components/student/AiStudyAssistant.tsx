@@ -50,6 +50,10 @@ import {
 } from '../../shared/domain/aiTeacher.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import { prepareSpeechSegments, type SpeechSegment } from '../../shared/domain/speechPreparation.ts';
+import {
+  convertHinglishToSpokenHindi,
+  hasRomanizedHinglishCues,
+} from '../../shared/domain/jarvisVoiceProfiles.ts';
 import { safelyExtractDocxPlainText } from '../../shared/domain/uploadSecurity.ts';
 import type {
   AcademicStream,
@@ -220,7 +224,7 @@ export function AiStudyAssistant({
   const [chapterId, setChapterId] = useState<string>(initialChapterId || '');
   const [topicId, setTopicId] = useState<string>('');
   const [language, setLanguage] = useState<AiLanguage>(
-    prefs.speechLanguage === 'hi-IN' ? 'hi' : 'en'
+    prefs.speechLanguage === 'hi-IN' ? 'hinglish' : 'en'
   );
   const [explanationLevel, setExplanationLevel] = useState<AiExplanationLevel>('standard');
   const [notesFormat, setNotesFormat] = useState<AiNotesFormat>('short_notes');
@@ -518,10 +522,12 @@ export function AiStudyAssistant({
   };
 
   const handleSpeakMessage = (msg: AiChatMessage) => {
-    const textToRead = msg.responseMeta?.spokenSummary || msg.text;
+    const rawText = msg.responseMeta?.spokenSummary || msg.text;
+    const speakHindi = language !== 'en' || hasRomanizedHinglishCues(rawText);
+    const textToRead = speakHindi ? convertHinglishToSpokenHindi(rawText) : rawText;
     const segments = prepareSpeechSegments(textToRead, {
       title: 'Vidya AI Response',
-      preferredLang: language === 'hi' ? 'hi-IN' : 'en-IN',
+      preferredLang: speakHindi ? 'hi-IN' : 'en-IN',
       mode: prefs.readingPreference,
     });
     onStartAudio(
@@ -820,7 +826,7 @@ export function AiStudyAssistant({
     setVoiceListening(true);
     setVoiceFeedback('Listening for your question...');
     void startExplicitVoiceRecognition({
-      language: language === 'hi' ? 'hi-IN' : 'en-IN',
+      language: language === 'en' ? 'en-IN' : 'hi-IN',
       onStatusChange: (statusMsg) => {
         setVoiceFeedback(statusMsg);
       },
@@ -869,7 +875,7 @@ export function AiStudyAssistant({
               <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
               <span>
                 Vidya AI · {activeBoard?.code || 'CBSE'} · Class {selectedClass} ·{' '}
-                {language === 'hi' ? 'हिन्दी' : 'English'}
+                {language === 'hi' ? 'हिन्दी' : language === 'hinglish' ? 'Hinglish' : 'English'}
               </span>
             </p>
             <h2
@@ -1073,9 +1079,13 @@ export function AiStudyAssistant({
                   <select
                     id="ai-language-select"
                     value={language}
-                    onChange={(e) => setLanguage(e.target.value === 'hi' ? 'hi' : 'en')}
+                    onChange={(e) => {
+                      const val = e.target.value;
+                      setLanguage(val === 'hi' ? 'hi' : val === 'hinglish' ? 'hinglish' : 'en');
+                    }}
                     className="min-h-11 px-2.5 py-2 rounded-xl border border-[var(--vidya-border)] bg-[var(--vidya-surface)] text-xs text-[var(--vidya-text)]"
                   >
+                    <option value="hinglish">Hinglish (Natural)</option>
                     <option value="en">English</option>
                     <option value="hi">हिन्दी (Hindi)</option>
                   </select>
