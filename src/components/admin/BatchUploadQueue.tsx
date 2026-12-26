@@ -1,4 +1,4 @@
-import { CheckCircle2, RefreshCw, Trash2, Upload, X } from 'lucide-react';
+import { CheckCircle2, Plus, RefreshCw, Trash2, Upload, X } from 'lucide-react';
 import type { UploadAssetKind } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 
@@ -50,6 +50,8 @@ interface BatchUploadQueueProps {
   onRemove: (id: string) => void;
   onRetryItem?: (id: string) => void;
   onUploadAll: () => void;
+  onAddMore?: () => void;
+  addMoreLabel?: string;
   onClearCompleted: () => void;
   onClearAll: () => void;
 }
@@ -65,6 +67,8 @@ export function BatchUploadQueue({
   onRemove,
   onRetryItem,
   onUploadAll,
+  onAddMore,
+  addMoreLabel = 'Add More',
   onClearCompleted,
   onClearAll,
 }: BatchUploadQueueProps) {
@@ -91,6 +95,12 @@ export function BatchUploadQueue({
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          {onAddMore && (
+            <Button type="button" variant="secondary" disabled={busy} onClick={onAddMore}>
+              <Plus className="w-3.5 h-3.5" aria-hidden="true" />
+              <span>{addMoreLabel}</span>
+            </Button>
+          )}
           {doneCount > 0 && (
             <Button type="button" variant="secondary" disabled={busy} onClick={onClearCompleted}>
               <span>Clear Done</span>

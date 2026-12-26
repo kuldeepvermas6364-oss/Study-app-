@@ -69,6 +69,7 @@ import {
   detectUploadAssetKind,
   normalizeConfiguredMaxMegabytes,
 } from '../../shared/domain/uploadSecurity.ts';
+import { expandSelectedFilesWithZip } from '../../shared/domain/zipBatchExpand.ts';
 import {
   BatchUploadQueue,
   createBatchQueueItem,
@@ -1814,10 +1815,14 @@ export function AssetsManager({
   );
   const availableChapters = (data?.chapters ?? []).filter((c) => !subjectId || c.subjectId === subjectId);
 
-  const enqueueFiles = (fileList: FileList | File[] | null) => {
-    if (!fileList) return;
-    const files = Array.from(fileList);
-    if (files.length === 0) return;
+  const enqueueFiles = async (fileList: FileList | File[] | null) => {
+    if (!fileList || fileList.length === 0) return;
+    const expanded = await expandSelectedFilesWithZip(fileList);
+    if (expanded.files.length === 0) {
+      onFeedback(expanded.warnings[0] || 'No usable files found in selection.', true);
+      return;
+    }
+    const files = expanded.files;
 
     const newItems: BatchQueueItem[] = files.map((file, idx) => {
       const detectedKind = detectUploadAssetKind(file.name, file.type) ?? kind;
@@ -1828,6 +1833,11 @@ export function AssetsManager({
       return item;
     });
     setUploadQueue((prev) => [...prev, ...newItems]);
+    if (expanded.zipCount > 0 || expanded.warnings.length > 0) {
+      const zipNote = expanded.zipCount > 0 ? ` extracted from ${expanded.zipCount} ZIP` : '';
+      const warnNote = expanded.warnings.length > 0 ? ` · ${expanded.warnings[0]}` : '';
+      onFeedback(`Added ${newItems.length} file(s)${zipNote} to upload queue.${warnNote}`);
+    }
   };
 
   const uploadQueueItem = async (item: BatchQueueItem): Promise<boolean> => {
@@ -2227,7 +2237,7 @@ export function AssetsManager({
                     multiple
                     disabled={uploading}
                     onChange={(e) => {
-                      enqueueFiles(e.target.files);
+                      void enqueueFiles(e.target.files);
                       e.target.value = '';
                     }}
                     className="sr-only"
@@ -2251,6 +2261,7 @@ export function AssetsManager({
               onRemove={(id) => setUploadQueue((prev) => prev.filter((q) => q.id !== id))}
               onRetryItem={(id) => void handleRetrySingleItem(id)}
               onUploadAll={() => void handleUploadAllQueued()}
+              onAddMore={() => document.getElementById('asset-upload-input')?.click()}
               onClearCompleted={() =>
                 setUploadQueue((prev) => prev.filter((q) => q.status !== 'done'))
               }

@@ -52,6 +52,7 @@ import {
   detectUploadAssetKind,
   normalizeConfiguredMaxMegabytes,
 } from '../../shared/domain/uploadSecurity.ts';
+import { expandSelectedFilesWithZip } from '../../shared/domain/zipBatchExpand.ts';
 import type {
   AudioContentItem,
   DifficultyLevel,
@@ -219,12 +220,20 @@ export function NotesManager({
     }
   };
 
-  const handleDocFilesSelected = (
+  const handleDocFilesSelected = async (
     fileList: FileList | null,
     fallbackKind: 'pdf' | 'docx' = 'pdf'
   ) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    const expanded = await expandSelectedFilesWithZip(fileList);
+    if (expanded.files.length === 0) {
+      onFeedback(
+        expanded.warnings[0] || 'No valid PDF or DOCX files found in selection.',
+        true
+      );
+      return;
+    }
+    const files = expanded.files;
     let pdfCount = 0;
     let docxCount = 0;
     let unsupportedCount = 0;
@@ -250,8 +259,13 @@ export function NotesManager({
     if (pdfCount > 0) parts.push(`${pdfCount} PDF`);
     if (docxCount > 0) parts.push(`${docxCount} DOCX`);
     if (unsupportedCount > 0) parts.push(`${unsupportedCount} unsupported`);
+    const zipNote =
+      expanded.zipCount > 0
+        ? ` extracted from ${expanded.zipCount} ZIP`
+        : '';
+    const warnNote = expanded.warnings.length > 0 ? ` · ${expanded.warnings[0]}` : '';
     onFeedback(
-      `Added ${items.length} file(s) to queue (${parts.join(', ')} — auto-detected).`,
+      `Added ${items.length} file(s)${zipNote} to queue (${parts.join(', ')} — auto-detected).${warnNote}`,
       unsupportedCount > 0 && pdfCount === 0 && docxCount === 0
     );
   };
@@ -637,7 +651,7 @@ export function NotesManager({
                   multiple
                   disabled={uploading || queueUploading}
                   onChange={(e) => {
-                    handleDocFilesSelected(e.target.files, 'pdf');
+                    void handleDocFilesSelected(e.target.files, 'pdf');
                     e.target.value = '';
                   }}
                   className="sr-only"
@@ -651,7 +665,7 @@ export function NotesManager({
               )}
             </div>
             <p className="text-[11px] text-slate-600 dark:text-slate-400">
-              File extension (.pdf / .docx) is detected automatically for every selected file — no need to set the Type manually.
+              Extensions (.pdf / .docx) are auto-detected. Select multiple files directly, keep tapping <strong>Add More</strong>, or pick a single <strong>.zip</strong> file containing 15–20+ PDFs/DOCX to queue them all at once.
             </p>
 
             {uploading && (
@@ -681,6 +695,7 @@ export function NotesManager({
               onRemove={(id) => setDocQueue((prev) => prev.filter((q) => q.id !== id))}
               onRetryItem={(id) => void handleRetryNoteQueueItem(id)}
               onUploadAll={() => void handleUploadAllNotesQueue()}
+              onAddMore={() => document.getElementById('note-auto-upload')?.click()}
               onClearCompleted={() => setDocQueue((prev) => prev.filter((q) => q.status !== 'done'))}
               onClearAll={() => setDocQueue([])}
             />
@@ -1742,9 +1757,17 @@ export function QuestionPaperManager({
     }
   };
 
-  const handlePaperFilesSelected = (fileList: FileList | null) => {
+  const handlePaperFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    const expanded = await expandSelectedFilesWithZip(fileList);
+    if (expanded.files.length === 0) {
+      onFeedback(
+        expanded.warnings[0] || 'No valid PDF question papers found in selection.',
+        true
+      );
+      return;
+    }
+    const files = expanded.files;
     let pdfCount = 0;
     let invalidCount = 0;
     const items = files.map((file, idx) => {
@@ -1761,10 +1784,12 @@ export function QuestionPaperManager({
       return item;
     });
     setPaperQueue((prev) => [...prev, ...items]);
+    const zipNote = expanded.zipCount > 0 ? ` extracted from ${expanded.zipCount} ZIP` : '';
+    const warnNote = expanded.warnings.length > 0 ? ` · ${expanded.warnings[0]}` : '';
     onFeedback(
       invalidCount > 0
-        ? `Added ${pdfCount} PDF(s); ${invalidCount} non-PDF file(s) flagged.`
-        : `Added ${items.length} question paper PDF(s) to batch upload queue.`,
+        ? `Added ${pdfCount} PDF(s)${zipNote}; ${invalidCount} non-PDF file(s) flagged.${warnNote}`
+        : `Added ${items.length} question paper PDF(s)${zipNote} to batch upload queue.${warnNote}`,
       invalidCount > 0 && pdfCount === 0
     );
   };
@@ -2112,7 +2137,7 @@ export function QuestionPaperManager({
                     multiple
                     disabled={uploading || queueUploading}
                     onChange={(e) => {
-                      handlePaperFilesSelected(e.target.files);
+                      void handlePaperFilesSelected(e.target.files);
                       e.target.value = '';
                     }}
                     className="sr-only"
@@ -2124,6 +2149,9 @@ export function QuestionPaperManager({
                   </span>
                 )}
               </div>
+              <p className="text-[11px] text-slate-600 dark:text-slate-400">
+                Select multiple PDFs directly, tap <strong>Add More</strong>, or pick a <strong>.zip</strong> archive containing 15–20+ PDFs (useful if Android picker shows 1/1).
+              </p>
 
               <div className="flex flex-wrap items-center gap-2">
                 {(!activeSubject || !pdfAssetId) && (
@@ -2167,6 +2195,7 @@ export function QuestionPaperManager({
               onRemove={(id) => setPaperQueue((prev) => prev.filter((q) => q.id !== id))}
               onRetryItem={(id) => void handleRetryPaperQueueItem(id)}
               onUploadAll={() => void handleUploadAllPapersQueue()}
+              onAddMore={() => document.getElementById('qp-pdf-file')?.click()}
               onClearCompleted={() => setPaperQueue((prev) => prev.filter((q) => q.status !== 'done'))}
               onClearAll={() => setPaperQueue([])}
             />
@@ -2789,9 +2818,17 @@ export function AudioContentManager({
     }
   };
 
-  const handleAudioFilesSelected = (fileList: FileList | null) => {
+  const handleAudioFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    const expanded = await expandSelectedFilesWithZip(fileList);
+    if (expanded.files.length === 0) {
+      onFeedback(
+        expanded.warnings[0] || 'No valid audio files found in selection.',
+        true
+      );
+      return;
+    }
+    const files = expanded.files;
     let audioCount = 0;
     let invalidCount = 0;
     const items = files.map((file, idx) => {
@@ -2808,10 +2845,12 @@ export function AudioContentManager({
       return item;
     });
     setAudioQueue((prev) => [...prev, ...items]);
+    const zipNote = expanded.zipCount > 0 ? ` extracted from ${expanded.zipCount} ZIP` : '';
+    const warnNote = expanded.warnings.length > 0 ? ` · ${expanded.warnings[0]}` : '';
     onFeedback(
       invalidCount > 0
-        ? `Added ${audioCount} audio file(s); ${invalidCount} non-audio file(s) flagged.`
-        : `Added ${items.length} audio file(s) to batch upload queue.`,
+        ? `Added ${audioCount} audio file(s)${zipNote}; ${invalidCount} non-audio file(s) flagged.${warnNote}`
+        : `Added ${items.length} audio file(s)${zipNote} to batch upload queue.${warnNote}`,
       invalidCount > 0 && audioCount === 0
     );
   };
@@ -3129,7 +3168,7 @@ export function AudioContentManager({
                   multiple
                   disabled={uploading || queueUploading}
                   onChange={(e) => {
-                    handleAudioFilesSelected(e.target.files);
+                    void handleAudioFilesSelected(e.target.files);
                     e.target.value = '';
                   }}
                   className="sr-only"
@@ -3141,6 +3180,9 @@ export function AudioContentManager({
                 </span>
               )}
             </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              Select multiple audio files directly, tap <strong>Add More</strong>, or pick a <strong>.zip</strong> archive containing multiple audio lessons.
+            </p>
 
             {uploading && (
               <div className="w-full h-2 rounded-full bg-slate-200 dark:bg-slate-800 overflow-hidden" role="status" aria-label={`Upload ${uploadProgress}%`}>
@@ -3169,6 +3211,7 @@ export function AudioContentManager({
               onRemove={(id) => setAudioQueue((prev) => prev.filter((q) => q.id !== id))}
               onRetryItem={(id) => void handleRetryAudioQueueItem(id)}
               onUploadAll={() => void handleUploadAllAudioQueue()}
+              onAddMore={() => document.getElementById('aud-file-input')?.click()}
               onClearCompleted={() => setAudioQueue((prev) => prev.filter((q) => q.status !== 'done'))}
               onClearAll={() => setAudioQueue([])}
             />

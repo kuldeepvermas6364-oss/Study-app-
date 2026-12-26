@@ -36,6 +36,7 @@ import {
   detectUploadAssetKind,
   normalizeConfiguredMaxMegabytes,
 } from '../../shared/domain/uploadSecurity.ts';
+import { expandSelectedFilesWithZip } from '../../shared/domain/zipBatchExpand.ts';
 import type {
   ClassLevel,
   OcrPageExtraction,
@@ -352,9 +353,17 @@ export function PdfDocumentsManager({
     }
   };
 
-  const handlePdfFilesSelected = (fileList: FileList | null) => {
+  const handlePdfFilesSelected = async (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
-    const files = Array.from(fileList);
+    const expanded = await expandSelectedFilesWithZip(fileList);
+    if (expanded.files.length === 0) {
+      onFeedback(
+        expanded.warnings[0] || 'No valid PDF files found in selection.',
+        true
+      );
+      return;
+    }
+    const files = expanded.files;
     let pdfCount = 0;
     let invalidCount = 0;
     const items = files.map((file, idx) => {
@@ -374,10 +383,12 @@ export function PdfDocumentsManager({
       return item;
     });
     setPdfQueue((prev) => [...prev, ...items]);
+    const zipNote = expanded.zipCount > 0 ? ` extracted from ${expanded.zipCount} ZIP` : '';
+    const warnNote = expanded.warnings.length > 0 ? ` · ${expanded.warnings[0]}` : '';
     onFeedback(
       invalidCount > 0
-        ? `Added ${pdfCount} PDF(s); ${invalidCount} non-PDF file(s) flagged.`
-        : `Added ${items.length} PDF file(s) to batch upload queue.`,
+        ? `Added ${pdfCount} PDF(s)${zipNote}; ${invalidCount} non-PDF file(s) flagged.${warnNote}`
+        : `Added ${items.length} PDF file(s)${zipNote} to batch upload queue.${warnNote}`,
       invalidCount > 0 && pdfCount === 0
     );
   };
@@ -920,7 +931,7 @@ export function PdfDocumentsManager({
                     multiple
                     disabled={uploading || queueUploading}
                     onChange={(e) => {
-                      handlePdfFilesSelected(e.target.files);
+                      void handlePdfFilesSelected(e.target.files);
                       e.target.value = '';
                     }}
                     className="sr-only"
@@ -954,6 +965,9 @@ export function PdfDocumentsManager({
                 <span>Allow Student PDF Download</span>
               </label>
             </div>
+            <p className="text-[11px] text-slate-600 dark:text-slate-400">
+              Select multiple PDFs directly, tap <strong>Add More</strong>, or pick a single <strong>.zip</strong> file containing 15–20+ PDFs (useful when Android file picker shows 1/1 radio buttons).
+            </p>
 
             {pickedDriveFile && (
               <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-blue-200 dark:border-blue-800 bg-blue-50/70 dark:bg-blue-950/30 px-3 py-2 text-xs text-slate-800 dark:text-slate-200">
@@ -1006,6 +1020,7 @@ export function PdfDocumentsManager({
               onRemove={(id) => setPdfQueue((prev) => prev.filter((q) => q.id !== id))}
               onRetryItem={(id) => void handleRetryPdfQueueItem(id)}
               onUploadAll={() => void handleUploadAllPdfQueue()}
+              onAddMore={() => document.getElementById('pdfdoc-file-input')?.click()}
               onClearCompleted={() => setPdfQueue((prev) => prev.filter((q) => q.status !== 'done'))}
               onClearAll={() => setPdfQueue([])}
             />
