@@ -890,7 +890,6 @@ export function PdfDocumentsManager({
                     id="pdfdoc-file-input"
                     type="file"
                     multiple
-                    accept="application/pdf,.pdf"
                     disabled={uploading || queueUploading}
                     onChange={(e) => {
                       handlePdfFilesSelected(e.target.files);
