@@ -88,6 +88,7 @@ export interface SubjectYearPyqBankProps {
 }
 
 type TypeFilterKey = 'all' | 'question' | 'paper_pdf' | 'note_file';
+const ALL_SUBJECTS_ID = '__all_subjects__';
 
 export function SubjectYearPyqBank({
   highContrast,
@@ -128,11 +129,68 @@ export function SubjectYearPyqBank({
     });
   }, [subjects, pyqState, pdfDocuments, mediaAssets, notes]);
 
+  // Combined "All Subjects" virtual bucket so every PYQ item is always 1 tap away
+  const allSubjectsBucket: SubjectPyqBucket = useMemo(() => {
+    const itemsByYear = new Map<string, UnifiedPyqEntry[]>();
+    const allItems: UnifiedPyqEntry[] = [];
+    let questionCount = 0;
+    let paperCount = 0;
+    let pdfCount = 0;
+    let fileCount = 0;
+    let noteCount = 0;
+    for (const b of bank.subjects) {
+      questionCount += b.questionCount;
+      paperCount += b.paperCount;
+      pdfCount += b.pdfCount;
+      fileCount += b.fileCount;
+      noteCount += b.noteCount;
+      for (const item of b.allItems) {
+        allItems.push(item);
+        const list = itemsByYear.get(item.yearKey) ?? [];
+        list.push(item);
+        itemsByYear.set(item.yearKey, list);
+      }
+    }
+    allItems.sort((a, b) => {
+      if (a.numericYear && b.numericYear && a.numericYear !== b.numericYear) {
+        return b.numericYear - a.numericYear;
+      }
+      return a.title.localeCompare(b.title);
+    });
+    return {
+      subjectId: ALL_SUBJECTS_ID,
+      subjectCode: 'ALL',
+      subjectName: 'All Subjects',
+      totalCount: allItems.length,
+      questionCount,
+      paperCount,
+      pdfCount,
+      fileCount,
+      noteCount,
+      availableYears: bank.allAvailableYears,
+      itemsByYear,
+      allItems,
+    };
+  }, [bank]);
+
+  // Sort subjects with items first so students don't accidentally land on empty ones first
+  const orderedSubjects = useMemo(() => {
+    return [...bank.subjects].sort((a, b) => {
+      if ((a.totalCount > 0) !== (b.totalCount > 0)) {
+        return b.totalCount - a.totalCount;
+      }
+      if (a.subjectId === GENERAL_SUBJECT_ID) return 1;
+      if (b.subjectId === GENERAL_SUBJECT_ID) return -1;
+      return b.totalCount - a.totalCount;
+    });
+  }, [bank.subjects]);
+
   // Active Subject Bucket
   const activeBucket: SubjectPyqBucket | null = useMemo(() => {
     if (!selectedSubjectId) return null;
+    if (selectedSubjectId === ALL_SUBJECTS_ID) return allSubjectsBucket;
     return bank.subjectLookup.get(selectedSubjectId) ?? null;
-  }, [bank, selectedSubjectId]);
+  }, [bank, selectedSubjectId, allSubjectsBucket]);
 
   // Filtered items when a subject is active
   const displayedItems = useMemo(() => {
@@ -196,54 +254,50 @@ export function SubjectYearPyqBank({
   const similarCount = pyqState?.repeatedClusters.similarWording.length ?? 0;
   const conceptCount = pyqState?.repeatedClusters.repeatedConcept.length ?? 0;
 
+  const totalClusters = exactCount + similarCount + conceptCount;
+
   return (
-    <div className="space-y-6">
-      {/* Repeated Questions 3-Column Strip (Compact & Clean) */}
-      <SurfacePanel highContrast={highContrast} className="space-y-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-          <div>
-            <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
-              <History className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <span>Previous Year Questions (PYQ) Bank</span>
-            </h2>
-            <p className="text-xs text-slate-600 dark:text-slate-300">
-              Board-verified questions, question papers, annotated PDFs, and solved exam files. Select a subject, choose an exam year, and practice.
-            </p>
-          </div>
-          <span className="text-xs font-mono font-semibold text-slate-500 dark:text-slate-400">
-            Total {bank.totalPyqItems} items · {bank.allAvailableYears.length} years
+    <div className="space-y-4">
+      {/* Compact PYQ Header */}
+      <SurfacePanel highContrast={highContrast} className="space-y-3 p-3.5 sm:p-5">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+            <History className="w-4 h-4 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+            <span>PYQ Bank</span>
+          </h2>
+          <span className="text-xs font-mono font-medium text-slate-500 dark:text-slate-400 tabular-nums">
+            {bank.totalPyqItems} items · {bank.allAvailableYears.length} years
           </span>
         </div>
 
-        <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 text-center sm:text-left">
-          <div className="pr-2 sm:pr-4 space-y-0.5">
-            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 01</p>
-            <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-              Exact Repeats
-            </p>
-            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-              {exactCount} clusters
-            </p>
+        {totalClusters > 0 && (
+          <div className="grid grid-cols-3 divide-x divide-slate-200 dark:divide-slate-800 border-t border-slate-200 dark:border-slate-800 pt-3 text-center sm:text-left">
+            <div className="pr-2 sm:pr-4 space-y-0.5">
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 leading-tight">
+                Exact Repeats
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                {exactCount} clusters
+              </p>
+            </div>
+            <div className="px-2 sm:px-4 space-y-0.5">
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 leading-tight">
+                Similar Wording
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                {similarCount} clusters
+              </p>
+            </div>
+            <div className="pl-2 sm:pl-4 space-y-0.5">
+              <p className="font-semibold text-xs text-slate-900 dark:text-slate-100 leading-tight">
+                Repeated Concepts
+              </p>
+              <p className="text-[11px] text-slate-600 dark:text-slate-300 tabular-nums">
+                {conceptCount} clusters
+              </p>
+            </div>
           </div>
-          <div className="px-2 sm:px-4 space-y-0.5">
-            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 02</p>
-            <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-              Similar Wording
-            </p>
-            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-              {similarCount} clusters
-            </p>
-          </div>
-          <div className="pl-2 sm:pl-4 space-y-0.5">
-            <p className="text-[11px] font-mono text-slate-500 dark:text-slate-400">Cat 03</p>
-            <p className="font-semibold text-xs sm:text-sm text-slate-900 dark:text-slate-100 leading-tight">
-              Repeated Concepts
-            </p>
-            <p className="text-[11px] sm:text-xs text-slate-600 dark:text-slate-300 tabular-nums">
-              {conceptCount} clusters
-            </p>
-          </div>
-        </div>
+        )}
       </SurfacePanel>
 
       {/* STEP 1: SUBJECT SELECTION VIEW */}
@@ -255,12 +309,20 @@ export function SubjectYearPyqBank({
                 1. Choose a Subject (विषय चुनें)
               </h3>
               <p className="text-xs text-slate-600 dark:text-slate-300">
-                Select a subject card to view year-by-year board question papers, verified questions, and study material.
+                Tap a subject card or view all PYQ files together.
               </p>
             </div>
+            {bank.totalPyqItems > 0 && (
+              <Button
+                variant="primary"
+                onClick={() => handleSelectSubject(allSubjectsBucket)}
+              >
+                <span>View All ({bank.totalPyqItems})</span>
+              </Button>
+            )}
           </div>
 
-          {bank.subjects.length === 0 ? (
+          {orderedSubjects.length === 0 && bank.totalPyqItems === 0 ? (
             <EmptyState
               icon={<BookOpen className="w-6 h-6 text-blue-600" />}
               readinessLabel="0 Subjects Found"
@@ -268,8 +330,8 @@ export function SubjectYearPyqBank({
               description="Subjects will appear here once published in the Admin Portal."
             />
           ) : (
-            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3.5">
-              {bank.subjects.map((bucket) => {
+            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
+              {orderedSubjects.map((bucket) => {
                 const yearSpan =
                   bucket.availableYears.length > 0
                     ? `${bucket.availableYears[bucket.availableYears.length - 1]}–${bucket.availableYears[0]}`
@@ -413,24 +475,23 @@ export function SubjectYearPyqBank({
             </div>
           </div>
 
-          {/* Secondary Type Filter Pills */}
-          <div className="flex flex-wrap items-center gap-2 pt-1 text-xs">
-            <span className="text-slate-500 dark:text-slate-400 font-medium">Filter type:</span>
+          {/* Secondary Type Filter Bar */}
+          <div className="flex items-center gap-1.5 overflow-x-auto no-scrollbar pb-1 text-xs">
             <button
               type="button"
               onClick={() => setTypeFilter('all')}
-              className={`min-h-9 px-3 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`min-h-9 px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 typeFilter === 'all'
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              All Types ({displayedItems.length})
+              All ({activeBucket.totalCount})
             </button>
             <button
               type="button"
               onClick={() => setTypeFilter('question')}
-              className={`min-h-9 px-3 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`min-h-9 px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 typeFilter === 'question'
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -441,7 +502,7 @@ export function SubjectYearPyqBank({
             <button
               type="button"
               onClick={() => setTypeFilter('paper_pdf')}
-              className={`min-h-9 px-3 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`min-h-9 px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 typeFilter === 'paper_pdf'
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
@@ -452,13 +513,13 @@ export function SubjectYearPyqBank({
             <button
               type="button"
               onClick={() => setTypeFilter('note_file')}
-              className={`min-h-9 px-3 py-1 rounded-lg font-medium transition-colors cursor-pointer ${
+              className={`min-h-9 px-3 py-1.5 rounded-lg font-medium whitespace-nowrap shrink-0 transition-colors cursor-pointer ${
                 typeFilter === 'note_file'
                   ? 'bg-slate-200 dark:bg-slate-800 text-slate-900 dark:text-slate-100 font-semibold'
                   : 'text-slate-600 dark:text-slate-400 hover:text-slate-900 dark:hover:text-slate-100'
               }`}
             >
-              Exam Files &amp; Notes ({activeBucket.fileCount + activeBucket.noteCount})
+              Files &amp; Notes ({activeBucket.fileCount + activeBucket.noteCount})
             </button>
           </div>
 
@@ -467,13 +528,29 @@ export function SubjectYearPyqBank({
             <EmptyState
               icon={<History className="w-6 h-6 text-blue-600" />}
               readinessLabel="0 items matching"
-              title={`No PYQ items found for ${selectedYearKey === ALL_YEARS_KEY ? 'this subject' : selectedYearKey}`}
-              description="Try switching the year tab or clearing your search filter above."
-              actionLabel="Show All Years"
+              title={
+                activeBucket.totalCount === 0
+                  ? `No PYQ items found in ${activeBucket.subjectName}`
+                  : `No PYQ items found for ${selectedYearKey === ALL_YEARS_KEY ? 'this filter' : selectedYearKey}`
+              }
+              description={
+                activeBucket.totalCount === 0 && bank.totalPyqItems > 0
+                  ? `All ${bank.totalPyqItems} PYQ items are available under View All PYQs.`
+                  : 'Try switching the year tab or clearing your search filter above.'
+              }
+              actionLabel={
+                activeBucket.totalCount === 0 && bank.totalPyqItems > 0
+                  ? `View All PYQs (${bank.totalPyqItems})`
+                  : 'Show All Years'
+              }
               onAction={() => {
-                setSelectedYearKey(ALL_YEARS_KEY);
-                setTypeFilter('all');
-                setSearchQuery('');
+                if (activeBucket.totalCount === 0 && bank.totalPyqItems > 0) {
+                  handleSelectSubject(allSubjectsBucket);
+                } else {
+                  setSelectedYearKey(ALL_YEARS_KEY);
+                  setTypeFilter('all');
+                  setSearchQuery('');
+                }
               }}
             />
           ) : (

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import {
   aggregatePyqBank,
   extractYearFromText,
+  inferSubjectIdFromText,
   isPyqTaggedEntity,
   resolveYearKey,
   sortYearKeys,
@@ -10,6 +11,7 @@ import {
   GENERAL_SUBJECT_ID,
 } from './pyqBank.ts';
 import type { Subject, PyqQuestion, QuestionPaper, PdfDocument } from '../types/academic.ts';
+import type { PublishedMediaAsset } from '../../services/apiClient.ts';
 
 test('extractYearFromText correctly extracts 4-digit years within range', () => {
   assert.equal(extractYearFromText('Class 12 Physics 2024 Paper Set 1.pdf'), 2024);
@@ -139,3 +141,84 @@ test('aggregatePyqBank organizes questions, papers, PDFs, and assets by Subject 
   assert.equal(chemBucket.pdfCount, 1);
   assert.deepEqual(chemBucket.availableYears, ['2023']);
 });
+
+test('inferSubjectIdFromText matches hyphenated filenames, aliases, and ignores ambiguity', () => {
+  const subjects: Subject[] = [
+    { id: 'sub-math', code: 'MATH 12', name: 'Maths' } as unknown as Subject,
+    { id: 'sub-hin', code: 'HIN 12', name: 'Hindi' } as unknown as Subject,
+    { id: 'sub-eng', code: 'ENG 12', name: 'English' } as unknown as Subject,
+  ];
+
+  assert.equal(
+    inferSubjectIdFromText(
+      'up-board-Class-12-mathematics-Question-Paper-2025-324-IC-writebyhand__1_.pdf',
+      subjects
+    ),
+    'sub-math'
+  );
+  assert.equal(
+    inferSubjectIdFromText('up board Class 12 hindi Question Paper 2024 301 DA writebyhand', subjects),
+    'sub-hin'
+  );
+  assert.equal(
+    inferSubjectIdFromText('Class 12 गणित मॉडल पेपर 2025', subjects),
+    'sub-math'
+  );
+  // Ambiguous match across two subjects returns null
+  assert.equal(
+    inferSubjectIdFromText('Class 12 Hindi and English Combined Paper 2025', subjects),
+    null
+  );
+  // Unrelated text returns null
+  assert.equal(inferSubjectIdFromText('Class 12 General Model Paper 2025', subjects), null);
+});
+
+test('aggregatePyqBank routes unmapped and clearly mis-tagged files to matching published subjects', () => {
+  const subjectsWithHindi: Subject[] = [
+    { id: 'sub-math', code: 'MATH 12', name: 'Maths' } as unknown as Subject,
+    { id: 'sub-hin', code: 'HIN 12', name: 'Hindi' } as unknown as Subject,
+    { id: 'sub-eng', code: 'ENG 12', name: 'English' } as unknown as Subject,
+  ];
+
+  const assets: PublishedMediaAsset[] = [
+    {
+      id: 'asset-math-unmapped',
+      kind: 'pdf',
+      studyCategory: 'pyq',
+      title: 'up-board-Class-12-mathematics-Question-Paper-2025-324-IC-writebyhand__1_.pdf',
+      fileName: 'up-board-Class-12-mathematics-Question-Paper-2025-324-IC-writebyhand__1_.pdf',
+      mimeType: 'application/pdf',
+      byteSize: 204800,
+      deliveryUrl: '/api/assets/asset-math-unmapped',
+    } as unknown as PublishedMediaAsset,
+    {
+      id: 'asset-hindi-mistagged',
+      kind: 'pdf',
+      studyCategory: 'pyq',
+      subjectId: 'sub-math',
+      title: 'up board Class 12 hindi Question Paper 2024 301 DA writebyhand',
+      fileName: 'up-board-Class-12-hindi-Question-Paper-2024-301-DA-writebyhand.pdf',
+      mimeType: 'application/pdf',
+      byteSize: 153600,
+      deliveryUrl: '/api/assets/asset-hindi-mistagged',
+    } as unknown as PublishedMediaAsset,
+  ];
+
+  const withHindi = aggregatePyqBank({ subjects: subjectsWithHindi, mediaAssets: assets });
+  assert.equal(withHindi.totalPyqItems, 2);
+  assert.equal(withHindi.subjectLookup.get('sub-math')?.totalCount, 1);
+  assert.equal(withHindi.subjectLookup.get('sub-hin')?.totalCount, 1);
+  assert.equal(withHindi.subjectLookup.get('sub-eng')?.totalCount, 0);
+  assert.equal(withHindi.subjectLookup.get(GENERAL_SUBJECT_ID), undefined);
+
+  // When Hindi is NOT in published subjects, keep the mis-tagged item under its explicit subjectId so nothing is hidden
+  const subjectsWithoutHindi: Subject[] = [
+    { id: 'sub-math', code: 'MATH 12', name: 'Maths' } as unknown as Subject,
+    { id: 'sub-eng', code: 'ENG 12', name: 'English' } as unknown as Subject,
+  ];
+  const withoutHindi = aggregatePyqBank({ subjects: subjectsWithoutHindi, mediaAssets: assets });
+  assert.equal(withoutHindi.totalPyqItems, 2);
+  assert.equal(withoutHindi.subjectLookup.get('sub-math')?.totalCount, 2);
+  assert.equal(withoutHindi.subjectLookup.get(GENERAL_SUBJECT_ID), undefined);
+});
+

@@ -187,7 +187,7 @@ export default function App() {
       const target = qs.get('notifSection');
       if (target === 'notifications') return 'notifications';
     }
-    return 'home';
+    return 'subjects';
   });
   const [initialProfileTab, setInitialProfileTab] = useState<ProfileWorkspaceTab | undefined>(undefined);
   const [initialPracticeTab, setInitialPracticeTab] = useState<TestsDashboardTab | undefined>(undefined);
@@ -1259,7 +1259,12 @@ export default function App() {
       )}
 
       {/* FLOATING CARTOON AI ASSISTANT (STUDENT VIEWS ONLY — avoids overlap with Admin JARVIS HUD) */}
-      {currentView !== 'admin' && currentView !== 'admin-login' && (
+      {currentView !== 'admin' &&
+        currentView !== 'admin-login' &&
+        !(
+          currentView === 'normal' &&
+          (activeStudentSection === 'ai_teacher' || activeStudentSection === 'scanner')
+        ) && (
         <FloatingAiAssistant
           highContrast={prefs.highContrastBorders}
           prefs={prefs}

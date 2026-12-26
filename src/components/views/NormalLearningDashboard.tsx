@@ -1,8 +1,12 @@
 import {
+  ArrowLeft,
   ArrowRight,
   Bookmark,
   BookOpen,
+  ChevronDown,
+  ChevronRight,
   Eye,
+  FileText,
   Headphones,
   History,
   Repeat,
@@ -166,6 +170,13 @@ export function NormalLearningDashboard({
   } | null>(null);
   const [aiQuestionContext, setAiQuestionContext] = useState<PyqQuestion | null>(null);
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
+  const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
+  const [expandedChapterId, setExpandedChapterId] = useState<string | null>(null);
+
+  useEffect(() => {
+    setSelectedSubjectId(null);
+    setExpandedChapterId(null);
+  }, [selectedBoardId, selectedClass, selectedStreamId]);
 
   useEffect(() => {
     let active = true;
@@ -536,13 +547,22 @@ export function NormalLearningDashboard({
         />
       )}
 
-      <div className="space-y-1">
-        <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
-          Normal Learning Mode · {breadcrumb}
-        </p>
-        <h1 className="font-display text-2xl sm:text-3xl font-bold text-slate-900 dark:text-slate-50">
-          Class 10 &amp; 12 Student Learning Dashboard
-        </h1>
+      <div className="flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50 truncate">
+            Study Hub
+          </h1>
+          <p className="text-xs text-slate-600 dark:text-slate-400 truncate">
+            {breadcrumb}
+          </p>
+        </div>
+        <button
+          type="button"
+          onClick={() => onSelectSection('classes')}
+          className="min-h-10 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+        >
+          Class {selectedClass} · Change
+        </button>
       </div>
 
       <StudentSectionNav
@@ -879,83 +899,372 @@ export function NormalLearningDashboard({
         />
       )}
 
-      {/* SUBJECTS */}
-      {activeSection === 'subjects' && (
-        <SurfacePanel highContrast={highContrast} className="space-y-5">
-          {loading ? (
-            <div className="space-y-2 py-4" aria-busy="true">
-              <div className="h-10 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
-              <div className="h-10 rounded-lg bg-slate-100 dark:bg-slate-800 animate-pulse" />
-            </div>
-          ) : publishedSubjects.length === 0 ? (
-            <EmptyState
-              icon={<BookOpen className="w-5 h-5" />}
-              readinessLabel="Subjects Published: 0"
-              title="No subjects published for this stream yet"
-              description="Subjects, chapters, and topics are dynamically configured and published by administrators. Published subjects for your selected board and stream will appear here."
-              actionLabel="Change Class or Board"
-              onAction={() => onSelectSection('classes')}
-            />
-          ) : (
-            <div className="space-y-5">
-              <div className="flex flex-wrap items-center justify-between gap-2">
-                <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-                  Published Subjects ({publishedSubjects.length})
-                </h2>
-                <Button variant="secondary" onClick={() => onSelectSection('notes')}>
-                  Open Notes
-                </Button>
+      {/* SUBJECTS (INTERACTIVE ANDROID-FRIENDLY DRILL-DOWN) */}
+      {activeSection === 'subjects' && (() => {
+        const activeSubject = selectedSubjectId
+          ? publishedSubjects.find((s) => s.id === selectedSubjectId) ?? null
+          : null;
+
+        return (
+          <div className="space-y-4">
+            {loading ? (
+              <div className="space-y-3 py-2" aria-busy="true">
+                <div className="h-20 rounded-2xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                <div className="h-20 rounded-2xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
+                <div className="h-20 rounded-2xl bg-slate-100 dark:bg-slate-800 animate-pulse" />
               </div>
-              <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-                {publishedSubjects.map((sub) => {
-                  const subChapters = publishedChapters.filter((c) => c.subjectId === sub.id);
-                  const subAudio = publishedAudio.filter((a) => a.subjectId === sub.id);
-                  return (
-                    <div
-                      key={sub.id}
-                      className="rounded-xl border border-slate-200 dark:border-slate-800 p-4 space-y-3"
-                    >
-                      <div className="flex items-start justify-between gap-3">
-                        <div className="flex items-center gap-3">
-                          {sub.iconAssetId && (
-                            <img
-                              src={`/api/files/${encodeURIComponent(sub.iconAssetId)}`}
-                              alt={`${sub.name} icon`}
-                              className="w-10 h-10 rounded-lg object-cover border border-slate-200 dark:border-slate-700"
-                            />
-                          )}
-                          <div>
-                            <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                              {sub.code} · {sub.medium}
-                            </p>
-                            <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100">
-                              {sub.name}
-                            </h3>
+            ) : publishedSubjects.length === 0 ? (
+              <EmptyState
+                icon={<BookOpen className="w-5 h-5" />}
+                readinessLabel="Subjects Published: 0"
+                title="No subjects published for this stream yet"
+                description="Published subjects for your selected board, class, and stream will appear here."
+                actionLabel="Change Class or Board"
+                onAction={() => onSelectSection('classes')}
+              />
+            ) : !activeSubject ? (
+              <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2">
+                  <h2 className="font-display text-base font-bold text-slate-900 dark:text-slate-50">
+                    Your Subjects ({publishedSubjects.length})
+                  </h2>
+                  <button
+                    type="button"
+                    onClick={() => onSelectSection('notes')}
+                    className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+                  >
+                    All Notes
+                  </button>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {publishedSubjects.map((sub) => {
+                    const chCount = publishedChapters.filter((c) => c.subjectId === sub.id).length;
+                    const noteCount = publishedNotes.filter((n) => n.subjectId === sub.id).length;
+                    const pdfCount = publishedPdfDocuments.filter((p) => p.subjectId === sub.id).length;
+                    const audioCount = publishedAudio.filter((a) => a.subjectId === sub.id).length;
+                    const metaParts: string[] = [`${chCount} ${chCount === 1 ? 'chapter' : 'chapters'}`];
+                    if (noteCount + pdfCount > 0) metaParts.push(`${noteCount + pdfCount} notes/PDFs`);
+                    if (audioCount > 0) metaParts.push(`${audioCount} audio`);
+
+                    return (
+                      <button
+                        key={sub.id}
+                        type="button"
+                        onClick={() => {
+                          setSelectedSubjectId(sub.id);
+                          setExpandedChapterId(null);
+                          onAnnounce(`Opened ${sub.name}.`, 'navigation');
+                        }}
+                        className="w-full text-left rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-4 flex items-center gap-3.5 hover:border-blue-500 dark:hover:border-blue-400 transition-colors cursor-pointer active:scale-[0.99] min-h-[76px]"
+                      >
+                        {sub.iconAssetId ? (
+                          <img
+                            src={`/api/files/${encodeURIComponent(sub.iconAssetId)}`}
+                            alt={`${sub.name} icon`}
+                            referrerPolicy="no-referrer"
+                            className="w-12 h-12 rounded-xl object-cover border border-slate-200 dark:border-slate-700 shrink-0"
+                          />
+                        ) : (
+                          <div className="w-12 h-12 rounded-xl bg-blue-50 dark:bg-blue-950/60 text-blue-700 dark:text-blue-300 flex items-center justify-center shrink-0">
+                            <BookOpen className="w-5 h-5" aria-hidden="true" />
                           </div>
+                        )}
+                        <div className="flex-1 min-w-0 space-y-0.5">
+                          <h3 className="font-display font-bold text-base text-slate-900 dark:text-slate-100 truncate">
+                            {sub.name}
+                          </h3>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 truncate">
+                            {sub.code} · {sub.medium}
+                          </p>
+                          <p className="text-xs text-slate-600 dark:text-slate-300 tabular-nums truncate">
+                            {metaParts.join(' · ')}
+                          </p>
+                        </div>
+                        <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" aria-hidden="true" />
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            ) : (() => {
+              const subChapters = publishedChapters.filter((c) => c.subjectId === activeSubject.id);
+              const subNotes = publishedNotes.filter((n) => n.subjectId === activeSubject.id);
+              const subPdfs = publishedPdfDocuments.filter((p) => p.subjectId === activeSubject.id);
+              const subAudio = publishedAudio.filter((a) => a.subjectId === activeSubject.id);
+
+              const chapterIdSet = new Set(subChapters.map((c) => c.id));
+              const generalNotes = subNotes.filter((n) => !n.chapterId || !chapterIdSet.has(n.chapterId));
+              const generalPdfs = subPdfs.filter((p) => !p.chapterId || !chapterIdSet.has(p.chapterId));
+              const generalAudio = subAudio.filter((a) => !a.chapterId || !chapterIdSet.has(a.chapterId));
+              const hasGeneralResources =
+                generalNotes.length > 0 || generalPdfs.length > 0 || generalAudio.length > 0;
+
+              return (
+                <div className="space-y-4">
+                  {/* Subject Header Card */}
+                  <SurfacePanel highContrast={highContrast} className="space-y-3 p-4">
+                    <div className="flex items-start justify-between gap-3">
+                      <div className="flex items-center gap-3 min-w-0">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setSelectedSubjectId(null);
+                            setExpandedChapterId(null);
+                            onAnnounce('Returned to all subjects.', 'navigation');
+                          }}
+                          aria-label="Back to all subjects"
+                          className="min-h-11 min-w-11 inline-flex items-center justify-center rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                        >
+                          <ArrowLeft className="w-4 h-4" aria-hidden="true" />
+                        </button>
+                        <div className="min-w-0">
+                          <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 truncate">
+                            {activeSubject.name}
+                          </h2>
+                          <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                            {activeSubject.code} · {subChapters.length} chapters · {subPdfs.length + subNotes.length} files
+                          </p>
                         </div>
                       </div>
-                      {sub.description && (
-                        <p className="text-xs text-slate-600 dark:text-slate-300">{sub.description}</p>
-                      )}
-                      {subChapters.length > 0 && (
-                        <div className="space-y-1 border-t border-slate-100 dark:border-slate-800 pt-2">
-                          <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
-                            Chapters ({subChapters.length})
-                          </p>
-                          <ul className="space-y-1.5 text-xs text-slate-600 dark:text-slate-300">
-                            {subChapters.map((ch) => {
-                              const topicsCount = publishedTopics.filter(
-                                (t) => t.chapterId === ch.id
-                              ).length;
-                              const isBookmarked = bookmarks.some(
-                                (b) => b.resourceType === 'chapter' && b.resourceId === ch.id
-                              );
-                              return (
-                                <li key={ch.id} className="flex items-center justify-between gap-2">
-                                  <span>
-                                    Ch {ch.chapterNumber}: {ch.title}
-                                    {topicsCount > 0 ? ` (${topicsCount} topics)` : ''}
-                                  </span>
+                    </div>
+
+                    {activeSubject.description && (
+                      <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+                        {activeSubject.description}
+                      </p>
+                    )}
+
+                    <div className="flex flex-wrap gap-2 pt-1">
+                      <Button
+                        variant="primary"
+                        onClick={() => {
+                          setAiSubjectId(activeSubject.id);
+                          setAiChapterId('');
+                          setAiMaterialContext({
+                            title: activeSubject.name,
+                            text: activeSubject.description || `${activeSubject.name} (${activeSubject.code})`,
+                          });
+                          setAiQuestionContext(null);
+                          onSelectSection('ai_teacher');
+                        }}
+                      >
+                        <Sparkles className="w-4 h-4" aria-hidden="true" />
+                        <span>Ask AI Teacher</span>
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        onClick={() => onSelectSection('pyq')}
+                      >
+                        <History className="w-4 h-4" aria-hidden="true" />
+                        <span>Subject PYQs</span>
+                      </Button>
+                    </div>
+                  </SurfacePanel>
+
+                  {/* Chapters Accordion List */}
+                  <div className="space-y-2.5">
+                    <h3 className="font-display text-sm font-bold text-slate-800 dark:text-slate-200 px-0.5">
+                      Chapters ({subChapters.length})
+                    </h3>
+
+                    {subChapters.length === 0 ? (
+                      <SurfacePanel highContrast={highContrast} className="p-4 text-xs text-slate-600 dark:text-slate-300">
+                        No chapters added yet for {activeSubject.name}. Any uploaded PDFs, notes, or audio appear below.
+                      </SurfacePanel>
+                    ) : (
+                      subChapters.map((ch) => {
+                        const isOpen = expandedChapterId === ch.id;
+                        const chTopics = publishedTopics.filter((t) => t.chapterId === ch.id);
+                        const chNotes = subNotes.filter((n) => n.chapterId === ch.id);
+                        const chPdfs = subPdfs.filter((p) => p.chapterId === ch.id);
+                        const chAudio = subAudio.filter((a) => a.chapterId === ch.id);
+                        const isBookmarked = bookmarks.some(
+                          (b) => b.resourceType === 'chapter' && b.resourceId === ch.id
+                        );
+                        const itemCount = chNotes.length + chPdfs.length + chAudio.length;
+
+                        return (
+                          <div
+                            key={ch.id}
+                            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 overflow-hidden"
+                          >
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setExpandedChapterId(isOpen ? null : ch.id);
+                                onAnnounce(
+                                  `${isOpen ? 'Collapsed' : 'Expanded'} Chapter ${ch.chapterNumber}: ${ch.title}.`,
+                                  'navigation'
+                                );
+                              }}
+                              aria-expanded={isOpen}
+                              className="w-full min-h-[60px] px-4 py-3 flex items-center justify-between gap-3 text-left hover:bg-slate-50 dark:hover:bg-slate-800/60 cursor-pointer"
+                            >
+                              <div className="min-w-0 space-y-0.5">
+                                <p className="font-semibold text-sm text-slate-900 dark:text-slate-100 leading-snug">
+                                  Ch {ch.chapterNumber}: {ch.title}
+                                </p>
+                                <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                  {chTopics.length} topics · {itemCount} {itemCount === 1 ? 'resource' : 'resources'}
+                                </p>
+                              </div>
+                              {isOpen ? (
+                                <ChevronDown className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
+                              ) : (
+                                <ChevronRight className="w-5 h-5 text-slate-400 shrink-0" aria-hidden="true" />
+                              )}
+                            </button>
+
+                            {isOpen && (
+                              <div className="border-t border-slate-100 dark:border-slate-800 px-4 py-3.5 space-y-3 bg-slate-50/50 dark:bg-slate-950/40">
+                                {chTopics.length > 0 && (
+                                  <div className="space-y-1">
+                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                      Topics
+                                    </p>
+                                    <ul className="space-y-1 text-xs text-slate-600 dark:text-slate-300 list-disc list-inside">
+                                      {chTopics.map((topic) => (
+                                        <li key={topic.id}>{topic.title}</li>
+                                      ))}
+                                    </ul>
+                                  </div>
+                                )}
+
+                                {chPdfs.length > 0 && (
+                                  <div className="space-y-2">
+                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                      PDF Documents ({chPdfs.length})
+                                    </p>
+                                    {chPdfs.map((doc) => (
+                                      <div
+                                        key={doc.id}
+                                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                            {doc.title}
+                                          </p>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
+                                            {doc.pageCount} pages · {doc.language}
+                                          </p>
+                                        </div>
+                                        <Button
+                                          variant="secondary"
+                                          onClick={() => {
+                                            setPreviewPdf({
+                                              assetId: doc.pdfAssetId,
+                                              title: doc.title,
+                                              extractedOcrText: doc.extractedText,
+                                              ocrPages: doc.ocrPages,
+                                              ocrStatus: doc.ocrStatus,
+                                              allowDownload: doc.allowDownload,
+                                              subjectId: doc.subjectId,
+                                              chapterId: doc.chapterId ?? undefined,
+                                            });
+                                            logNormalActivity({
+                                              activityType: 'pdf_viewed',
+                                              resourceId: doc.pdfAssetId,
+                                              title: doc.title,
+                                              subjectId: doc.subjectId,
+                                              chapterId: doc.chapterId ?? undefined,
+                                              pageNumber: 1,
+                                            });
+                                          }}
+                                        >
+                                          <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                                          <span>Open</span>
+                                        </Button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {chNotes.length > 0 && (
+                                  <div className="space-y-2">
+                                    <p className="text-xs font-semibold text-slate-700 dark:text-slate-300">
+                                      Study Notes ({chNotes.length})
+                                    </p>
+                                    {chNotes.map((note) => (
+                                      <div
+                                        key={note.id}
+                                        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3 flex items-center justify-between gap-2"
+                                      >
+                                        <div className="min-w-0">
+                                          <p className="text-xs font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                            {note.title}
+                                          </p>
+                                          <p className="text-[11px] text-slate-500 dark:text-slate-400">
+                                            {(note.contentType ?? 'note').replace(/_/g, ' ')}
+                                          </p>
+                                        </div>
+                                        <Button
+                                          variant="secondary"
+                                          onClick={() => {
+                                            if (note.documentAssetId) {
+                                              handleOpenNotePdf(note);
+                                            } else {
+                                              setSelectedNoteId(note.id);
+                                              onSelectSection('notes');
+                                            }
+                                          }}
+                                        >
+                                          <FileText className="w-3.5 h-3.5" aria-hidden="true" />
+                                          <span>{note.documentAssetId ? 'Open' : 'Read'}</span>
+                                        </Button>
+                                      </div>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {chAudio.length > 0 && (
+                                  <div className="flex flex-wrap gap-2">
+                                    {chAudio.map((aud) => (
+                                      <Button
+                                        key={aud.id}
+                                        variant="audio"
+                                        onClick={() =>
+                                          onStartAudio(
+                                            aud.id,
+                                            aud.title,
+                                            aud.transcriptText,
+                                            aud.audioAssetId
+                                              ? `/api/files/${encodeURIComponent(aud.audioAssetId)}`
+                                              : undefined
+                                          )
+                                        }
+                                      >
+                                        <Headphones className="w-3.5 h-3.5" aria-hidden="true" />
+                                        <span>{aud.title}</span>
+                                      </Button>
+                                    ))}
+                                  </div>
+                                )}
+
+                                {chNotes.length === 0 && chPdfs.length === 0 && chAudio.length === 0 && (
+                                  <p className="text-xs text-slate-500 dark:text-slate-400">
+                                    No notes, PDFs, or audio uploaded for this chapter yet.
+                                  </p>
+                                )}
+
+                                <div className="flex flex-wrap items-center gap-2 pt-1 border-t border-slate-200/70 dark:border-slate-800">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setAiSubjectId(activeSubject.id);
+                                      setAiChapterId(ch.id);
+                                      setAiMaterialContext({
+                                        title: `Ch ${ch.chapterNumber}: ${ch.title}`,
+                                        text: `${activeSubject.name} — Chapter ${ch.chapterNumber}: ${ch.title}`,
+                                      });
+                                      setAiQuestionContext(null);
+                                      onSelectSection('ai_teacher');
+                                    }}
+                                    className="min-h-10 px-3 py-1.5 rounded-lg bg-blue-50 dark:bg-blue-950/60 text-blue-800 dark:text-blue-200 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer"
+                                  >
+                                    <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>Explain Chapter</span>
+                                  </button>
                                   <button
                                     type="button"
                                     onClick={() =>
@@ -963,50 +1272,121 @@ export function NormalLearningDashboard({
                                         'chapter',
                                         ch.id,
                                         `Ch ${ch.chapterNumber}: ${ch.title}`,
-                                        sub.id,
+                                        activeSubject.id,
                                         ch.id
                                       )
                                     }
-                                    className="text-[11px] font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer shrink-0"
+                                    className="min-h-10 px-3 py-1.5 rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200 text-xs font-medium inline-flex items-center gap-1.5 cursor-pointer"
                                   >
-                                    {isBookmarked ? 'Bookmarked' : 'Bookmark'}
+                                    <Bookmark className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>{isBookmarked ? 'Saved' : 'Save'}</span>
                                   </button>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      )}
-                      {subAudio.length > 0 && (
-                        <div className="pt-2 flex flex-wrap gap-2">
-                          {subAudio.map((aud) => (
+                                </div>
+                              </div>
+                            )}
+                          </div>
+                        );
+                      })
+                    )}
+                  </div>
+
+                  {/* General Subject-Level Resources */}
+                  {hasGeneralResources && (
+                    <div className="space-y-2.5">
+                      <h3 className="font-display text-sm font-bold text-slate-800 dark:text-slate-200 px-0.5">
+                        More Resources ({generalPdfs.length + generalNotes.length + generalAudio.length})
+                      </h3>
+                      <div className="space-y-2">
+                        {generalPdfs.map((doc) => (
+                          <div
+                            key={doc.id}
+                            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {doc.title}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400 tabular-nums">
+                                PDF · {doc.pageCount} pages
+                              </p>
+                            </div>
                             <Button
-                              key={aud.id}
-                              variant="audio"
+                              variant="secondary"
                               onClick={() =>
-                                onStartAudio(
-                                  aud.id,
-                                  aud.title,
-                                  aud.transcriptText,
-                                  aud.audioAssetId ? `/api/files/${encodeURIComponent(aud.audioAssetId)}` : undefined
-                                )
+                                setPreviewPdf({
+                                  assetId: doc.pdfAssetId,
+                                  title: doc.title,
+                                  extractedOcrText: doc.extractedText,
+                                  ocrPages: doc.ocrPages,
+                                  ocrStatus: doc.ocrStatus,
+                                  allowDownload: doc.allowDownload,
+                                  subjectId: doc.subjectId,
+                                })
                               }
                             >
-                              <Headphones className="w-4 h-4" aria-hidden="true" />
-                              <span>Listen: {aud.title}</span>
+                              <Eye className="w-4 h-4" aria-hidden="true" />
+                              <span>Open</span>
                             </Button>
-                          ))}
-                        </div>
-                      )}
+                          </div>
+                        ))}
+                        {generalNotes.map((note) => (
+                          <div
+                            key={note.id}
+                            className="rounded-2xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-3.5 flex items-center justify-between gap-2"
+                          >
+                            <div className="min-w-0">
+                              <p className="text-sm font-semibold text-slate-900 dark:text-slate-100 truncate">
+                                {note.title}
+                              </p>
+                              <p className="text-xs text-slate-500 dark:text-slate-400">
+                                Note · {(note.contentType ?? 'note').replace(/_/g, ' ')}
+                              </p>
+                            </div>
+                            <Button
+                              variant="secondary"
+                              onClick={() => {
+                                if (note.documentAssetId) {
+                                  handleOpenNotePdf(note);
+                                } else {
+                                  setSelectedNoteId(note.id);
+                                  onSelectSection('notes');
+                                }
+                              }}
+                            >
+                              <FileText className="w-4 h-4" aria-hidden="true" />
+                              <span>{note.documentAssetId ? 'Open' : 'Read'}</span>
+                            </Button>
+                          </div>
+                        ))}
+                        {generalAudio.map((aud) => (
+                          <Button
+                            key={aud.id}
+                            variant="audio"
+                            onClick={() =>
+                              onStartAudio(
+                                aud.id,
+                                aud.title,
+                                aud.transcriptText,
+                                aud.audioAssetId
+                                  ? `/api/files/${encodeURIComponent(aud.audioAssetId)}`
+                                  : undefined
+                              )
+                            }
+                          >
+                            <Headphones className="w-4 h-4" aria-hidden="true" />
+                            <span>{aud.title}</span>
+                          </Button>
+                        ))}
+                      </div>
                     </div>
-                  );
-                })}
-              </div>
-            </div>
-          )}
-          <ExplorePageAdSlot />
-        </SurfacePanel>
-      )}
+                  )}
+                </div>
+              );
+            })()}
+            <ExplorePageAdSlot />
+          </div>
+        );
+      })()}
 
       {/* NOTES & PDF DOCUMENTS */}
       {activeSection === 'notes' && (

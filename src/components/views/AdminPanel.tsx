@@ -403,13 +403,11 @@ export function AdminPanel({
     }
   };
 
-  if (!adminChecked || !adminProfile) {
-    return <AdminAuthGate highContrast={highContrast} onReturnStudent={onReturnStudent} />;
-  }
-
-  const visibleNavItems = ADMIN_NAV_ITEMS.filter(
-    (item) => !item.isAllowed || item.isAllowed(adminProfile.role)
-  );
+  const visibleNavItems = adminProfile
+    ? ADMIN_NAV_ITEMS.filter(
+        (item) => !item.isAllowed || item.isAllowed(adminProfile.role)
+      )
+    : [];
 
   const activeNav = visibleNavItems.find((n) => n.id === activeModule) ?? visibleNavItems[0];
 
@@ -511,6 +509,10 @@ export function AdminPanel({
       selectModule,
     ]
   );
+
+  if (!adminChecked || !adminProfile) {
+    return <AdminAuthGate highContrast={highContrast} onReturnStudent={onReturnStudent} />;
+  }
 
   return (
     <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8 overflow-x-hidden space-y-5">

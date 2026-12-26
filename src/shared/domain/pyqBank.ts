@@ -81,6 +81,82 @@ const PYQ_KEYWORDS = [
   'compartment',
 ];
 
+const SUBJECT_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
+  ['mathematics', 'maths', 'math', 'ganit', 'गणित'],
+  ['hindi', 'hindee', 'हिंदी', 'हिन्दी', 'sahitya', 'साहित्य'],
+  ['english', 'angreji', 'अंग्रेजी', 'अंग्रेज़ी'],
+  ['physics', 'bhautik', 'bhautiki', 'भौतिक', 'भौतिकी'],
+  ['chemistry', 'rasayan', 'रसायन'],
+  ['biology', 'bio', 'jeev', 'जीव'],
+  ['history', 'itihas', 'इतिहास'],
+  ['geography', 'bhugol', 'भूगोल'],
+  ['economics', 'arthshastra', 'अर्थशास्त्र'],
+  ['sanskrit', 'संस्कृत'],
+  ['civics', 'political science', 'political', 'nagrik', 'राजनीति'],
+  ['accountancy', 'accounts', 'accounting', 'लेखाशास्त्र'],
+  ['business studies', 'business', 'व्यवसाय'],
+  ['computer science', 'computer', 'कंप्यूटर'],
+  ['sociology', 'samajshastra', 'समाजशास्त्र'],
+  ['home science', 'गृह विज्ञान'],
+  ['drawing', 'fine art', 'कला'],
+];
+
+function matchesKeyword(haystack: string, keyword: string): boolean {
+  const kw = keyword.toLowerCase().trim();
+  if (!kw) return false;
+  // Use word boundaries for ASCII terms (hyphens/underscores count as non-word in JS regex)
+  if (/^[a-z0-9\s]+$/.test(kw)) {
+    const escaped = kw.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '[\\s_-]+');
+    return new RegExp(`(?:^|[^a-z0-9])${escaped}(?:$|[^a-z0-9])`, 'i').test(haystack);
+  }
+  return haystack.includes(kw);
+}
+
+/**
+ * Attempts to infer the best matching published Subject ID from a title or filename.
+ * Returns null if no unambiguous match is found among the provided subjects.
+ */
+export function inferSubjectIdFromText(
+  text: string | null | undefined,
+  subjects: Subject[]
+): string | null {
+  if (!text || subjects.length === 0) return null;
+  const normalized = text.toLowerCase();
+  const matchedIds = new Set<string>();
+
+  for (const subject of subjects) {
+    const name = (subject.name || '').toLowerCase().trim();
+    const code = (subject.code || '').toLowerCase().trim();
+
+    if (name && name.length >= 3 && matchesKeyword(normalized, name)) {
+      matchedIds.add(subject.id);
+      continue;
+    }
+
+    const codeBase = code.replace(/\s*\d+$/g, '').trim();
+    if (codeBase && codeBase.length >= 3 && matchesKeyword(normalized, codeBase)) {
+      matchedIds.add(subject.id);
+      continue;
+    }
+
+    for (const group of SUBJECT_ALIAS_GROUPS) {
+      const subjectInGroup = group.some(
+        (alias) => matchesKeyword(name, alias) || (codeBase ? matchesKeyword(codeBase, alias) : false)
+      );
+      if (!subjectInGroup) continue;
+      if (group.some((alias) => matchesKeyword(normalized, alias))) {
+        matchedIds.add(subject.id);
+        break;
+      }
+    }
+  }
+
+  if (matchedIds.size === 1) {
+    return Array.from(matchedIds)[0]!;
+  }
+  return null;
+}
+
 /**
  * Extracts a valid 4-digit exam year (1990-2035) from text strings.
  */
@@ -190,10 +266,27 @@ export function aggregatePyqBank(params: {
     });
   }
 
-  // General fallback bucket for assets or papers without an explicit subject or unmapped subject
-  const getOrCreateBucket = (subjId?: string | null): SubjectPyqBucket => {
+  // Resolve best subject bucket: prefer explicit matching subjectId unless missing/unmapped
+  // or text unambiguously names a different published subject.
+  const getOrCreateBucket = (
+    subjId?: string | null,
+    textCandidate?: string | null
+  ): SubjectPyqBucket => {
+    const inferredId = inferSubjectIdFromText(textCandidate, subjects);
     if (subjId && subjectMap.has(subjId)) {
+      if (inferredId && inferredId !== subjId) {
+        const explicitSubject = subjects.find((s) => s.id === subjId);
+        const explicitMatched = explicitSubject
+          ? inferSubjectIdFromText(textCandidate, [explicitSubject]) !== null
+          : false;
+        if (!explicitMatched && subjectMap.has(inferredId)) {
+          return subjectMap.get(inferredId)!;
+        }
+      }
       return subjectMap.get(subjId)!;
+    }
+    if (inferredId && subjectMap.has(inferredId)) {
+      return subjectMap.get(inferredId)!;
     }
     if (!subjectMap.has(GENERAL_SUBJECT_ID)) {
       subjectMap.set(GENERAL_SUBJECT_ID, {
@@ -247,7 +340,7 @@ export function aggregatePyqBank(params: {
 
   // 2. Process Verified Question Papers
   for (const p of papers) {
-    const bucket = getOrCreateBucket(p.subjectId);
+    const bucket = getOrCreateBucket(p.subjectId, `${p.title} ${p.fileName || ''} ${p.examName || ''}`);
     bucket.paperCount += 1;
     const { yearKey, numericYear } = resolveYearKey(p.examYear, `${p.title} ${p.examName || ''}`);
     addEntryToBucket(bucket, {
@@ -271,7 +364,7 @@ export function aggregatePyqBank(params: {
     if (!isPyqTaggedEntity({ title: pdf.title, fileName: pdf.fileName })) {
       continue;
     }
-    const bucket = getOrCreateBucket(pdf.subjectId);
+    const bucket = getOrCreateBucket(pdf.subjectId, `${pdf.title} ${pdf.fileName}`);
     bucket.pdfCount += 1;
     const { yearKey, numericYear } = resolveYearKey(null, `${pdf.title} ${pdf.fileName}`);
     addEntryToBucket(bucket, {
@@ -308,7 +401,7 @@ export function aggregatePyqBank(params: {
     ) {
       continue;
     }
-    const bucket = getOrCreateBucket(asset.subjectId);
+    const bucket = getOrCreateBucket(asset.subjectId, `${asset.title || ''} ${asset.fileName}`);
     bucket.fileCount += 1;
     const { yearKey, numericYear } = resolveYearKey(null, `${asset.title} ${asset.fileName}`);
     addEntryToBucket(bucket, {
@@ -333,7 +426,7 @@ export function aggregatePyqBank(params: {
     if (!isPyqTaggedEntity({ title: note.title })) {
       continue;
     }
-    const bucket = getOrCreateBucket(note.subjectId);
+    const bucket = getOrCreateBucket(note.subjectId, note.title);
     bucket.noteCount += 1;
     const { yearKey, numericYear } = resolveYearKey(null, note.title);
     addEntryToBucket(bucket, {
