@@ -11,7 +11,7 @@ import {
   Square,
   Volume2,
 } from 'lucide-react';
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   prepareSpeechSegments,
   type SpeechSegment,
@@ -97,6 +97,23 @@ const ACCESSIBILITY_READING_FORMAT_PAGES: ReadingGuidePage[] = [
   },
 ];
 
+function formatNoteTypeLabel(contentType?: string): string {
+  switch (contentType) {
+    case 'pdf_note':
+      return 'PDF';
+    case 'docx_note':
+      return 'DOCX';
+    case 'formula_sheet':
+      return 'Formula Sheet';
+    case 'summary':
+      return 'Summary';
+    case 'text_lesson':
+      return 'Note';
+    default:
+      return contentType ? contentType.replace(/_/g, ' ') : 'Note';
+  }
+}
+
 export function NotesReader({
   highContrast,
   ttsEnabled,
@@ -122,6 +139,8 @@ export function NotesReader({
   onAnnounce,
 }: NotesReaderProps) {
   const [selectedNoteId, setSelectedNoteId] = useState<string>(initialNoteId ?? '');
+  const [showDetailOnMobile, setShowDetailOnMobile] = useState<boolean>(Boolean(initialNoteId));
+  const splitContainerRef = useRef<HTMLDivElement | null>(null);
   const [pageIndex, setPageIndex] = useState(0);
   const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [resumePageNumber, setResumePageNumber] = useState<number>(1);
@@ -130,6 +149,7 @@ export function NotesReader({
   useEffect(() => {
     if (initialNoteId) {
       setSelectedNoteId(initialNoteId);
+      setShowDetailOnMobile(true);
     }
   }, [initialNoteId]);
 
@@ -153,6 +173,33 @@ export function NotesReader({
   const isThisPlaying = activeAudioId === trackId && audioStatus === 'playing';
   const isThisPaused = activeAudioId === trackId && audioStatus === 'paused';
   const isBookmarked = bookmarkedPages.includes(currentPage.pageNumber);
+
+  const scrollPanelTop = () => {
+    if (typeof window === 'undefined' || !splitContainerRef.current) return;
+    const rect = splitContainerRef.current.getBoundingClientRect();
+    if (rect.top < 0 || rect.top > window.innerHeight * 0.4) {
+      splitContainerRef.current.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+  };
+
+  const handleOpenNoteDetail = (note: StudyNote) => {
+    setSelectedNoteId(note.id);
+    setShowDetailOnMobile(true);
+    onAnnounce(`Opened note ${note.title}.`, 'navigation');
+    window.requestAnimationFrame(scrollPanelTop);
+  };
+
+  const handleQuickOpenNote = (note: StudyNote) => {
+    setSelectedNoteId(note.id);
+    if (note.documentAssetId && onPreviewPdf) {
+      onPreviewPdf(note);
+      onAnnounce(`Opening attached file for ${note.title}.`, 'navigation');
+      return;
+    }
+    setShowDetailOnMobile(true);
+    onAnnounce(`Opened note ${note.title}.`, 'navigation');
+    window.requestAnimationFrame(scrollPanelTop);
+  };
 
   const handlePageChange = (nextIndex: number) => {
     const bounded = Math.max(0, Math.min(ACCESSIBILITY_READING_FORMAT_PAGES.length - 1, nextIndex));
@@ -183,47 +230,97 @@ export function NotesReader({
   return (
     <div className="space-y-6">
       {publishedNotes.length > 0 && activePublishedNote ? (
-        <div className="space-y-6">
-          <SurfacePanel highContrast={highContrast} className="space-y-4">
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50">
-                Published Curriculum Notes ({publishedNotes.length})
+        <div
+          ref={splitContainerRef}
+          className="grid grid-cols-1 lg:grid-cols-[minmax(320px,400px)_1fr] gap-4 lg:gap-6 items-start scroll-mt-20"
+        >
+          <SurfacePanel
+            highContrast={highContrast}
+            className={`space-y-3 ${showDetailOnMobile ? 'hidden lg:block' : 'block'}`}
+          >
+            <div className="flex flex-wrap items-center justify-between gap-2 pb-1">
+              <h2 className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50">
+                Notes & Files ({publishedNotes.length})
               </h2>
               <button
                 type="button"
                 onClick={() => setShowFormatPreview((v) => !v)}
                 className="text-xs font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
               >
-                {showFormatPreview ? 'Hide Reading Layout Guide' : 'Show Reading Layout Guide'}
+                {showFormatPreview ? 'Hide Guide' : 'Reading Guide'}
               </button>
             </div>
-            <div className="flex flex-wrap gap-2">
+            <div className="space-y-2.5 lg:max-h-[68vh] lg:overflow-y-auto lg:pr-1">
               {publishedNotes.map((note) => {
                 const sub = subjects.find((s) => s.id === note.subjectId);
                 const ch = chapters.find((c) => c.id === note.chapterId);
                 const active = note.id === activePublishedNote.id;
+                const hasPdf = Boolean(note.documentAssetId && onPreviewPdf);
+                const isNoteBookmarked = bookmarkedNoteIds.includes(note.id);
+                const typeLabel = hasPdf ? 'PDF' : formatNoteTypeLabel(note.contentType);
+
                 return (
-                  <button
+                  <div
                     key={note.id}
-                    type="button"
-                    onClick={() => {
-                      setSelectedNoteId(note.id);
-                      onAnnounce(`Opened note ${note.title}.`, 'navigation');
-                    }}
-                    aria-pressed={active}
-                    className={`min-h-11 px-3.5 py-2 rounded-lg text-left text-xs font-medium cursor-pointer ${
+                    className={`flex items-center gap-3 rounded-xl border p-3 transition-colors ${
                       active
-                        ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 font-semibold'
-                        : 'border border-slate-300 dark:border-slate-700 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800'
+                        ? 'border-blue-600 bg-blue-50/70 dark:border-blue-400 dark:bg-blue-950/35'
+                        : 'border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900/60 hover:border-slate-300 dark:hover:border-slate-700'
                     }`}
                   >
-                    <span>{note.title}</span>
-                    {(sub || ch) && (
-                      <span className="block text-[11px] opacity-80">
-                        {sub?.name ?? ''} {ch ? `· Ch ${ch.chapterNumber}` : ''}
+                    <button
+                      type="button"
+                      onClick={() => handleOpenNoteDetail(note)}
+                      aria-pressed={active}
+                      className="flex flex-1 min-w-0 items-start gap-2.5 text-left cursor-pointer"
+                    >
+                      <span
+                        className={`mt-0.5 flex h-9 w-9 shrink-0 items-center justify-center rounded-lg ${
+                          hasPdf
+                            ? 'bg-blue-100 text-blue-700 dark:bg-blue-900/60 dark:text-blue-300'
+                            : 'bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-300'
+                        }`}
+                        aria-hidden="true"
+                      >
+                        <FileText className="w-4 h-4" />
                       </span>
-                    )}
-                  </button>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-sm font-semibold leading-snug text-slate-900 dark:text-slate-100 line-clamp-2">
+                          {note.title}
+                        </span>
+                        <span className="mt-1 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px] text-slate-600 dark:text-slate-400">
+                          <span className="font-mono font-semibold text-blue-700 dark:text-blue-400">
+                            {typeLabel}
+                          </span>
+                          {(sub || ch) && (
+                            <span>
+                              · {sub?.name ?? ''}
+                              {ch ? ` Ch ${ch.chapterNumber}` : ''}
+                            </span>
+                          )}
+                          {isNoteBookmarked && (
+                            <span className="inline-flex items-center gap-0.5 text-amber-600 dark:text-amber-400">
+                              · <Bookmark className="w-3 h-3 fill-current" aria-hidden="true" /> Saved
+                            </span>
+                          )}
+                        </span>
+                      </span>
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => handleQuickOpenNote(note)}
+                      aria-label={`Open ${note.title}`}
+                      className="shrink-0 min-h-10 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white dark:bg-blue-500 dark:hover:bg-blue-400 dark:text-slate-950 text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer transition-colors"
+                    >
+                      {hasPdf ? (
+                        <Eye className="w-3.5 h-3.5" aria-hidden="true" />
+                      ) : (
+                        <ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+                      )}
+                      <span>Open</span>
+                    </button>
+                  </div>
                 );
               })}
             </div>
@@ -233,12 +330,25 @@ export function NotesReader({
             highContrast={highContrast}
             as="article"
             ariaLabelledBy="published-note-heading"
-            className="space-y-5"
+            className={`space-y-5 lg:sticky lg:top-4 ${showDetailOnMobile ? 'block' : 'hidden lg:block'}`}
           >
+            <div className="flex flex-wrap items-center justify-between gap-2 lg:hidden border-b border-slate-200 dark:border-slate-800 pb-3">
+              <Button
+                variant="secondary"
+                onClick={() => {
+                  setShowDetailOnMobile(false);
+                  onAnnounce('Returned to notes list.', 'navigation');
+                }}
+              >
+                <ChevronLeft className="w-4 h-4" aria-hidden="true" />
+                <span>Back to Notes ({publishedNotes.length})</span>
+              </Button>
+            </div>
+
             <div className="flex flex-wrap items-start justify-between gap-4 border-b border-slate-200 dark:border-slate-800 pb-4">
-              <div className="space-y-1">
+              <div className="space-y-1 min-w-0 flex-1">
                 <p className="text-xs font-mono text-blue-700 dark:text-blue-400">
-                  {activePublishedNote.contentType ?? 'text_lesson'} ·{' '}
+                  {formatNoteTypeLabel(activePublishedNote.contentType)} ·{' '}
                   {activePublishedNote.language ?? 'English'}
                   {activeNoteSegments.length > 0
                     ? ` · ${activeNoteSegments.length} readable sections`
@@ -246,16 +356,16 @@ export function NotesReader({
                 </p>
                 <h2
                   id="published-note-heading"
-                  className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50"
+                  className="font-display text-lg sm:text-2xl font-bold text-slate-900 dark:text-slate-50 break-words"
                 >
                   {activePublishedNote.title}
                 </h2>
               </div>
 
               {activePublishedNote.documentAssetId && onPreviewPdf && (
-                <Button variant="secondary" onClick={() => onPreviewPdf(activePublishedNote)}>
+                <Button variant="primary" onClick={() => onPreviewPdf(activePublishedNote)}>
                   <Eye className="w-4 h-4" aria-hidden="true" />
-                  <span>Open Attached File</span>
+                  <span>Open File</span>
                 </Button>
               )}
             </div>
@@ -308,7 +418,7 @@ export function NotesReader({
             ) : (
               <div className="max-w-3xl whitespace-pre-wrap text-base leading-[1.75] text-slate-800 dark:text-slate-200">
                 {activePublishedNote.contentMarkdown ||
-                  'This note is an attached PDF document. Use Open Attached File above to read or download.'}
+                  'This note is an attached PDF document. Tap Open File above to read or download.'}
               </div>
             )}
 
