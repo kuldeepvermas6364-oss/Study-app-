@@ -424,14 +424,20 @@ service cloud.firestore {
 
     function isValidBookmark(data) {
       return data.keys().hasAll(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'createdAt'])
-        && data.keys().hasOnly(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'revisionFlag', 'createdAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'resourceType', 'resourceId', 'title', 'subjectId', 'chapterId', 'topicId', 'pageNumber', 'snippet', 'subjectName', 'chapterTitle', 'referenceUrl', 'revisionFlag', 'createdAt'])
         && isValidId(data.id)
         && isValidId(data.studentId)
-        && data.resourceType in ['note', 'pyq', 'paper', 'audio', 'pdf']
+        && data.resourceType in ['note', 'pyq', 'paper', 'audio', 'video', 'pdf', 'pdf_page', 'chapter', 'topic', 'explanation', 'ai_explanation']
         && isValidId(data.resourceId)
         && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
         && data.subjectId is string && data.subjectId.size() <= 128
         && data.chapterId is string && data.chapterId.size() <= 128
+        && (!('topicId' in data) || data.topicId == null || (data.topicId is string && data.topicId.size() <= 128))
+        && (!('pageNumber' in data) || data.pageNumber == null || (data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 5000))
+        && (!('snippet' in data) || data.snippet == null || (data.snippet is string && data.snippet.size() <= 600))
+        && (!('subjectName' in data) || data.subjectName == null || (data.subjectName is string && data.subjectName.size() <= 128))
+        && (!('chapterTitle' in data) || data.chapterTitle == null || (data.chapterTitle is string && data.chapterTitle.size() <= 180))
+        && (!('referenceUrl' in data) || data.referenceUrl == null || (data.referenceUrl is string && data.referenceUrl.size() <= 600))
         && (!data.keys().hasAny(['revisionFlag']) || data.revisionFlag is bool)
         && data.createdAt is timestamp;
     }
@@ -472,7 +478,7 @@ service cloud.firestore {
         && data.boardId is string && data.boardId.size() <= 128
         && isClassLevel(data.classLevel)
         && data.streamId is string && data.streamId.size() <= 128
-        && data.accountStatus in ['active', 'suspended']
+        && data.accountStatus in ['active', 'suspended', 'inactive']
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -732,6 +738,117 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
+    function isValidStudentExtension(data) {
+      return data.keys().hasAll(['uid', 'selectedSubjectIds', 'preferredLanguage', 'privacySettings', 'notificationPreferences', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'photoUrl', 'photoRemoved', 'username', 'dateOfBirth', 'academicSession', 'mediumOfEducation', 'targetExam', 'phoneNumber', 'selectedSubjectIds', 'preferredLanguage', 'privacySettings', 'notificationPreferences', 'updatedAt'])
+        && isValidId(data.uid)
+        && (!('photoUrl' in data) || data.photoUrl == null || (data.photoUrl is string && data.photoUrl.size() <= 150000))
+        && (!('photoRemoved' in data) || data.photoRemoved is bool)
+        && (!('username' in data) || data.username == null || (data.username is string && data.username.size() <= 64))
+        && (!('dateOfBirth' in data) || data.dateOfBirth == null || (data.dateOfBirth is string && data.dateOfBirth.size() <= 40))
+        && (!('academicSession' in data) || data.academicSession == null || (data.academicSession is string && data.academicSession.size() <= 40))
+        && (!('mediumOfEducation' in data) || data.mediumOfEducation == null || data.mediumOfEducation in ['hindi', 'english'])
+        && (!('targetExam' in data) || data.targetExam == null || (data.targetExam is string && data.targetExam.size() <= 120))
+        && (!('phoneNumber' in data) || data.phoneNumber == null || (data.phoneNumber is string && data.phoneNumber.size() <= 40))
+        && data.selectedSubjectIds is list && data.selectedSubjectIds.size() <= 40 && (data.selectedSubjectIds.size() == 0 || data.selectedSubjectIds[0] is string)
+        && data.preferredLanguage in ['en', 'hi']
+        && data.privacySettings is map && data.privacySettings.size() <= 10
+        && data.notificationPreferences is map && data.notificationPreferences.size() <= 16
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidStudentRewardWallet(data) {
+      return data.keys().hasAll(['uid', 'coinBalance', 'totalCoinsEarned', 'claimedIstDates', 'usedIdempotencyKeys', 'transactions', 'updatedAt'])
+        && data.keys().hasOnly(['uid', 'coinBalance', 'totalCoinsEarned', 'claimedIstDates', 'usedIdempotencyKeys', 'transactions', 'updatedAt'])
+        && isValidId(data.uid)
+        && data.coinBalance is int && data.coinBalance >= 0 && data.coinBalance <= 10000000
+        && data.totalCoinsEarned is int && data.totalCoinsEarned >= data.coinBalance && data.totalCoinsEarned <= 10000000
+        && data.claimedIstDates is list && data.claimedIstDates.size() <= 4000 && (data.claimedIstDates.size() == 0 || data.claimedIstDates[0] is string)
+        && data.usedIdempotencyKeys is list && data.usedIdempotencyKeys.size() <= 4000 && (data.usedIdempotencyKeys.size() == 0 || data.usedIdempotencyKeys[0] is string)
+        && data.transactions is list && data.transactions.size() <= 200 && (data.transactions.size() == 0 || data.transactions[0] is map)
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidLearningHistoryEvent(data) {
+      return data.keys().hasAll(['id', 'studentId', 'mode', 'activityType', 'resourceId', 'title', 'subjectId', 'chapterId', 'completed', 'timestamp', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'studentId', 'mode', 'activityType', 'resourceId', 'title', 'subjectId', 'subjectName', 'chapterId', 'chapterTitle', 'durationSeconds', 'progressPercent', 'audioPositionSeconds', 'pageNumber', 'completed', 'timestamp', 'createdAt', 'updatedAt'])
+        && isValidId(data.id)
+        && isValidId(data.studentId)
+        && data.mode in ['normal', 'audio']
+        && data.activityType in ['note_opened', 'pdf_viewed', 'chapter_studied', 'chapter_completed', 'pyq_attempted', 'test_completed', 'audio_played', 'audio_completed', 'voice_reading']
+        && data.resourceId is string && data.resourceId.size() >= 1 && data.resourceId.size() <= 160
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 240
+        && data.subjectId is string && data.subjectId.size() <= 128
+        && (!('subjectName' in data) || data.subjectName == null || (data.subjectName is string && data.subjectName.size() <= 128))
+        && data.chapterId is string && data.chapterId.size() <= 128
+        && (!('chapterTitle' in data) || data.chapterTitle == null || (data.chapterTitle is string && data.chapterTitle.size() <= 160))
+        && (!('durationSeconds' in data) || data.durationSeconds == null || (data.durationSeconds is int && data.durationSeconds >= 0 && data.durationSeconds <= 36000))
+        && (!('progressPercent' in data) || data.progressPercent == null || (data.progressPercent is int && data.progressPercent >= 0 && data.progressPercent <= 100))
+        && (!('audioPositionSeconds' in data) || data.audioPositionSeconds == null || (data.audioPositionSeconds is int && data.audioPositionSeconds >= 0 && data.audioPositionSeconds <= 36000))
+        && (!('pageNumber' in data) || data.pageNumber == null || (data.pageNumber is int && data.pageNumber >= 1 && data.pageNumber <= 5000))
+        && data.completed is bool
+        && data.timestamp is string && data.timestamp.size() >= 10 && data.timestamp.size() <= 64
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidTestSession(data) {
+      return data.keys().hasAll(['sessionId', 'testId', 'testTitle', 'studentId', 'modeUsed', 'languageSelected', 'startedAt', 'durationMinutes', 'expiresAt', 'questionIdsOrder', 'optionOrdersByQuestionId', 'responsesByQuestionId', 'currentQuestionIndex', 'status', 'updatedAt'])
+        && data.keys().hasOnly(['sessionId', 'testId', 'testTitle', 'studentId', 'modeUsed', 'languageSelected', 'startedAt', 'durationMinutes', 'expiresAt', 'questionIdsOrder', 'optionOrdersByQuestionId', 'responsesByQuestionId', 'currentQuestionIndex', 'status', 'submittedAttemptId', 'updatedAt'])
+        && isValidId(data.sessionId)
+        && isValidId(data.testId)
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 240
+        && isValidId(data.studentId)
+        && data.modeUsed in ['normal', 'audio']
+        && data.languageSelected is string && data.languageSelected.size() <= 40
+        && data.startedAt is string && data.startedAt.size() >= 10 && data.startedAt.size() <= 64
+        && data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 300
+        && data.expiresAt is string && data.expiresAt.size() >= 10 && data.expiresAt.size() <= 64
+        && data.questionIdsOrder is list && data.questionIdsOrder.size() <= 200 && (data.questionIdsOrder.size() == 0 || data.questionIdsOrder[0] is string)
+        && data.optionOrdersByQuestionId is map && data.optionOrdersByQuestionId.size() <= 200
+        && data.responsesByQuestionId is map && data.responsesByQuestionId.size() <= 200
+        && data.currentQuestionIndex is int && data.currentQuestionIndex >= 0 && data.currentQuestionIndex <= 200
+        && data.status in ['in_progress', 'submitted', 'expired']
+        && (!('submittedAttemptId' in data) || data.submittedAttemptId == null || (data.submittedAttemptId is string && data.submittedAttemptId.size() <= 128))
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidRichTestAttempt(data) {
+      return data.keys().hasAll(['attemptId', 'testId', 'testTitle', 'studentId', 'modeUsed', 'submittedAt', 'timeTakenSeconds', 'score', 'obtainedMarksExact', 'totalMarks', 'percentage', 'accuracyPercentage', 'correctCount', 'incorrectCount', 'unansweredCount', 'pendingEvaluationCount', 'negativeMarksDeducted', 'evaluationStatus', 'responses', 'results'])
+        && data.keys().hasOnly(['attemptId', 'testId', 'testTitle', 'studentId', 'studentName', 'studentEmail', 'subjectId', 'chapterId', 'testType', 'modeUsed', 'languageSelected', 'startedAt', 'submittedAt', 'timeTakenSeconds', 'score', 'obtainedMarksExact', 'totalMarks', 'percentage', 'accuracyPercentage', 'correctCount', 'incorrectCount', 'unansweredCount', 'pendingEvaluationCount', 'negativeMarksDeducted', 'evaluationStatus', 'evaluatedByUid', 'evaluatedByEmail', 'evaluatedAt', 'reviewerSummaryNote', 'responses', 'results'])
+        && isValidId(data.attemptId)
+        && isValidId(data.testId)
+        && data.testTitle is string && data.testTitle.size() >= 1 && data.testTitle.size() <= 240
+        && isValidId(data.studentId)
+        && (!('studentName' in data) || data.studentName == null || (data.studentName is string && data.studentName.size() <= 160))
+        && (!('studentEmail' in data) || data.studentEmail == null || (data.studentEmail is string && data.studentEmail.size() <= 254))
+        && (!('subjectId' in data) || data.subjectId == null || (data.subjectId is string && data.subjectId.size() <= 128))
+        && (!('chapterId' in data) || data.chapterId == null || (data.chapterId is string && data.chapterId.size() <= 128))
+        && (!('testType' in data) || data.testType == null || (data.testType is string && data.testType.size() <= 40))
+        && data.modeUsed in ['normal', 'audio']
+        && (!('languageSelected' in data) || data.languageSelected == null || (data.languageSelected is string && data.languageSelected.size() <= 40))
+        && (!('startedAt' in data) || data.startedAt == null || (data.startedAt is string && data.startedAt.size() <= 64))
+        && data.submittedAt is timestamp
+        && data.timeTakenSeconds is int && data.timeTakenSeconds >= 0 && data.timeTakenSeconds <= 36000
+        && data.score is int && data.score >= 0 && data.score <= 500
+        && data.obtainedMarksExact is number && data.obtainedMarksExact >= 0 && data.obtainedMarksExact <= 500
+        && data.totalMarks is int && data.totalMarks >= 0 && data.totalMarks <= 500
+        && data.percentage is int && data.percentage >= 0 && data.percentage <= 100
+        && data.accuracyPercentage is number && data.accuracyPercentage >= 0 && data.accuracyPercentage <= 100
+        && data.correctCount is int && data.correctCount >= 0 && data.correctCount <= 200
+        && data.incorrectCount is int && data.incorrectCount >= 0 && data.incorrectCount <= 200
+        && data.unansweredCount is int && data.unansweredCount >= 0 && data.unansweredCount <= 200
+        && data.pendingEvaluationCount is int && data.pendingEvaluationCount >= 0 && data.pendingEvaluationCount <= 200
+        && data.negativeMarksDeducted is number && data.negativeMarksDeducted >= 0 && data.negativeMarksDeducted <= 500
+        && data.evaluationStatus is string && data.evaluationStatus.size() >= 2 && data.evaluationStatus.size() <= 40
+        && (!('evaluatedByUid' in data) || data.evaluatedByUid == null || (data.evaluatedByUid is string && data.evaluatedByUid.size() <= 128))
+        && (!('evaluatedByEmail' in data) || data.evaluatedByEmail == null || (data.evaluatedByEmail is string && data.evaluatedByEmail.size() <= 254))
+        && (!('evaluatedAt' in data) || data.evaluatedAt == null || (data.evaluatedAt is string && data.evaluatedAt.size() <= 64))
+        && (!('reviewerSummaryNote' in data) || data.reviewerSummaryNote == null || (data.reviewerSummaryNote is string && data.reviewerSummaryNote.size() <= 600))
+        && data.responses is list && data.responses.size() <= 200 && (data.responses.size() == 0 || data.responses[0] is map)
+        && data.results is list && data.results.size() <= 200 && (data.results.size() == 0 || data.results[0] is map);
+    }
+
     // 4. Collection Access Policies
 
     match /admins/{adminId} {
@@ -925,10 +1042,13 @@ service cloud.firestore {
           (
             request.auth.uid == studentId
             && existing().accountStatus == 'active'
-            && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'updatedAt'])
+            && (
+              (incoming().accountStatus == 'active' && incoming().diff(existing()).affectedKeys().hasOnly(['fullName', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'updatedAt'])) ||
+              (incoming().accountStatus == 'inactive' && incoming().diff(existing()).affectedKeys().hasOnly(['accountStatus', 'updatedAt']))
+            )
           )
         );
-      allow delete: if isValidId(studentId) && isPlatformAdmin();
+      allow delete: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isPlatformAdmin());
     }
 
     match /student_progress/{progressId} {
@@ -1080,6 +1200,125 @@ service cloud.firestore {
         && incoming().actorUid == request.auth.uid
         && incoming().createdAt == request.time;
       allow update, delete: if false;
+    }
+
+    match /student_extensions/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || (isSignedIn() && request.auth.uid == studentId));
+      allow list: if isAdmin();
+      allow create: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudentExtension(incoming())
+        && (isPlatformAdmin() || (request.auth.uid == studentId && incoming().uid == request.auth.uid))
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudentExtension(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isPlatformAdmin() ||
+          (
+            request.auth.uid == studentId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['photoUrl', 'photoRemoved', 'username', 'dateOfBirth', 'academicSession', 'mediumOfEducation', 'targetExam', 'phoneNumber', 'selectedSubjectIds', 'preferredLanguage', 'privacySettings', 'notificationPreferences', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isPlatformAdmin());
+    }
+
+    match /student_rewards/{studentId} {
+      allow get: if isValidId(studentId) && (isAdmin() || (isSignedIn() && request.auth.uid == studentId));
+      allow list: if isAdmin();
+      allow create: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudentRewardWallet(incoming())
+        && (isPlatformAdmin() || (request.auth.uid == studentId && incoming().uid == request.auth.uid))
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(studentId)
+        && isSignedIn()
+        && isValidStudentRewardWallet(incoming())
+        && incoming().uid == existing().uid
+        && incoming().updatedAt == request.time
+        && (
+          isPlatformAdmin() ||
+          (
+            request.auth.uid == studentId
+            && incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'totalCoinsEarned', 'claimedIstDates', 'usedIdempotencyKeys', 'transactions', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isPlatformAdmin());
+    }
+
+    match /learning_history/{eventId} {
+      allow get: if isValidId(eventId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isValidId(eventId)
+        && isSignedIn()
+        && isValidLearningHistoryEvent(incoming())
+        && incoming().id == eventId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(eventId)
+        && isSignedIn()
+        && isValidLearningHistoryEvent(incoming())
+        && incoming().id == existing().id
+        && incoming().studentId == existing().studentId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().studentId == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['title', 'subjectId', 'subjectName', 'chapterId', 'chapterTitle', 'durationSeconds', 'progressPercent', 'audioPositionSeconds', 'pageNumber', 'completed', 'timestamp', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(eventId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
+    }
+
+    match /test_sessions/{sessionId} {
+      allow get: if isValidId(sessionId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidTestSession(incoming())
+        && incoming().sessionId == sessionId
+        && (isAdmin() || (incoming().studentId == request.auth.uid && incoming().status == 'in_progress'))
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(sessionId)
+        && isSignedIn()
+        && isValidTestSession(incoming())
+        && incoming().sessionId == existing().sessionId
+        && incoming().testId == existing().testId
+        && incoming().studentId == existing().studentId
+        && incoming().updatedAt == request.time
+        && (
+          isAdmin() ||
+          (
+            existing().studentId == request.auth.uid
+            && existing().status == 'in_progress'
+            && incoming().diff(existing()).affectedKeys().hasOnly(['responsesByQuestionId', 'currentQuestionIndex', 'languageSelected', 'status', 'submittedAttemptId', 'updatedAt'])
+          )
+        );
+      allow delete: if isValidId(sessionId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
+    }
+
+    match /rich_test_attempts/{attemptId} {
+      allow get: if isValidId(attemptId) && (isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid));
+      allow list: if isAdmin() || (isSignedIn() && existing().studentId == request.auth.uid);
+      allow create: if isValidId(attemptId)
+        && isSignedIn()
+        && isValidRichTestAttempt(incoming())
+        && incoming().attemptId == attemptId
+        && (isAdmin() || incoming().studentId == request.auth.uid)
+        && incoming().submittedAt == request.time;
+      allow update: if isValidId(attemptId)
+        && isAdmin()
+        && isValidRichTestAttempt(incoming())
+        && incoming().attemptId == existing().attemptId
+        && incoming().testId == existing().testId
+        && incoming().studentId == existing().studentId
+        && incoming().submittedAt == existing().submittedAt;
+      allow delete: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
     }
   }
 }

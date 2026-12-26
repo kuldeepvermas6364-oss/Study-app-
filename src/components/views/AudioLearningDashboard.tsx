@@ -73,6 +73,7 @@ import {
   type CoordinatedAudioState,
 } from '../../shared/domain/audioManager.ts';
 import type { SpeechSegment } from '../../shared/domain/speechPreparation.ts';
+import { computeReadingProgressPercent } from '../../shared/domain/studyMaterials.ts';
 import {
   parseVoiceCommand,
   SUPPORTED_VOICE_COMMAND_EXAMPLES,
@@ -100,6 +101,7 @@ import type {
 import type {
   BookmarkResourceType,
   LearningActivityEvent,
+  LearningActivityType,
   RichStudentBookmark,
 } from '../../shared/types/student.ts';
 import { Button } from '../design-system/Button.tsx';
@@ -631,6 +633,49 @@ export function AudioLearningDashboard({
       }
     },
     [getFreshToken, bookmarks, subjects, chapters, onAnnounce]
+  );
+
+  const logAudioActivity = useCallback(
+    (params: {
+      activityType: LearningActivityType;
+      resourceId: string;
+      title: string;
+      subjectId?: string;
+      chapterId?: string;
+      pageNumber?: number;
+      durationSeconds?: number | null;
+      durationDeltaSeconds?: number | null;
+      completed?: boolean;
+      progressPercent?: number | null;
+    }) => {
+      if (!user) return;
+      const subName = subjects.find((s) => s.id === params.subjectId)?.name;
+      const ch = chapters.find((c) => c.id === params.chapterId);
+      getFreshToken()
+        .then((tok) =>
+          tok
+            ? recordStudentHistoryEvent(tok, {
+                mode: 'audio',
+                activityType: params.activityType,
+                resourceId: params.resourceId,
+                title: params.title,
+                subjectId: params.subjectId ?? '',
+                subjectName: subName,
+                chapterId: params.chapterId ?? '',
+                chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+                durationSeconds: params.durationSeconds,
+                durationDeltaSeconds: params.durationDeltaSeconds,
+                pageNumber: params.pageNumber,
+                completed: params.completed,
+                progressPercent: params.progressPercent,
+              }).then((r) => {
+                setHistoryEvents((prev) => [r.event, ...prev.filter((e) => e.id !== r.event.id)]);
+              })
+            : null
+        )
+        .catch(() => {});
+    },
+    [user, getFreshToken, subjects, chapters]
   );
 
   const handleOpenBookmarkInAudioMode = useCallback(
@@ -1240,6 +1285,19 @@ export function AudioLearningDashboard({
           audioStatus={audioState.status}
           activeAudioId={audioState.activeTrackId}
           onPageChange={(p) => setActivePdfPage(p)}
+          onStudyProgress={(info) => {
+            logAudioActivity({
+              activityType: 'pdf_viewed',
+              resourceId: pdfModalTarget.assetId,
+              title: pdfModalTarget.title,
+              subjectId: pdfModalTarget.subjectId,
+              chapterId: pdfModalTarget.chapterId,
+              pageNumber: info.pageNumber,
+              durationDeltaSeconds: info.durationDeltaSeconds,
+              progressPercent: computeReadingProgressPercent(info.pageNumber, info.totalPages),
+              completed: info.completed,
+            });
+          }}
           onStartAudio={(id, title, text, audioUrl, segs) =>
             trackAndStartAudio(id, title, text, audioUrl, 'pdf', pdfModalTarget.subjectId ?? '', pdfModalTarget.chapterId ?? '', segs)
           }
@@ -1959,12 +2017,31 @@ export function AudioLearningDashboard({
           publishedNotes={notes}
           chapters={chapters}
           subjects={subjects}
+          onNoteViewed={(note) =>
+            logAudioActivity({
+              activityType: 'note_opened',
+              resourceId: note.id,
+              title: note.title,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+            })
+          }
           onPreviewPdf={(note) => {
             if (!note.documentAssetId) return;
             setPdfModalTarget({
               assetId: note.documentAssetId,
               title: note.title,
               extractedOcrText: note.contentMarkdown,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+            });
+            logAudioActivity({
+              activityType: 'pdf_viewed',
+              resourceId: note.documentAssetId,
+              title: note.title,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+              pageNumber: 1,
             });
           }}
           onStartAudio={(id, title, text, segs, startIdx) => {
@@ -2047,7 +2124,7 @@ export function AudioLearningDashboard({
                     key={track.id}
                     type="button"
                     onClick={() =>
-                      onStartAudio(
+                      trackAndStartAudio(
                         track.id,
                         track.title,
                         track.textContent,
@@ -2095,6 +2172,14 @@ export function AudioLearningDashboard({
               chapterId: doc.chapterId,
               initialPage: 1,
             });
+            logAudioActivity({
+              activityType: 'pdf_viewed',
+              resourceId: doc.assetId,
+              title: doc.title,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              pageNumber: 1,
+            });
           }}
           onPreviewAsset={(asset) => {
             if (asset.kind === 'pdf') {
@@ -2105,9 +2190,24 @@ export function AudioLearningDashboard({
                 chapterId: asset.chapterId,
                 initialPage: 1,
               });
+              logAudioActivity({
+                activityType: 'pdf_viewed',
+                resourceId: asset.id,
+                title: asset.title || asset.fileName,
+                subjectId: asset.subjectId,
+                chapterId: asset.chapterId,
+                pageNumber: 1,
+              });
             }
           }}
-          onOpenNote={(_note) => {
+          onOpenNote={(note) => {
+            logAudioActivity({
+              activityType: 'note_opened',
+              resourceId: note.id,
+              title: note.title,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+            });
             navigateAudioTab('notes');
           }}
           onAskAiQuestion={(q) => {

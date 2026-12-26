@@ -76,6 +76,12 @@ export interface PdfReaderModalProps {
   audioStatus?: 'idle' | 'playing' | 'paused' | 'stopped';
   activeAudioId?: string | null;
   onPageChange?: (pageNumber: number, totalPages: number) => void;
+  onStudyProgress?: (info: {
+    pageNumber: number;
+    totalPages: number;
+    durationDeltaSeconds: number;
+    completed: boolean;
+  }) => void;
   onBookmarkPage?: (pageNumber: number) => void;
   onStartAudio?: (
     id: string,
@@ -133,6 +139,7 @@ function PdfReaderModalInner({
   audioStatus = 'idle',
   activeAudioId = null,
   onPageChange,
+  onStudyProgress,
   onBookmarkPage,
   onStartAudio,
   onPauseAudio,
@@ -158,6 +165,8 @@ function PdfReaderModalInner({
   initialPageRef.current = initialPage;
   const onPageChangeRef = useRef(onPageChange);
   onPageChangeRef.current = onPageChange;
+  const onStudyProgressRef = useRef(onStudyProgress);
+  onStudyProgressRef.current = onStudyProgress;
   const onCloseRef = useRef(onClose);
   onCloseRef.current = onClose;
   const [loading, setLoading] = useState(true);
@@ -196,6 +205,40 @@ function PdfReaderModalInner({
   const [timerRunning, setTimerRunning] = useState(false);
   const [timerAlert, setTimerAlert] = useState<string | null>(null);
   const timerEndAtRef = useRef<number | null>(null);
+  const pendingStudySecondsRef = useRef(0);
+  const currentPageRef = useRef(currentPage);
+  currentPageRef.current = currentPage;
+  const numPagesRef = useRef(numPages);
+  numPagesRef.current = numPages;
+
+  const flushStudyProgress = useCallback((force = false) => {
+    const delta = pendingStudySecondsRef.current;
+    if (delta <= 0 && !force) return;
+    pendingStudySecondsRef.current = 0;
+    const total = Math.max(1, numPagesRef.current);
+    const page = clampPdfPage(currentPageRef.current, total);
+    onStudyProgressRef.current?.({
+      pageNumber: page,
+      totalPages: total,
+      durationDeltaSeconds: delta,
+      completed: total > 0 && page >= total,
+    });
+  }, []);
+
+  useEffect(() => {
+    if (loading || error) return;
+    const id = window.setInterval(() => {
+      if (typeof document !== 'undefined' && document.hidden) return;
+      pendingStudySecondsRef.current += 1;
+      if (pendingStudySecondsRef.current >= 15) {
+        flushStudyProgress();
+      }
+    }, 1000);
+    return () => {
+      window.clearInterval(id);
+      flushStudyProgress();
+    };
+  }, [loading, error, flushStudyProgress]);
 
   useEffect(() => {
     setNotesMap(loadPdfPageNotes(assetId));
@@ -321,6 +364,7 @@ function PdfReaderModalInner({
   const handleSafeClose = useCallback(() => {
     if (closingRef.current) return;
     closingRef.current = true;
+    flushStudyProgress();
     try {
       if (renderTaskRef.current) {
         renderTaskRef.current.cancel();
@@ -341,7 +385,7 @@ function PdfReaderModalInner({
     } finally {
       closingRef.current = false;
     }
-  }, []);
+  }, [flushStudyProgress]);
 
   useEffect(() => {
     if (typeof document === 'undefined') return;
@@ -599,8 +643,11 @@ function PdfReaderModalInner({
   useEffect(() => {
     if (!loading && !error && numPages >= 1) {
       onPageChangeRef.current?.(currentPage, numPages);
+      if (pendingStudySecondsRef.current >= 3 || currentPage >= numPages) {
+        flushStudyProgress(currentPage >= numPages);
+      }
     }
-  }, [currentPage, numPages, loading, error]);
+  }, [currentPage, numPages, loading, error, flushStudyProgress]);
 
   const goToPage = useCallback(
     (target: number) => {

@@ -35,6 +35,7 @@ interface NotesReaderProps {
   bookmarkedNoteIds?: string[];
   initialNoteId?: string;
   onToggleNoteBookmark?: (note: StudyNote) => void;
+  onNoteViewed?: (note: StudyNote) => void;
   onPreviewPdf?: (note: StudyNote) => void;
   onAskAi?: (note: StudyNote) => void;
   onStartAudio: (
@@ -127,6 +128,7 @@ export function NotesReader({
   bookmarkedNoteIds = [],
   initialNoteId,
   onToggleNoteBookmark,
+  onNoteViewed,
   onPreviewPdf,
   onAskAi,
   onStartAudio,
@@ -141,6 +143,9 @@ export function NotesReader({
   const [selectedNoteId, setSelectedNoteId] = useState<string>(initialNoteId ?? '');
   const [showDetailOnMobile, setShowDetailOnMobile] = useState<boolean>(Boolean(initialNoteId));
   const splitContainerRef = useRef<HTMLDivElement | null>(null);
+  const lastLoggedNoteIdRef = useRef<string | null>(null);
+  const onNoteViewedRef = useRef(onNoteViewed);
+  onNoteViewedRef.current = onNoteViewed;
   const [pageIndex, setPageIndex] = useState(0);
   const [bookmarkedPages, setBookmarkedPages] = useState<number[]>([]);
   const [resumePageNumber, setResumePageNumber] = useState<number>(1);
@@ -150,8 +155,13 @@ export function NotesReader({
     if (initialNoteId) {
       setSelectedNoteId(initialNoteId);
       setShowDetailOnMobile(true);
+      const matched = publishedNotes.find((n) => n.id === initialNoteId);
+      if (matched && lastLoggedNoteIdRef.current !== matched.id) {
+        lastLoggedNoteIdRef.current = matched.id;
+        onNoteViewedRef.current?.(matched);
+      }
     }
-  }, [initialNoteId]);
+  }, [initialNoteId, publishedNotes]);
 
   const activePublishedNote =
     publishedNotes.find((n) => n.id === selectedNoteId) ?? publishedNotes[0] ?? null;
@@ -185,6 +195,10 @@ export function NotesReader({
   const handleOpenNoteDetail = (note: StudyNote) => {
     setSelectedNoteId(note.id);
     setShowDetailOnMobile(true);
+    if (lastLoggedNoteIdRef.current !== note.id) {
+      lastLoggedNoteIdRef.current = note.id;
+      onNoteViewedRef.current?.(note);
+    }
     onAnnounce(`Opened note ${note.title}.`, 'navigation');
     window.requestAnimationFrame(scrollPanelTop);
   };
@@ -197,6 +211,10 @@ export function NotesReader({
       return;
     }
     setShowDetailOnMobile(true);
+    if (lastLoggedNoteIdRef.current !== note.id) {
+      lastLoggedNoteIdRef.current = note.id;
+      onNoteViewedRef.current?.(note);
+    }
     onAnnounce(`Opened note ${note.title}.`, 'navigation');
     window.requestAnimationFrame(scrollPanelTop);
   };

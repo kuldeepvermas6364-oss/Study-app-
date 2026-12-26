@@ -3,6 +3,7 @@ import {
   ArrowRight,
   Bookmark,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
   ChevronRight,
   Eye,
@@ -31,6 +32,7 @@ import {
   fetchPyqRecords,
   fetchStreams,
   fetchStudentBookmarks,
+  fetchStudentHistory,
   recordStudentHistoryEvent,
   saveStudentProgress,
   type CurriculumContentResponse,
@@ -39,6 +41,7 @@ import {
 import type { SpeechSegment } from '../../shared/domain/speechPreparation.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import { formatCurriculumBreadcrumb } from '../../shared/domain/curriculum.ts';
+import { computeReadingProgressPercent } from '../../shared/domain/studyMaterials.ts';
 import type {
   AccessibilityPreferences,
   AudioSourceType,
@@ -172,6 +175,7 @@ export function NormalLearningDashboard({
   const [selectedNoteId, setSelectedNoteId] = useState<string>('');
   const [selectedSubjectId, setSelectedSubjectId] = useState<string | null>(null);
   const [expandedChapterId, setExpandedChapterId] = useState<string | null>(null);
+  const [completedChapterIds, setCompletedChapterIds] = useState<string[]>([]);
 
   useEffect(() => {
     setSelectedSubjectId(null);
@@ -253,12 +257,33 @@ export function NormalLearningDashboard({
     let active = true;
     if (!user) {
       setBookmarks([]);
+      setCompletedChapterIds([]);
       return;
     }
     getFreshToken()
-      .then((tok) => (tok ? fetchStudentBookmarks(tok) : null))
+      .then((tok) =>
+        tok
+          ? Promise.all([
+              fetchStudentBookmarks(tok),
+              fetchStudentHistory(tok).catch(() => ({ events: [] as LearningActivityEvent[] })),
+            ])
+          : null
+      )
       .then((res) => {
-        if (active && res) setBookmarks(res.bookmarks);
+        if (!active || !res) return;
+        setBookmarks(res[0].bookmarks);
+        const completed = Array.from(
+          new Set(
+            res[1].events
+              .filter(
+                (ev) =>
+                  ev.chapterId &&
+                  (ev.activityType === 'chapter_completed' || (ev.completed && ev.progressPercent === 100))
+              )
+              .map((ev) => ev.chapterId)
+          )
+        );
+        setCompletedChapterIds(completed);
       })
       .catch(() => {});
     return () => {
@@ -273,6 +298,8 @@ export function NormalLearningDashboard({
     subjectId?: string;
     chapterId?: string;
     pageNumber?: number;
+    durationSeconds?: number | null;
+    durationDeltaSeconds?: number | null;
     completed?: boolean;
     progressPercent?: number | null;
   }) => {
@@ -291,6 +318,8 @@ export function NormalLearningDashboard({
               subjectName: subName,
               chapterId: params.chapterId ?? '',
               chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+              durationSeconds: params.durationSeconds,
+              durationDeltaSeconds: params.durationDeltaSeconds,
               pageNumber: params.pageNumber,
               completed: params.completed,
               progressPercent: params.progressPercent,
@@ -536,6 +565,33 @@ export function NormalLearningDashboard({
               { pageNumber }
             )
           }
+          onStudyProgress={(info) => {
+            logNormalActivity({
+              activityType: 'pdf_viewed',
+              resourceId: previewPdf.assetId,
+              title: previewPdf.title,
+              subjectId: previewPdf.subjectId,
+              chapterId: previewPdf.chapterId,
+              pageNumber: info.pageNumber,
+              durationDeltaSeconds: info.durationDeltaSeconds,
+              progressPercent: computeReadingProgressPercent(info.pageNumber, info.totalPages),
+              completed: info.completed,
+            });
+            if (info.completed && user && previewPdf.subjectId && previewPdf.chapterId) {
+              getFreshToken()
+                .then((tok) =>
+                  tok
+                    ? saveStudentProgress(tok, {
+                        subjectId: previewPdf.subjectId!,
+                        chapterId: previewPdf.chapterId!,
+                        lastModeUsed: 'normal',
+                        completedNotesCount: 1,
+                      })
+                    : null
+                )
+                .catch(() => {});
+            }
+          }}
           ttsEnabled={prefs.ttsEnabled}
           audioStatus={audioState.status}
           activeAudioId={audioState.activeTrackId}
@@ -864,9 +920,24 @@ export function NormalLearningDashboard({
               chapterId: doc.chapterId,
               initialPage: doc.pageNumber ?? 1,
             });
+            logNormalActivity({
+              activityType: 'pdf_viewed',
+              resourceId: doc.assetId,
+              title: doc.title,
+              subjectId: doc.subjectId,
+              chapterId: doc.chapterId,
+              pageNumber: doc.pageNumber ?? 1,
+            });
           }}
           onOpenNote={(note) => {
             setSelectedNoteId(note.id);
+            logNormalActivity({
+              activityType: 'note_opened',
+              resourceId: note.id,
+              title: note.title,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+            });
             onSelectSection('notes');
             onAnnounce(`Opened note: ${note.title}`, 'navigation');
           }}
@@ -1097,7 +1168,17 @@ export function NormalLearningDashboard({
                             <button
                               type="button"
                               onClick={() => {
-                                setExpandedChapterId(isOpen ? null : ch.id);
+                                const nextOpen = !isOpen;
+                                setExpandedChapterId(nextOpen ? ch.id : null);
+                                if (nextOpen) {
+                                  logNormalActivity({
+                                    activityType: 'chapter_studied',
+                                    resourceId: ch.id,
+                                    title: `Ch ${ch.chapterNumber}: ${ch.title}`,
+                                    subjectId: activeSubject.id,
+                                    chapterId: ch.id,
+                                  });
+                                }
                                 onAnnounce(
                                   `${isOpen ? 'Collapsed' : 'Expanded'} Chapter ${ch.chapterNumber}: ${ch.title}.`,
                                   'navigation'
@@ -1229,13 +1310,16 @@ export function NormalLearningDashboard({
                                         key={aud.id}
                                         variant="audio"
                                         onClick={() =>
-                                          onStartAudio(
+                                          handleListenWithProgress(
                                             aud.id,
                                             aud.title,
                                             aud.transcriptText,
+                                            activeSubject.id,
+                                            ch.id,
                                             aud.audioAssetId
                                               ? `/api/files/${encodeURIComponent(aud.audioAssetId)}`
-                                              : undefined
+                                              : undefined,
+                                            'audio_lesson'
                                           )
                                         }
                                       >
@@ -1269,6 +1353,49 @@ export function NormalLearningDashboard({
                                   >
                                     <Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
                                     <span>Explain Chapter</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (!user) {
+                                        onAnnounce('Sign in from Profile to track chapter completion.', 'navigation');
+                                        onSelectSection('profile');
+                                        return;
+                                      }
+                                      if (!completedChapterIds.includes(ch.id)) {
+                                        setCompletedChapterIds((prev) => [...prev, ch.id]);
+                                      }
+                                      logNormalActivity({
+                                        activityType: 'chapter_completed',
+                                        resourceId: ch.id,
+                                        title: `Ch ${ch.chapterNumber}: ${ch.title}`,
+                                        subjectId: activeSubject.id,
+                                        chapterId: ch.id,
+                                        progressPercent: 100,
+                                        completed: true,
+                                      });
+                                      getFreshToken()
+                                        .then((tok) =>
+                                          tok
+                                            ? saveStudentProgress(tok, {
+                                                subjectId: activeSubject.id,
+                                                chapterId: ch.id,
+                                                lastModeUsed: 'normal',
+                                                completedNotesCount: 1,
+                                              })
+                                            : null
+                                        )
+                                        .catch(() => {});
+                                      onAnnounce(`Marked Chapter ${ch.chapterNumber}: ${ch.title} completed.`, 'navigation');
+                                    }}
+                                    className={`min-h-10 px-3 py-1.5 rounded-lg border text-xs font-semibold inline-flex items-center gap-1.5 cursor-pointer ${
+                                      completedChapterIds.includes(ch.id)
+                                        ? 'border-emerald-300 dark:border-emerald-700 bg-emerald-50 dark:bg-emerald-950/40 text-emerald-700 dark:text-emerald-300'
+                                        : 'border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-700 dark:text-slate-200'
+                                    }`}
+                                  >
+                                    <CheckCircle2 className="w-3.5 h-3.5" aria-hidden="true" />
+                                    <span>{completedChapterIds.includes(ch.id) ? 'Completed' : 'Mark Complete'}</span>
                                   </button>
                                   <button
                                     type="button"
@@ -1317,7 +1444,7 @@ export function NormalLearningDashboard({
                             </div>
                             <Button
                               variant="secondary"
-                              onClick={() =>
+                              onClick={() => {
                                 setPreviewPdf({
                                   assetId: doc.pdfAssetId,
                                   title: doc.title,
@@ -1326,8 +1453,15 @@ export function NormalLearningDashboard({
                                   ocrStatus: doc.ocrStatus,
                                   allowDownload: doc.allowDownload,
                                   subjectId: doc.subjectId,
-                                })
-                              }
+                                });
+                                logNormalActivity({
+                                  activityType: 'pdf_viewed',
+                                  resourceId: doc.pdfAssetId,
+                                  title: doc.title,
+                                  subjectId: doc.subjectId,
+                                  pageNumber: 1,
+                                });
+                              }}
                             >
                               <Eye className="w-4 h-4" aria-hidden="true" />
                               <span>Open</span>
@@ -1368,13 +1502,16 @@ export function NormalLearningDashboard({
                             key={aud.id}
                             variant="audio"
                             onClick={() =>
-                              onStartAudio(
+                              handleListenWithProgress(
                                 aud.id,
                                 aud.title,
                                 aud.transcriptText,
+                                activeSubject.id,
+                                '',
                                 aud.audioAssetId
                                   ? `/api/files/${encodeURIComponent(aud.audioAssetId)}`
-                                  : undefined
+                                  : undefined,
+                                'audio_lesson'
                               )
                             }
                           >
@@ -1521,6 +1658,15 @@ export function NormalLearningDashboard({
             onToggleNoteBookmark={(note) =>
               void handleToggleBookmark('note', note.id, note.title, note.subjectId, note.chapterId)
             }
+            onNoteViewed={(note) =>
+              logNormalActivity({
+                activityType: 'note_opened',
+                resourceId: note.id,
+                title: note.title,
+                subjectId: note.subjectId,
+                chapterId: note.chapterId,
+              })
+            }
             onPreviewPdf={handleOpenNotePdf}
             onAskAi={(note) => {
               setAiSubjectId(note.subjectId);
@@ -1599,10 +1745,25 @@ export function NormalLearningDashboard({
                 chapterId: asset.chapterId,
                 initialPage: 1,
               });
+              logNormalActivity({
+                activityType: 'pdf_viewed',
+                resourceId: asset.id,
+                title: asset.title || asset.fileName,
+                subjectId: asset.subjectId,
+                chapterId: asset.chapterId,
+                pageNumber: 1,
+              });
             }
           }}
           onOpenNote={(note) => {
             setSelectedNoteId(note.id);
+            logNormalActivity({
+              activityType: 'note_opened',
+              resourceId: note.id,
+              title: note.title,
+              subjectId: note.subjectId,
+              chapterId: note.chapterId,
+            });
             onSelectSection('notes');
             onAnnounce(`Opened note: ${note.title}`, 'navigation');
           }}

@@ -293,7 +293,7 @@
         "boardId": { "type": "string", "maxLength": 128 },
         "classLevel": { "type": "integer", "enum": [10, 12] },
         "streamId": { "type": "string", "maxLength": 128 },
-        "accountStatus": { "type": "string", "enum": ["active", "suspended"] },
+        "accountStatus": { "type": "string", "enum": ["active", "suspended", "inactive"] },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -467,11 +467,17 @@
       "properties": {
         "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
         "studentId": { "type": "string", "minLength": 1, "maxLength": 128 },
-        "resourceType": { "type": "string", "enum": ["note", "pyq", "paper", "audio", "pdf"] },
+        "resourceType": { "type": "string", "enum": ["note", "pyq", "paper", "audio", "video", "pdf", "pdf_page", "chapter", "topic", "explanation", "ai_explanation"] },
         "resourceId": { "type": "string", "minLength": 1, "maxLength": 128 },
         "title": { "type": "string", "minLength": 1, "maxLength": 240 },
         "subjectId": { "type": "string", "maxLength": 128 },
         "chapterId": { "type": "string", "maxLength": 128 },
+        "topicId": { "type": "string", "maxLength": 128 },
+        "pageNumber": { "type": "integer" },
+        "snippet": { "type": "string", "maxLength": 600 },
+        "subjectName": { "type": "string", "maxLength": 128 },
+        "chapterTitle": { "type": "string", "maxLength": 180 },
+        "referenceUrl": { "type": "string", "maxLength": 600 },
         "revisionFlag": { "type": "boolean" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -663,6 +669,132 @@
         "createdAt": { "type": "string", "format": "date-time" }
       },
       "required": ["id", "integrationId", "integrationName", "moduleId", "action", "actorUid", "actorEmail", "actorType", "outcome", "statusCode", "latencyMs", "summary", "istTimestamp", "createdAt"]
+    },
+    "StudentProfileExtension": {
+      "title": "StudentProfileExtension",
+      "description": "Per-student profile customizations including avatar URL/data URI, selected subjects, privacy settings, and notification preferences.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "photoUrl": { "type": ["string", "null"], "maxLength": 150000 },
+        "photoRemoved": { "type": "boolean" },
+        "username": { "type": ["string", "null"], "maxLength": 64 },
+        "dateOfBirth": { "type": ["string", "null"], "maxLength": 40 },
+        "academicSession": { "type": ["string", "null"], "maxLength": 40 },
+        "mediumOfEducation": { "type": ["string", "null"], "enum": ["hindi", "english", null] },
+        "targetExam": { "type": ["string", "null"], "maxLength": 120 },
+        "phoneNumber": { "type": ["string", "null"], "maxLength": 40 },
+        "selectedSubjectIds": { "type": "array" },
+        "preferredLanguage": { "type": "string", "enum": ["en", "hi"] },
+        "privacySettings": { "type": "object" },
+        "notificationPreferences": { "type": "object" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "selectedSubjectIds", "preferredLanguage", "privacySettings", "notificationPreferences", "updatedAt"]
+    },
+    "StudentRewardWallet": {
+      "title": "StudentRewardWallet",
+      "description": "Per-student daily check-in wallet, IST streak claim dates, and verified reward coin transactions.",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "coinBalance": { "type": "integer" },
+        "totalCoinsEarned": { "type": "integer" },
+        "claimedIstDates": { "type": "array" },
+        "usedIdempotencyKeys": { "type": "array" },
+        "transactions": { "type": "array" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "coinBalance", "totalCoinsEarned", "claimedIstDates", "usedIdempotencyKeys", "transactions", "updatedAt"]
+    },
+    "LearningHistoryEvent": {
+      "title": "LearningHistoryEvent",
+      "description": "Unified Normal and Audio study activity log entry for tracking study time, pages, notes, chapters, and streaks.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "mode": { "type": "string", "enum": ["normal", "audio"] },
+        "activityType": { "type": "string", "enum": ["note_opened", "pdf_viewed", "chapter_studied", "chapter_completed", "pyq_attempted", "test_completed", "audio_played", "audio_completed", "voice_reading"] },
+        "resourceId": { "type": "string", "minLength": 1, "maxLength": 160 },
+        "title": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "subjectId": { "type": "string", "maxLength": 128 },
+        "subjectName": { "type": ["string", "null"], "maxLength": 128 },
+        "chapterId": { "type": "string", "maxLength": 128 },
+        "chapterTitle": { "type": ["string", "null"], "maxLength": 160 },
+        "durationSeconds": { "type": ["integer", "null"] },
+        "progressPercent": { "type": ["integer", "null"] },
+        "audioPositionSeconds": { "type": ["integer", "null"] },
+        "pageNumber": { "type": ["integer", "null"] },
+        "completed": { "type": "boolean" },
+        "timestamp": { "type": "string", "format": "date-time" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "studentId", "mode", "activityType", "resourceId", "title", "subjectId", "chapterId", "completed", "timestamp", "createdAt", "updatedAt"]
+    },
+    "TestSession": {
+      "title": "TestSession",
+      "description": "Active or completed student test-taking session state with question ordering and saved draft answers.",
+      "type": "object",
+      "properties": {
+        "sessionId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "modeUsed": { "type": "string", "enum": ["normal", "audio"] },
+        "languageSelected": { "type": "string", "maxLength": 40 },
+        "startedAt": { "type": "string", "format": "date-time" },
+        "durationMinutes": { "type": "integer" },
+        "expiresAt": { "type": "string", "format": "date-time" },
+        "questionIdsOrder": { "type": "array" },
+        "optionOrdersByQuestionId": { "type": "object" },
+        "responsesByQuestionId": { "type": "object" },
+        "currentQuestionIndex": { "type": "integer" },
+        "status": { "type": "string", "enum": ["in_progress", "submitted", "expired"] },
+        "submittedAttemptId": { "type": ["string", "null"], "maxLength": 128 },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["sessionId", "testId", "testTitle", "studentId", "modeUsed", "languageSelected", "startedAt", "durationMinutes", "expiresAt", "questionIdsOrder", "optionOrdersByQuestionId", "responsesByQuestionId", "currentQuestionIndex", "status", "updatedAt"]
+    },
+    "RichTestAttempt": {
+      "title": "RichTestAttempt",
+      "description": "Detailed per-question test attempt and manual evaluation results.",
+      "type": "object",
+      "properties": {
+        "attemptId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "testTitle": { "type": "string", "minLength": 1, "maxLength": 240 },
+        "studentId": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "studentName": { "type": ["string", "null"], "maxLength": 160 },
+        "studentEmail": { "type": ["string", "null"], "maxLength": 254 },
+        "subjectId": { "type": ["string", "null"], "maxLength": 128 },
+        "chapterId": { "type": ["string", "null"], "maxLength": 128 },
+        "testType": { "type": ["string", "null"], "maxLength": 40 },
+        "modeUsed": { "type": "string", "enum": ["normal", "audio"] },
+        "languageSelected": { "type": ["string", "null"], "maxLength": 40 },
+        "startedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "submittedAt": { "type": "string", "format": "date-time" },
+        "timeTakenSeconds": { "type": "integer" },
+        "score": { "type": "integer" },
+        "obtainedMarksExact": { "type": "number" },
+        "totalMarks": { "type": "integer" },
+        "percentage": { "type": "integer" },
+        "accuracyPercentage": { "type": "number" },
+        "correctCount": { "type": "integer" },
+        "incorrectCount": { "type": "integer" },
+        "unansweredCount": { "type": "integer" },
+        "pendingEvaluationCount": { "type": "integer" },
+        "negativeMarksDeducted": { "type": "number" },
+        "evaluationStatus": { "type": "string", "maxLength": 40 },
+        "evaluatedByUid": { "type": ["string", "null"], "maxLength": 128 },
+        "evaluatedByEmail": { "type": ["string", "null"], "maxLength": 254 },
+        "evaluatedAt": { "type": ["string", "null"], "maxLength": 64 },
+        "reviewerSummaryNote": { "type": ["string", "null"], "maxLength": 600 },
+        "responses": { "type": "array" },
+        "results": { "type": "array" }
+      },
+      "required": ["attemptId", "testId", "testTitle", "studentId", "modeUsed", "submittedAt", "timeTakenSeconds", "score", "obtainedMarksExact", "totalMarks", "percentage", "accuracyPercentage", "correctCount", "incorrectCount", "unansweredCount", "pendingEvaluationCount", "negativeMarksDeducted", "evaluationStatus", "responses", "results"]
     }
   },
   "firestore": {
@@ -789,6 +921,26 @@
     "/integration_activity_logs/{logId}": {
       "schema": { "$ref": "#/entities/IntegrationActivityLog" },
       "description": "Immutable secret-redacted audit trail for integration API actions."
+    },
+    "/student_extensions/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentProfileExtension" },
+      "description": "Per-student profile customizations, avatar photoUrl, selected subjects, privacy and notification settings."
+    },
+    "/student_rewards/{studentId}": {
+      "schema": { "$ref": "#/entities/StudentRewardWallet" },
+      "description": "Per-student daily check-in reward wallet, IST claim dates, and coin transactions."
+    },
+    "/learning_history/{eventId}": {
+      "schema": { "$ref": "#/entities/LearningHistoryEvent" },
+      "description": "Unified learning activity history events tracking study time, pages, notes, chapters, and streaks."
+    },
+    "/test_sessions/{sessionId}": {
+      "schema": { "$ref": "#/entities/TestSession" },
+      "description": "Student practice test sessions with saved responses and status locking."
+    },
+    "/rich_test_attempts/{attemptId}": {
+      "schema": { "$ref": "#/entities/RichTestAttempt" },
+      "description": "Detailed per-question test attempt breakdown and reviewer evaluation records."
     }
   }
 }

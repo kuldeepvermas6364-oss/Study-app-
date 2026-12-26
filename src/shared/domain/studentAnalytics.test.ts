@@ -43,6 +43,15 @@ test('computeHonestLearningStreak returns null when no timestamps exist and trac
 
   const stale = ['2026-07-01T10:00:00.000Z'];
   assert.equal(computeHonestLearningStreak(stale, nowMs), 0);
+
+  // IST (+330) midnight boundary check:
+  // 2026-07-10T19:00:00Z is 2026-07-11 00:30 IST, while 2026-07-10T14:00:00Z is 2026-07-10 19:30 IST
+  const istNowMs = Date.UTC(2026, 6, 10, 20, 0, 0); // 2026-07-11 01:30 IST
+  const istConsecutive = [
+    '2026-07-10T19:00:00.000Z', // July 11 IST
+    '2026-07-10T14:00:00.000Z', // July 10 IST
+  ];
+  assert.equal(computeHonestLearningStreak(istConsecutive, istNowMs, { utcOffsetMinutes: 330 }), 2);
 });
 
 test('computeStudentDashboardMetrics distinguishes unavailable breakdown & zero progress from real values', () => {

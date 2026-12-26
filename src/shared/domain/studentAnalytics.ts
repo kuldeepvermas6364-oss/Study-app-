@@ -27,6 +27,7 @@ export const ALLOWED_BOOKMARK_TYPES: readonly BookmarkResourceType[] = [
   'pyq',
   'paper',
   'audio',
+  'video',
   'pdf',
   'pdf_page',
   'chapter',
@@ -35,12 +36,9 @@ export const ALLOWED_BOOKMARK_TYPES: readonly BookmarkResourceType[] = [
   'ai_explanation',
 ] as const;
 
-export const FIRESTORE_NATIVE_BOOKMARK_TYPES = new Set<BookmarkResourceType>([
-  'note',
-  'pyq',
-  'paper',
-  'audio',
-]);
+export const FIRESTORE_NATIVE_BOOKMARK_TYPES = new Set<BookmarkResourceType>(
+  ALLOWED_BOOKMARK_TYPES
+);
 
 /**
  * Class 10 must never carry Class 12 stream identifiers (Science / Arts / Commerce / Music).
@@ -154,32 +152,37 @@ export function filterLearningHistory(
     .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''));
 }
 
-function toUtcDayKey(iso: string): string | null {
+function toShiftedDayKey(iso: string, utcOffsetMinutes: number = 0): string | null {
   if (!iso) return null;
   const ms = Date.parse(iso);
   if (!Number.isFinite(ms)) return null;
-  return new Date(ms).toISOString().slice(0, 10);
+  return new Date(ms + utcOffsetMinutes * 60_000).toISOString().slice(0, 10);
 }
 
 /**
- * Computes honest consecutive learning days ending today or yesterday in UTC.
+ * Computes honest consecutive learning days ending today or yesterday in the target timezone (default UTC; pass 330 for IST).
  * Returns null if no reliable activity timestamps exist yet.
  */
 export function computeHonestLearningStreak(
   timestamps: string[],
-  referenceNowMs: number = Date.now()
+  referenceNowMs: number = Date.now(),
+  options?: { utcOffsetMinutes?: number }
 ): number | null {
+  const offsetMin = Number.isFinite(options?.utcOffsetMinutes)
+    ? Math.round(Number(options?.utcOffsetMinutes))
+    : 0;
   const dayKeys = new Set<string>();
   for (const ts of timestamps) {
-    const key = toUtcDayKey(ts);
+    const key = toShiftedDayKey(ts, offsetMin);
     if (key) dayKeys.add(key);
   }
   if (dayKeys.size === 0) return null;
 
+  const shiftedNow = new Date(referenceNowMs + offsetMin * 60_000);
   const todayMs = Date.UTC(
-    new Date(referenceNowMs).getUTCFullYear(),
-    new Date(referenceNowMs).getUTCMonth(),
-    new Date(referenceNowMs).getUTCDate()
+    shiftedNow.getUTCFullYear(),
+    shiftedNow.getUTCMonth(),
+    shiftedNow.getUTCDate()
   );
   const oneDayMs = 86_400_000;
   const todayKey = new Date(todayMs).toISOString().slice(0, 10);
@@ -209,6 +212,7 @@ export function computeStudentDashboardMetrics(params: {
   publishedSubjects: Subject[];
   publishedChapters: Chapter[];
   nowMs?: number;
+  utcOffsetMinutes?: number;
 }): StudentDashboardMetrics {
   const {
     progressRecords,
@@ -217,6 +221,7 @@ export function computeStudentDashboardMetrics(params: {
     publishedSubjects,
     publishedChapters,
     nowMs = Date.now(),
+    utcOffsetMinutes = 0,
   } = params;
 
   const completedChapterIds = new Set<string>();
@@ -305,7 +310,9 @@ export function computeStudentDashboardMetrics(params: {
     ...historyEvents.map((e) => e.timestamp),
     ...attempts.map((a) => a.submittedAt),
   ].filter(Boolean);
-  const learningStreakDays = computeHonestLearningStreak(allTimestamps, nowMs);
+  const learningStreakDays = computeHonestLearningStreak(allTimestamps, nowMs, {
+    utcOffsetMinutes,
+  });
 
   const sortedHistory = [...historyEvents].sort((a, b) =>
     (b.timestamp || '').localeCompare(a.timestamp || '')
@@ -426,8 +433,9 @@ export function evaluateStudentAchievements(params: {
   metrics: StudentDashboardMetrics;
   historyEvents: LearningActivityEvent[];
   attempts: TestAttempt[];
+  utcOffsetMinutes?: number;
 }): StudentAchievement[] {
-  const { metrics, historyEvents, attempts } = params;
+  const { metrics, historyEvents, attempts, utcOffsetMinutes = 0 } = params;
 
   const chapterCompletedEvents = [...historyEvents]
     .filter(
@@ -460,11 +468,11 @@ export function evaluateStudentAchievements(params: {
 
   const distinctStudyDays = new Set<string>();
   for (const ev of historyEvents) {
-    const dk = toUtcDayKey(ev.timestamp);
+    const dk = toShiftedDayKey(ev.timestamp, utcOffsetMinutes);
     if (dk) distinctStudyDays.add(dk);
   }
   for (const att of attempts) {
-    const dk = toUtcDayKey(att.submittedAt);
+    const dk = toShiftedDayKey(att.submittedAt, utcOffsetMinutes);
     if (dk) distinctStudyDays.add(dk);
   }
 

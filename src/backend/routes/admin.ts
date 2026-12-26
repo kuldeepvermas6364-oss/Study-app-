@@ -122,9 +122,9 @@ import {
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
 import {
-  getRichAttemptById,
-  listRichAttemptsForTest,
-  saveRichAttemptEvaluation,
+  getRichAttemptByIdAsync,
+  listRichAttemptsForTestAsync,
+  saveRichAttemptEvaluationAsync,
 } from '../services/testSessionStore.ts';
 import {
   getAggregatedAiUsageStats,
@@ -144,7 +144,7 @@ import {
 } from '../services/aiTeacherService.ts';
 import { generateAdminMcqsWithSearch } from '../services/adminMcqGenerator.ts';
 import { getDuckDuckGoStatus, testDuckDuckGoConnection } from '../services/duckduckgoService.ts';
-import { getAllExtendedHistoryEventsForAdminAggregates } from '../services/studentProfileStore.ts';
+import { listAllExtendedHistoryEventsForAdminAsync } from '../services/studentProfileStore.ts';
 import type { AiContentReviewStatus } from '../../shared/types/ai.ts';
 import {
   createAnnouncementAsAdmin,
@@ -3050,7 +3050,7 @@ adminRouter.get(
       ),
     ]);
 
-    const historyEvents = getAllExtendedHistoryEventsForAdminAggregates();
+    const historyEvents = await listAllExtendedHistoryEventsForAdminAsync(token);
     const report = computeAdminAggregateStudentReport({
       students,
       progressRecords: progress,
@@ -4697,18 +4697,19 @@ adminRouter.get(
       return;
     }
     const token = req.adminContext!.bearerToken;
-    const [allAttempts, students] = await Promise.all([
+    const [allAttempts, students, richList] = await Promise.all([
       firestoreListCollection<TestAttempt>('test_attempts', token),
       firestoreListCollection<StudentAccountRecord>('students', token).catch(() => [] as StudentAccountRecord[]),
+      listRichAttemptsForTestAsync(testId, token),
     ]);
     const studentMap = new Map(students.map((s) => [s.uid, s]));
-    const richMap = new Map(listRichAttemptsForTest(testId).map((r) => [r.attemptId, r]));
+    const richMap = new Map(richList.map((r) => [r.attemptId, r]));
 
     const filtered = allAttempts
       .filter((a) => a.testId === testId)
       .map((a) => {
         const stu = studentMap.get(a.studentId);
-        const rich = richMap.get(a.id) ?? getRichAttemptById(a.id) ?? undefined;
+        const rich = richMap.get(a.id) ?? undefined;
         return {
           ...a,
           studentName: rich?.studentName ?? stu?.fullName ?? a.studentId,
@@ -4736,12 +4737,10 @@ adminRouter.patch(
     }
 
     const ctx = req.adminContext!;
-    const existingRich = getRichAttemptById(attemptId);
-    const firestoreAttempt = await firestoreGetDocument<TestAttempt>(
-      'test_attempts',
-      attemptId,
-      ctx.bearerToken
-    );
+    const [existingRich, firestoreAttempt] = await Promise.all([
+      getRichAttemptByIdAsync(attemptId, ctx.bearerToken),
+      firestoreGetDocument<TestAttempt>('test_attempts', attemptId, ctx.bearerToken),
+    ]);
 
     if (!firestoreAttempt && !existingRich) {
       res.status(404).json({ error: 'Test attempt not found.' });
@@ -4809,7 +4808,7 @@ adminRouter.patch(
         reviewerSummaryNote,
         results: updatedResults,
       };
-      saveRichAttemptEvaluation(updatedRich);
+      await saveRichAttemptEvaluationAsync(updatedRich, ctx.bearerToken);
     }
 
     let firestoreSynced = false;

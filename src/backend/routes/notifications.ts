@@ -9,7 +9,7 @@ import type { NotificationCategory } from '../../shared/types/notifications.ts';
 import { ALL_NOTIFICATION_CATEGORIES } from '../../shared/domain/notifications.ts';
 import { requireStudentAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
 import { firestoreGetDocument } from '../services/firestoreRest.ts';
-import { getStudentExtension } from '../services/studentProfileStore.ts';
+import { syncStudentProfileExtensionFromFirestore } from '../services/studentProfileStore.ts';
 import {
   clearStudentNotificationInbox,
   createStudentReminder,
@@ -56,7 +56,7 @@ async function loadStudentScope(uid: string, bearerToken: string) {
   } catch {
     profile = null;
   }
-  const ext = getStudentExtension(uid);
+  const ext = await syncStudentProfileExtensionFromFirestore(uid, bearerToken);
   return {
     boardId: profile?.boardId,
     classLevel: profile?.classLevel,

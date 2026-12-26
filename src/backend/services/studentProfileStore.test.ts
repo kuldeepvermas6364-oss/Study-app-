@@ -7,6 +7,7 @@ import {
   getStudentExtension,
   listExtendedBookmarks,
   listStudentHistoryEvents,
+  mergeStudentProfileWithExtension,
   recordStudentHistoryEvent,
   updateStudentExtension,
   upsertExtendedBookmark,
@@ -114,4 +115,84 @@ test('studentProfileStore prevents duplicate bookmarks and blocks cross-UID dele
   // Student A can delete own bookmark
   assert.equal(deleteExtendedBookmark(uidA, first.bookmark.id), true);
   assert.equal(listExtendedBookmarks(uidA).length, 1);
+});
+
+test('studentProfileStore preserves custom photoUrl across profile edits and honors explicit photo removal', () => {
+  __resetStudentProfileStoreForTests();
+
+  const uid = 'stu-photo-1';
+  const baseAccount = {
+    uid,
+    fullName: 'Riya Verma',
+    email: 'riya@example.com',
+    preferredMode: 'normal' as const,
+    boardId: 'board-cbse',
+    classLevel: 12 as const,
+    streamId: 'board-cbse-12-science',
+    accountStatus: 'active' as const,
+    createdAt: '2026-07-01T00:00:00.000Z',
+    updatedAt: '2026-07-01T00:00:00.000Z',
+  };
+
+  // Upload custom data URL photo
+  const customAvatar = 'data:image/jpeg;base64,/9j/4AAQSkZJRgABAQAAAQABAAD/';
+  updateStudentExtension(uid, { photoUrl: customAvatar });
+  assert.equal(
+    mergeStudentProfileWithExtension(baseAccount, 'https://google.com/default-avatar.jpg').photoUrl,
+    customAvatar
+  );
+
+  // Updating other profile fields with photoUrl omitted preserves custom photo
+  updateStudentExtension(uid, { username: 'riya_v', targetExam: 'NEET 2027' });
+  assert.equal(
+    mergeStudentProfileWithExtension(baseAccount, 'https://google.com/default-avatar.jpg').photoUrl,
+    customAvatar
+  );
+
+  // Explicit removal (photoUrl: null) suppresses Google fallback
+  updateStudentExtension(uid, { photoUrl: null });
+  assert.equal(
+    mergeStudentProfileWithExtension(baseAccount, 'https://google.com/default-avatar.jpg').photoUrl,
+    null
+  );
+});
+
+test('studentProfileStore accumulates durationDeltaSeconds within a 10-minute session even after other events', () => {
+  __resetStudentProfileStoreForTests();
+
+  const uid = 'stu-timer-1';
+  recordStudentHistoryEvent(uid, {
+    mode: 'normal',
+    activityType: 'pdf_viewed',
+    resourceId: 'pdf-physics-ch1',
+    title: 'Physics Ch 1',
+    durationDeltaSeconds: 15,
+    pageNumber: 1,
+    timestamp: '2026-07-10T10:00:00.000Z',
+  });
+
+  // Interleaved note view does not split the recent PDF session
+  recordStudentHistoryEvent(uid, {
+    mode: 'normal',
+    activityType: 'note_opened',
+    resourceId: 'note-1',
+    title: 'Quick Formula Note',
+    timestamp: '2026-07-10T10:01:00.000Z',
+  });
+
+  recordStudentHistoryEvent(uid, {
+    mode: 'normal',
+    activityType: 'pdf_viewed',
+    resourceId: 'pdf-physics-ch1',
+    title: 'Physics Ch 1',
+    durationDeltaSeconds: 20,
+    pageNumber: 2,
+    timestamp: '2026-07-10T10:02:00.000Z',
+  });
+
+  const events = listStudentHistoryEvents(uid);
+  assert.equal(events.length, 2);
+  const pdfEvent = events.find((e) => e.resourceId === 'pdf-physics-ch1');
+  assert.equal(pdfEvent?.durationSeconds, 35);
+  assert.equal(pdfEvent?.pageNumber, 2);
 });

@@ -66,7 +66,7 @@ import {
   firestoreQueryPublished,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
-import { getStudentExtension } from '../services/studentProfileStore.ts';
+import { syncStudentProfileExtensionFromFirestore } from '../services/studentProfileStore.ts';
 
 export const aiRouter = Router();
 
@@ -451,7 +451,7 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
     .map((b) => b.title)
     .join(', ');
 
-  const studentExt = getStudentExtension(id.uid);
+  const studentExt = await syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken);
   const selectedSubjNames = studentExt.selectedSubjectIds
     .map((sid) => subjects.find((s) => s.id === sid)?.name || sid)
     .filter(Boolean)

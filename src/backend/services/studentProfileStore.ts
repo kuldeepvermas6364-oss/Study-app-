@@ -32,9 +32,18 @@ import {
 import type { StudentNotificationPreferences } from '../../shared/types/notifications.ts';
 import { createDefaultNotificationPreferences } from '../../shared/domain/notifications.ts';
 
+import {
+  firestoreCommitDocument,
+  firestoreDeleteDocument,
+  firestoreGetDocument,
+  firestoreListCollection,
+  getFirebaseConfig,
+} from './firestoreRest.ts';
+
 export interface StudentProfileExtensionRecord {
   uid: string;
   photoUrl?: string | null;
+  photoRemoved?: boolean;
   username?: string | null;
   dateOfBirth?: string | null;
   academicSession?: string | null;
@@ -47,6 +56,8 @@ export interface StudentProfileExtensionRecord {
   notificationPreferences: StudentNotificationPreferences;
   updatedAt: string;
 }
+
+type PersistedLearningEvent = LearningActivityEvent & { createdAt?: string };
 
 interface PersistedStudentProfileStore {
   extensionsByUid: Record<string, StudentProfileExtensionRecord>;
@@ -104,13 +115,15 @@ export function __resetStudentProfileStoreForTests(customPath?: string) {
   state.extendedBookmarksByUid = {};
 }
 
-export function getStudentExtension(uid: string): StudentProfileExtensionRecord {
-  ensureLoaded();
-  const existing = state.extensionsByUid[uid];
+function normalizeExtensionRecord(
+  uid: string,
+  existing?: Partial<StudentProfileExtensionRecord> | null
+): StudentProfileExtensionRecord {
   if (!existing) {
     return {
       uid,
       photoUrl: null,
+      photoRemoved: false,
       username: null,
       dateOfBirth: null,
       academicSession: null,
@@ -127,6 +140,7 @@ export function getStudentExtension(uid: string): StudentProfileExtensionRecord 
   return {
     uid,
     photoUrl: existing.photoUrl ?? null,
+    photoRemoved: Boolean(existing.photoRemoved),
     username: existing.username ?? null,
     dateOfBirth: existing.dateOfBirth ?? null,
     academicSession: existing.academicSession ?? null,
@@ -152,11 +166,16 @@ export function getStudentExtension(uid: string): StudentProfileExtensionRecord 
           ? 'admins_only'
           : 'private',
     },
-      notificationPreferences:
-        existing.notificationPreferences ?? createDefaultNotificationPreferences(),
-      updatedAt: existing.updatedAt,
-    };
-  }
+    notificationPreferences:
+      existing.notificationPreferences ?? createDefaultNotificationPreferences(),
+    updatedAt: existing.updatedAt || new Date().toISOString(),
+  };
+}
+
+export function getStudentExtension(uid: string): StudentProfileExtensionRecord {
+  ensureLoaded();
+  return normalizeExtensionRecord(uid, state.extensionsByUid[uid]);
+}
 
 export function updateStudentExtension(
   uid: string,
@@ -218,13 +237,24 @@ export function updateStudentExtension(
       }
     : current.notificationPreferences;
 
+  const isExplicitPhotoClear = patch.photoUrl === null;
+  const validPhotoString =
+    typeof patch.photoUrl === 'string' &&
+    (/^https?:\/\//i.test(patch.photoUrl) || /^data:image\/(jpeg|png|webp|gif);base64,/i.test(patch.photoUrl))
+      ? patch.photoUrl.slice(0, 150_000)
+      : null;
+
   const nextPhotoUrl =
     patch.photoUrl !== undefined
-      ? typeof patch.photoUrl === 'string' &&
-        (/^https?:\/\//i.test(patch.photoUrl) || /^data:image\/(jpeg|png|webp|gif);base64,/i.test(patch.photoUrl))
-        ? patch.photoUrl.slice(0, 100_000)
-        : null
+      ? validPhotoString
       : current.photoUrl ?? null;
+
+  const nextPhotoRemoved =
+    isExplicitPhotoClear
+      ? true
+      : validPhotoString
+        ? false
+        : Boolean(current.photoRemoved);
 
   const nextUsername =
     patch.username !== undefined
@@ -271,6 +301,7 @@ export function updateStudentExtension(
   const updated: StudentProfileExtensionRecord = {
     uid,
     photoUrl: nextPhotoUrl,
+    photoRemoved: nextPhotoRemoved,
     username: nextUsername,
     dateOfBirth: nextDob,
     academicSession: nextSession,
@@ -294,9 +325,10 @@ export function mergeStudentProfileWithExtension(
   tokenPhotoUrl?: string | null
 ): ExtendedStudentProfile {
   const ext = getStudentExtension(base.uid);
+  const resolvedPhotoUrl = ext.photoRemoved && !ext.photoUrl ? null : ext.photoUrl || tokenPhotoUrl || null;
   return {
     ...base,
-    photoUrl: ext.photoUrl || tokenPhotoUrl || null,
+    photoUrl: resolvedPhotoUrl,
     username: ext.username,
     dateOfBirth: ext.dateOfBirth,
     academicSession: ext.academicSession,
@@ -328,6 +360,7 @@ export function recordStudentHistoryEvent(
     chapterId?: string;
     chapterTitle?: string;
     durationSeconds?: number | null;
+    durationDeltaSeconds?: number | null;
     progressPercent?: number | null;
     audioPositionSeconds?: number;
     pageNumber?: number;
@@ -347,31 +380,40 @@ export function recordStudentHistoryEvent(
     typeof input.durationSeconds === 'number' && Number.isFinite(input.durationSeconds)
       ? Math.max(0, Math.min(36000, Math.round(input.durationSeconds)))
       : null;
+  const clampedDelta =
+    typeof input.durationDeltaSeconds === 'number' && Number.isFinite(input.durationDeltaSeconds)
+      ? Math.max(0, Math.min(36000, Math.round(input.durationDeltaSeconds)))
+      : null;
   const clampedProgress =
     typeof input.progressPercent === 'number' && Number.isFinite(input.progressPercent)
       ? Math.max(0, Math.min(100, Math.round(input.progressPercent)))
       : null;
 
   // Update most recent matching in-progress session on same resource/type/mode within 10 minutes
-  const latestSame = currentList[0];
-  if (
-    latestSame &&
-    latestSame.resourceId === normalizedResourceId &&
-    latestSame.activityType === input.activityType &&
-    latestSame.mode === input.mode &&
-    Math.abs(Date.parse(nowIso) - Date.parse(latestSame.timestamp)) < 10 * 60 * 1000
-  ) {
-    const updatedEvent: LearningActivityEvent = {
+  const matchIdx = currentList.findIndex(
+    (item) =>
+      item.resourceId === normalizedResourceId &&
+      item.activityType === input.activityType &&
+      item.mode === input.mode &&
+      Math.abs(Date.parse(nowIso) - Date.parse(item.timestamp)) < 10 * 60 * 1000
+  );
+
+  if (matchIdx >= 0) {
+    const latestSame = currentList[matchIdx];
+    const nextDuration =
+      clampedDelta !== null
+        ? Math.min(36000, (latestSame.durationSeconds ?? 0) + clampedDelta)
+        : clampedDuration !== null
+          ? Math.max(latestSame.durationSeconds ?? 0, clampedDuration)
+          : latestSame.durationSeconds;
+    const updatedEvent: PersistedLearningEvent = {
       ...latestSame,
       title: normalizedTitle || latestSame.title,
       subjectId: (input.subjectId ?? latestSame.subjectId).slice(0, 128),
       subjectName: input.subjectName?.slice(0, 128) ?? latestSame.subjectName,
       chapterId: (input.chapterId ?? latestSame.chapterId).slice(0, 128),
       chapterTitle: input.chapterTitle?.slice(0, 160) ?? latestSame.chapterTitle,
-      durationSeconds:
-        clampedDuration !== null
-          ? Math.max(latestSame.durationSeconds ?? 0, clampedDuration)
-          : latestSame.durationSeconds,
+      durationSeconds: nextDuration,
       progressPercent:
         clampedProgress !== null ? clampedProgress : latestSame.progressPercent,
       audioPositionSeconds:
@@ -385,12 +427,17 @@ export function recordStudentHistoryEvent(
       completed: Boolean(input.completed || latestSame.completed),
       timestamp: nowIso,
     };
-    state.historyByUid[uid] = [updatedEvent, ...currentList.slice(1)];
+    const nextList = [
+      updatedEvent,
+      ...currentList.slice(0, matchIdx),
+      ...currentList.slice(matchIdx + 1),
+    ];
+    state.historyByUid[uid] = nextList;
     flushToDisk();
     return updatedEvent;
   }
 
-  const created: LearningActivityEvent = {
+  const created: PersistedLearningEvent = {
     id: createSafeId('act', uid.slice(0, 10)),
     studentId: uid,
     mode: input.mode === 'audio' ? 'audio' : 'normal',
@@ -401,7 +448,7 @@ export function recordStudentHistoryEvent(
     subjectName: input.subjectName?.slice(0, 128),
     chapterId: (input.chapterId ?? '').slice(0, 128),
     chapterTitle: input.chapterTitle?.slice(0, 160),
-    durationSeconds: clampedDuration,
+    durationSeconds: clampedDelta !== null ? clampedDelta : clampedDuration,
     progressPercent: clampedProgress,
     audioPositionSeconds:
       typeof input.audioPositionSeconds === 'number'
@@ -522,4 +569,289 @@ export function getAllExtendedHistoryEventsForAdminAggregates(): LearningActivit
     }
     return events;
   });
+}
+
+function canUseFirestore(bearerToken?: string): bearerToken is string {
+  return Boolean(bearerToken && getFirebaseConfig());
+}
+
+export async function syncStudentProfileExtensionFromFirestore(
+  uid: string,
+  bearerToken?: string
+): Promise<StudentProfileExtensionRecord> {
+  ensureLoaded();
+  if (!canUseFirestore(bearerToken)) {
+    return getStudentExtension(uid);
+  }
+  try {
+    const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
+      'student_extensions',
+      uid,
+      bearerToken
+    );
+    if (remote) {
+      const normalized = normalizeExtensionRecord(uid, remote);
+      state.extensionsByUid[uid] = normalized;
+      flushToDisk();
+      return normalized;
+    }
+  } catch {
+    // Fall back to local cache if Firestore read fails transiently
+  }
+  return getStudentExtension(uid);
+}
+
+export async function updateStudentExtensionAsync(
+  uid: string,
+  patch: Parameters<typeof updateStudentExtension>[1],
+  bearerToken?: string
+): Promise<StudentProfileExtensionRecord> {
+  ensureLoaded();
+  let existsRemote = false;
+  if (canUseFirestore(bearerToken)) {
+    try {
+      const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
+        'student_extensions',
+        uid,
+        bearerToken
+      );
+      if (remote) {
+        existsRemote = true;
+        state.extensionsByUid[uid] = normalizeExtensionRecord(uid, remote);
+      }
+    } catch {
+      // Keep local cache if read fails
+    }
+  }
+
+  const updated = updateStudentExtension(uid, patch);
+  if (!canUseFirestore(bearerToken)) {
+    return updated;
+  }
+
+  const commitPayload: Record<string, unknown> = {
+    uid: updated.uid,
+    photoUrl: updated.photoUrl ?? null,
+    photoRemoved: Boolean(updated.photoRemoved),
+    username: updated.username ?? null,
+    dateOfBirth: updated.dateOfBirth ?? null,
+    academicSession: updated.academicSession ?? null,
+    mediumOfEducation: updated.mediumOfEducation ?? null,
+    targetExam: updated.targetExam ?? null,
+    phoneNumber: updated.phoneNumber ?? null,
+    selectedSubjectIds: updated.selectedSubjectIds,
+    preferredLanguage: updated.preferredLanguage,
+    privacySettings: updated.privacySettings,
+    notificationPreferences: updated.notificationPreferences,
+  };
+
+  try {
+    await firestoreCommitDocument({
+      collectionName: 'student_extensions',
+      docId: uid,
+      isCreate: !existsRemote,
+      includeUpdatedAtServerTime: true,
+      bearerToken,
+      data: commitPayload,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('409') || msg.includes('ALREADY_EXISTS') || msg.includes('FAILED_PRECONDITION')) {
+      await firestoreCommitDocument({
+        collectionName: 'student_extensions',
+        docId: uid,
+        isCreate: existsRemote,
+        includeUpdatedAtServerTime: true,
+        bearerToken,
+        data: commitPayload,
+      });
+    } else {
+      throw err;
+    }
+  }
+
+  return updated;
+}
+
+export async function listStudentHistoryEventsAsync(
+  uid: string,
+  bearerToken?: string
+): Promise<LearningActivityEvent[]> {
+  ensureLoaded();
+  if (!canUseFirestore(bearerToken)) {
+    return listStudentHistoryEvents(uid);
+  }
+  try {
+    const remote = await firestoreListCollection<PersistedLearningEvent>(
+      'learning_history',
+      bearerToken,
+      { where: { fieldPath: 'studentId', value: uid }, limit: 300 }
+    );
+    const byId = new Map<string, PersistedLearningEvent>();
+    for (const ev of state.historyByUid[uid] ?? []) {
+      byId.set(ev.id, ev);
+    }
+    for (const ev of remote) {
+      if (ev && ev.id && ev.studentId === uid) {
+        const existing = byId.get(ev.id);
+        if (!existing || (ev.timestamp || '') >= (existing.timestamp || '')) {
+          byId.set(ev.id, ev);
+        }
+      }
+    }
+    const merged = Array.from(byId.values())
+      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+      .slice(0, 300);
+    state.historyByUid[uid] = merged;
+    flushToDisk();
+    return merged;
+  } catch {
+    return listStudentHistoryEvents(uid);
+  }
+}
+
+export async function recordStudentHistoryEventAsync(
+  uid: string,
+  input: Parameters<typeof recordStudentHistoryEvent>[1],
+  bearerToken?: string
+): Promise<LearningActivityEvent> {
+  ensureLoaded();
+  if (canUseFirestore(bearerToken) && (!state.historyByUid[uid] || state.historyByUid[uid].length === 0)) {
+    await listStudentHistoryEventsAsync(uid, bearerToken);
+  }
+
+  const prevIds = new Set((state.historyByUid[uid] ?? []).map((e) => e.id));
+  const event = recordStudentHistoryEvent(uid, input) as PersistedLearningEvent;
+  if (!canUseFirestore(bearerToken)) {
+    return event;
+  }
+
+  let isCreate = !prevIds.has(event.id);
+  let existingCreatedAt = event.createdAt;
+  if (!isCreate && !existingCreatedAt) {
+    try {
+      const existingRemote = await firestoreGetDocument<PersistedLearningEvent>(
+        'learning_history',
+        event.id,
+        bearerToken
+      );
+      if (existingRemote) {
+        existingCreatedAt = existingRemote.createdAt ?? existingRemote.timestamp;
+      } else {
+        isCreate = true;
+      }
+    } catch {
+      // Keep best effort
+    }
+  }
+
+  const data: Record<string, unknown> = {
+    id: event.id,
+    studentId: uid,
+    mode: event.mode,
+    activityType: event.activityType,
+    resourceId: event.resourceId,
+    title: event.title,
+    subjectId: event.subjectId ?? '',
+    subjectName: event.subjectName ?? null,
+    chapterId: event.chapterId ?? '',
+    chapterTitle: event.chapterTitle ?? null,
+    durationSeconds: event.durationSeconds ?? null,
+    progressPercent: event.progressPercent ?? null,
+    audioPositionSeconds: event.audioPositionSeconds ?? null,
+    pageNumber: event.pageNumber ?? null,
+    completed: Boolean(event.completed),
+    timestamp: event.timestamp,
+  };
+  if (!isCreate && existingCreatedAt) {
+    data.createdAt = existingCreatedAt;
+  }
+
+  await firestoreCommitDocument({
+    collectionName: 'learning_history',
+    docId: event.id,
+    isCreate,
+    includeCreatedAtServerTime: isCreate,
+    includeUpdatedAtServerTime: true,
+    bearerToken,
+    data,
+  });
+
+  if (isCreate && !event.createdAt) {
+    event.createdAt = event.timestamp;
+    flushToDisk();
+  }
+
+  return event;
+}
+
+export async function deleteStudentProfileDataAsync(
+  uid: string,
+  bearerToken?: string
+): Promise<void> {
+  ensureLoaded();
+  delete state.extensionsByUid[uid];
+  const historyList = state.historyByUid[uid] ?? [];
+  delete state.historyByUid[uid];
+  delete state.extendedBookmarksByUid[uid];
+  flushToDisk();
+
+  if (!canUseFirestore(bearerToken)) return;
+
+  await firestoreDeleteDocument('student_extensions', uid, bearerToken).catch(() => undefined);
+  const remoteHistory = await firestoreListCollection<LearningActivityEvent>(
+    'learning_history',
+    bearerToken,
+    { where: { fieldPath: 'studentId', value: uid }, limit: 300 }
+  ).catch(() => historyList);
+
+  const idsToDelete = new Set<string>([
+    ...historyList.map((e) => e.id),
+    ...remoteHistory.map((e) => e.id),
+  ]);
+  await Promise.all(
+    Array.from(idsToDelete).map((id) =>
+      firestoreDeleteDocument('learning_history', id, bearerToken).catch(() => undefined)
+    )
+  );
+}
+
+export async function listAllExtendedHistoryEventsForAdminAsync(
+  bearerToken?: string
+): Promise<LearningActivityEvent[]> {
+  ensureLoaded();
+  if (!canUseFirestore(bearerToken)) {
+    return getAllExtendedHistoryEventsForAdminAggregates();
+  }
+  try {
+    const [remoteHistory, remoteExtensions] = await Promise.all([
+      firestoreListCollection<LearningActivityEvent>('learning_history', bearerToken, {
+        limit: 500,
+      }),
+      firestoreListCollection<StudentProfileExtensionRecord>('student_extensions', bearerToken, {
+        limit: 500,
+      }).catch(() => [] as StudentProfileExtensionRecord[]),
+    ]);
+    for (const ext of remoteExtensions) {
+      if (ext?.uid) {
+        state.extensionsByUid[ext.uid] = normalizeExtensionRecord(ext.uid, ext);
+      }
+    }
+    const byId = new Map<string, LearningActivityEvent>();
+    for (const ev of getAllExtendedHistoryEventsForAdminAggregates()) {
+      byId.set(ev.id, ev);
+    }
+    for (const ev of remoteHistory) {
+      if (!ev?.id || !ev?.studentId) continue;
+      const ext = getStudentExtension(ev.studentId);
+      if (ext.privacySettings.learningActivityVisibility === 'private') {
+        byId.delete(ev.id);
+        continue;
+      }
+      byId.set(ev.id, ev);
+    }
+    return Array.from(byId.values());
+  } catch {
+    return getAllExtendedHistoryEventsForAdminAggregates();
+  }
 }

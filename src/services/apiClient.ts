@@ -438,6 +438,7 @@ export async function recordStudentHistoryEvent(
     chapterId?: string;
     chapterTitle?: string;
     durationSeconds?: number | null;
+    durationDeltaSeconds?: number | null;
     progressPercent?: number | null;
     audioPositionSeconds?: number;
     pageNumber?: number;

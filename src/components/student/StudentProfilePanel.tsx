@@ -178,7 +178,13 @@ async function processAvatarImage(file: File): Promise<string> {
         const startX = (img.width - size) / 2;
         const startY = (img.height - size) / 2;
         ctx.drawImage(img, startX, startY, size, size, 0, 0, targetSize, targetSize);
-        const dataUrl = canvas.toDataURL('image/jpeg', 0.85);
+        let dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+        if (dataUrl.length > 120_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.68);
+        }
+        if (dataUrl.length > 120_000) {
+          dataUrl = canvas.toDataURL('image/jpeg', 0.52);
+        }
         resolve(dataUrl);
       };
       img.onerror = () => reject(new Error('Failed to load image file'));
@@ -523,8 +529,10 @@ export function StudentProfilePanel({
     return denominator > 0 ? Math.min(100, Math.round((completed / denominator) * 100)) : 0;
   }, [metrics, totalChaptersPublished]);
 
-  // User identity metadata
-  const activePhotoUrl = studentProfile?.photoUrl || user?.photoURL || null;
+  // User identity metadata (respect explicit null removal when studentProfile is loaded)
+  const activePhotoUrl = studentProfile
+    ? (studentProfile.photoUrl ?? null)
+    : (user?.photoURL ?? null);
   const displayName = studentProfile?.fullName || user?.displayName || 'विद्यार्थी';
   const usernameDisplay = studentProfile?.username ? `@${studentProfile.username}` : user?.email ? `@${user.email.split('@')[0]}` : null;
   const uniqueStudentId = `VS-${(user?.uid ?? 'STUDENT').slice(0, 8).toUpperCase()}`;
@@ -611,7 +619,7 @@ export function StudentProfilePanel({
     try {
       const res = await updateStudentProfile(token, { photoUrl: previewPhotoUrl });
       setStudentProfile(res.profile);
-      if (auth.currentUser) {
+      if (auth.currentUser && /^https?:\/\//i.test(previewPhotoUrl)) {
         await updateProfile(auth.currentUser, { photoURL: previewPhotoUrl }).catch(() => {});
       }
       setPreviewPhotoUrl(null);

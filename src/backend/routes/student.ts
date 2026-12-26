@@ -57,27 +57,30 @@ import {
 } from '../services/firestoreRest.ts';
 import {
   deleteExtendedBookmark,
+  deleteStudentProfileDataAsync,
   listExtendedBookmarks,
-  listStudentHistoryEvents,
+  listStudentHistoryEventsAsync,
   mergeStudentProfileWithExtension,
-  recordStudentHistoryEvent,
-  updateStudentExtension,
+  recordStudentHistoryEventAsync,
+  syncStudentProfileExtensionFromFirestore,
+  updateStudentExtensionAsync,
   upsertExtendedBookmark,
 } from '../services/studentProfileStore.ts';
 import {
-  getActiveSessionForStudentTest,
-  getRichAttemptById,
-  getSessionById,
-  getSubmittedAttemptForSession,
-  listIncompleteSessionsForStudent,
-  markSessionSubmittedAndSaveRichAttempt,
-  saveTestSession,
-  updateSessionProgress,
+  getActiveSessionForStudentTestAsync,
+  getSessionByIdAsync,
+  getSubmittedAttemptForSessionAsync,
+  listIncompleteSessionsForStudentAsync,
+  listRichAttemptsForStudentAsync,
+  markSessionSubmittedAndSaveRichAttemptAsync,
+  saveTestSessionAsync,
+  updateSessionProgressAsync,
 } from '../services/testSessionStore.ts';
 import {
-  claimStudentDailyCheckin,
-  getStudentRewardsSummary,
-  verifyAndCreditRewardedAd,
+  claimStudentDailyCheckinAsync,
+  deleteStudentRewardsAsync,
+  getStudentRewardsSummaryAsync,
+  verifyAndCreditRewardedAdAsync,
 } from '../services/rewardCoinsStore.ts';
 
 const ALLOWED_ACTIVITY_TYPES: readonly LearningActivityType[] = [
@@ -139,6 +142,8 @@ studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
+    await syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken);
+
     res.json({
       profile: profile ? mergeStudentProfileWithExtension(profile, id.photoUrl) : null,
     });
@@ -152,14 +157,59 @@ studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
 studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const current = await firestoreGetDocument<StudentAccountRecord>(
+    let current = await firestoreGetDocument<StudentAccountRecord>(
       'students',
       id.uid,
       id.bearerToken
     );
     if (!current) {
-      res.status(404).json({ error: 'Student profile not found.' });
-      return;
+      const initClassLevel = isAllowedClassLevel(Number(req.body?.classLevel))
+        ? (Number(req.body.classLevel) as 10 | 12)
+        : 12;
+      const initMode = req.body?.preferredMode === 'audio' ? 'audio' : 'normal';
+      const initBoardId =
+        typeof req.body?.boardId === 'string' && isValidEntityId(req.body.boardId)
+          ? req.body.boardId
+          : 'board-cbse';
+      const initRawStream =
+        typeof req.body?.streamId === 'string'
+          ? req.body.streamId.slice(0, 128)
+          : initClassLevel === 12
+            ? 'board-cbse-12-science'
+            : '';
+      const initStreamId = sanitizeStreamForClass(initClassLevel, initRawStream);
+      const initName =
+        typeof req.body?.fullName === 'string' && req.body.fullName.trim()
+          ? req.body.fullName.trim().slice(0, 160)
+          : id.fullName;
+
+      await firestoreCommitDocument({
+        collectionName: 'students',
+        docId: id.uid,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken: id.bearerToken,
+        data: {
+          uid: id.uid,
+          fullName: initName,
+          email: id.email,
+          preferredMode: initMode,
+          boardId: initBoardId,
+          classLevel: initClassLevel,
+          streamId: initStreamId,
+          accountStatus: 'active',
+        },
+      });
+      current = await firestoreGetDocument<StudentAccountRecord>(
+        'students',
+        id.uid,
+        id.bearerToken
+      );
+      if (!current) {
+        res.status(500).json({ error: 'Unable to initialize student profile.' });
+        return;
+      }
     }
     if (current.accountStatus === 'suspended') {
       res.status(403).json({ error: 'Suspended accounts cannot update profile.' });
@@ -206,37 +256,43 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
       },
     });
 
-    updateStudentExtension(id.uid, {
-      photoUrl:
-        typeof req.body?.photoUrl === 'string' || req.body?.photoUrl === null
-          ? req.body.photoUrl
-          : id.photoUrl,
-      username: typeof req.body?.username === 'string' ? req.body.username : undefined,
-      dateOfBirth: typeof req.body?.dateOfBirth === 'string' ? req.body.dateOfBirth : undefined,
-      academicSession:
-        typeof req.body?.academicSession === 'string' ? req.body.academicSession : undefined,
-      mediumOfEducation:
-        req.body?.mediumOfEducation === 'hindi' || req.body?.mediumOfEducation === 'english'
-          ? req.body.mediumOfEducation
+    await updateStudentExtensionAsync(
+      id.uid,
+      {
+        photoUrl:
+          req.body?.photoUrl === undefined
+            ? undefined
+            : typeof req.body.photoUrl === 'string' || req.body.photoUrl === null
+              ? req.body.photoUrl
+              : undefined,
+        username: typeof req.body?.username === 'string' ? req.body.username : undefined,
+        dateOfBirth: typeof req.body?.dateOfBirth === 'string' ? req.body.dateOfBirth : undefined,
+        academicSession:
+          typeof req.body?.academicSession === 'string' ? req.body.academicSession : undefined,
+        mediumOfEducation:
+          req.body?.mediumOfEducation === 'hindi' || req.body?.mediumOfEducation === 'english'
+            ? req.body.mediumOfEducation
+            : undefined,
+        targetExam: typeof req.body?.targetExam === 'string' ? req.body.targetExam : undefined,
+        phoneNumber: typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : undefined,
+        selectedSubjectIds: Array.isArray(req.body?.selectedSubjectIds)
+          ? (req.body.selectedSubjectIds as string[])
           : undefined,
-      targetExam: typeof req.body?.targetExam === 'string' ? req.body.targetExam : undefined,
-      phoneNumber: typeof req.body?.phoneNumber === 'string' ? req.body.phoneNumber : undefined,
-      selectedSubjectIds: Array.isArray(req.body?.selectedSubjectIds)
-        ? (req.body.selectedSubjectIds as string[])
-        : undefined,
-      preferredLanguage:
-        req.body?.preferredLanguage === 'hi' || req.body?.preferredLanguage === 'en'
-          ? req.body.preferredLanguage
-          : undefined,
-      privacySettings:
-        req.body?.privacySettings && typeof req.body.privacySettings === 'object'
-          ? req.body.privacySettings
-          : undefined,
-      notificationPreferences:
-        req.body?.notificationPreferences && typeof req.body.notificationPreferences === 'object'
-          ? req.body.notificationPreferences
-          : undefined,
-    });
+        preferredLanguage:
+          req.body?.preferredLanguage === 'hi' || req.body?.preferredLanguage === 'en'
+            ? req.body.preferredLanguage
+            : undefined,
+        privacySettings:
+          req.body?.privacySettings && typeof req.body.privacySettings === 'object'
+            ? req.body.privacySettings
+            : undefined,
+        notificationPreferences:
+          req.body?.notificationPreferences && typeof req.body.notificationPreferences === 'object'
+            ? req.body.notificationPreferences
+            : undefined,
+      },
+      id.bearerToken
+    );
 
     const updated = await firestoreGetDocument<StudentAccountRecord>(
       'students',
@@ -269,7 +325,15 @@ studentRouter.post('/deactivate', async (req: AuthenticatedRequest, res) => {
       includeUpdatedAtServerTime: true,
       bearerToken: id.bearerToken,
       data: {
+        uid: current.uid,
+        fullName: current.fullName,
+        email: current.email,
+        preferredMode: current.preferredMode,
+        boardId: current.boardId,
+        classLevel: current.classLevel,
+        streamId: current.streamId,
         accountStatus: 'inactive',
+        createdAt: current.createdAt,
       },
     });
     res.json({ success: true, message: 'Account deactivated successfully.' });
@@ -287,8 +351,11 @@ studentRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
       res.status(404).json({ error: 'Student profile not found.' });
       return;
     }
-    // Delete student document from firestore
-    await firestoreDeleteDocument('students', id.uid, id.bearerToken);
+    await Promise.all([
+      firestoreDeleteDocument('students', id.uid, id.bearerToken),
+      deleteStudentProfileDataAsync(id.uid, id.bearerToken),
+      deleteStudentRewardsAsync(id.uid, id.bearerToken),
+    ]);
     res.json({ success: true, message: 'Student account record deleted.' });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete account.' });
@@ -339,24 +406,35 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
-    const [progressAll, bookmarksAll, attemptsAll, publishedSubjects, publishedChapters] =
-      await Promise.all([
-        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => [] as StudentProgressRecord[]),
-        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => [] as StudentBookmark[]),
-        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => [] as TestAttempt[]),
-        firestoreQueryPublished<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
-          () => [] as Subject[]
-        ),
-        firestoreQueryPublished<Chapter>('chapters', { bearerToken: id.bearerToken }).catch(
-          () => [] as Chapter[]
-        ),
-      ]);
+    const [
+      progressAll,
+      bookmarksAll,
+      attemptsAll,
+      publishedSubjects,
+      publishedChapters,
+      ,
+      history,
+      richAttempts,
+    ] = await Promise.all([
+      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => [] as StudentProgressRecord[]),
+      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => [] as StudentBookmark[]),
+      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }).catch(() => [] as TestAttempt[]),
+      firestoreQueryPublished<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
+        () => [] as Subject[]
+      ),
+      firestoreQueryPublished<Chapter>('chapters', { bearerToken: id.bearerToken }).catch(
+        () => [] as Chapter[]
+      ),
+      syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken),
+      listStudentHistoryEventsAsync(id.uid, id.bearerToken),
+      listRichAttemptsForStudentAsync(id.uid, id.bearerToken),
+    ]);
 
     const profile = baseProfile
       ? mergeStudentProfileWithExtension(baseProfile, id.photoUrl)
@@ -376,14 +454,14 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
           id.photoUrl
         );
 
+    const richAttemptsMap = new Map(richAttempts.map((r) => [r.attemptId, r]));
     const progress = progressAll.filter((p) => p.studentId === id.uid);
     const attempts = attemptsAll
       .filter((a) => a.studentId === id.uid)
       .map((a) => {
-        const rich = getRichAttemptById(a.id);
+        const rich = richAttemptsMap.get(a.id);
         return rich ? { ...a, richAttempt: rich } : a;
       });
-    const history = listStudentHistoryEvents(id.uid);
 
     const scopedSubjects = publishedSubjects.filter(
       (s) =>
@@ -399,12 +477,14 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
       attempts,
       publishedSubjects: scopedSubjects,
       publishedChapters: scopedChapters,
+      utcOffsetMinutes: 330,
     });
 
     const achievements = evaluateStudentAchievements({
       metrics,
       historyEvents: history,
       attempts,
+      utcOffsetMinutes: 330,
     });
 
     const unifiedBookmarks = filterAndDeduplicateBookmarks([
@@ -429,22 +509,28 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
 });
 
 // Unified Learning History (Normal + Audio Modes)
-studentRouter.get('/history', (req: AuthenticatedRequest, res) => {
+studentRouter.get('/history', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
-  const all = listStudentHistoryEvents(id.uid);
-  const modeParam =
-    req.query?.mode === 'normal' || req.query?.mode === 'audio' ? req.query.mode : 'all';
-  const filtered = filterLearningHistory(all, {
-    mode: modeParam,
-    subjectId: typeof req.query?.subjectId === 'string' ? req.query.subjectId : undefined,
-    chapterId: typeof req.query?.chapterId === 'string' ? req.query.chapterId : undefined,
-    dateFrom: typeof req.query?.dateFrom === 'string' ? req.query.dateFrom : undefined,
-    dateTo: typeof req.query?.dateTo === 'string' ? req.query.dateTo : undefined,
-  });
-  res.json({ history: filtered });
+  try {
+    const all = await listStudentHistoryEventsAsync(id.uid, id.bearerToken);
+    const modeParam =
+      req.query?.mode === 'normal' || req.query?.mode === 'audio' ? req.query.mode : 'all';
+    const filtered = filterLearningHistory(all, {
+      mode: modeParam,
+      subjectId: typeof req.query?.subjectId === 'string' ? req.query.subjectId : undefined,
+      chapterId: typeof req.query?.chapterId === 'string' ? req.query.chapterId : undefined,
+      dateFrom: typeof req.query?.dateFrom === 'string' ? req.query.dateFrom : undefined,
+      dateTo: typeof req.query?.dateTo === 'string' ? req.query.dateTo : undefined,
+    });
+    res.json({ history: filtered });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to load learning history.',
+    });
+  }
 });
 
-studentRouter.post('/history', (req: AuthenticatedRequest, res) => {
+studentRouter.post('/history', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   const activityType = req.body?.activityType as LearningActivityType;
   const resourceId = typeof req.body?.resourceId === 'string' ? req.body.resourceId.trim() : '';
@@ -457,49 +543,124 @@ studentRouter.post('/history', (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  const event = recordStudentHistoryEvent(id.uid, {
-    mode: req.body?.mode === 'audio' ? 'audio' : 'normal',
-    activityType,
-    resourceId,
-    title,
-    subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined,
-    subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
-    chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : undefined,
-    chapterTitle: typeof req.body?.chapterTitle === 'string' ? req.body.chapterTitle : undefined,
-    durationSeconds:
-      typeof req.body?.durationSeconds === 'number' ? req.body.durationSeconds : null,
-    progressPercent:
-      typeof req.body?.progressPercent === 'number' ? req.body.progressPercent : null,
-    audioPositionSeconds:
-      typeof req.body?.audioPositionSeconds === 'number'
-        ? req.body.audioPositionSeconds
-        : undefined,
-    pageNumber: typeof req.body?.pageNumber === 'number' ? req.body.pageNumber : undefined,
-    completed: Boolean(req.body?.completed),
-  });
+  try {
+    const event = await recordStudentHistoryEventAsync(
+      id.uid,
+      {
+        mode: req.body?.mode === 'audio' ? 'audio' : 'normal',
+        activityType,
+        resourceId,
+        title,
+        subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : undefined,
+        subjectName: typeof req.body?.subjectName === 'string' ? req.body.subjectName : undefined,
+        chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : undefined,
+        chapterTitle: typeof req.body?.chapterTitle === 'string' ? req.body.chapterTitle : undefined,
+        durationSeconds:
+          typeof req.body?.durationSeconds === 'number' ? req.body.durationSeconds : null,
+        durationDeltaSeconds:
+          typeof req.body?.durationDeltaSeconds === 'number'
+            ? req.body.durationDeltaSeconds
+            : null,
+        progressPercent:
+          typeof req.body?.progressPercent === 'number' ? req.body.progressPercent : null,
+        audioPositionSeconds:
+          typeof req.body?.audioPositionSeconds === 'number'
+            ? req.body.audioPositionSeconds
+            : undefined,
+        pageNumber: typeof req.body?.pageNumber === 'number' ? req.body.pageNumber : undefined,
+        completed: Boolean(req.body?.completed),
+      },
+      id.bearerToken
+    );
 
-  res.status(201).json({ event });
+    res.status(201).json({ event });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to save learning history.',
+    });
+  }
+});
+
+// Daily Redeem Coins & Rewarded Video Verification (IST Timezone)
+studentRouter.get('/rewards', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const rewards = await getStudentRewardsSummaryAsync(id.uid, id.bearerToken);
+    res.json({ rewards });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to load rewards summary.',
+    });
+  }
+});
+
+studentRouter.post('/rewards/daily-checkin', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const result = await claimStudentDailyCheckinAsync(id.uid, id.bearerToken);
+    res.status(result.ok ? 201 : 200).json({
+      ok: result.ok,
+      duplicate: result.duplicate,
+      message: result.message,
+      transaction: result.transaction,
+      rewards: result.summary,
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to claim daily check-in reward.',
+    });
+  }
+});
+
+studentRouter.post('/rewards/ad-verify', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const result = await verifyAndCreditRewardedAdAsync(
+      id.uid,
+      {
+        rewardToken: typeof req.body?.rewardToken === 'string' ? req.body.rewardToken : '',
+        signature: typeof req.body?.signature === 'string' ? req.body.signature : '',
+        provider: typeof req.body?.provider === 'string' ? req.body.provider : '',
+      },
+      id.bearerToken
+    );
+    res.status(result.statusCode).json({
+      ok: result.ok,
+      message: result.message,
+      transaction: result.transaction,
+      rewards: result.summary,
+      ...(result.ok ? {} : { error: result.message }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to verify rewarded ad.',
+    });
+  }
 });
 
 // Safe Private Student Data Export (Never exposes other students' records)
 studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const [baseProfile, progressAll, bookmarksAll, plansAll, attemptsAll] = await Promise.all([
-      firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken).catch(() => null),
-      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => []),
-      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => []),
-      firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => []),
-      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => []),
-    ]);
+    const [baseProfile, progressAll, bookmarksAll, plansAll, attemptsAll, , learningHistory, richAttempts] =
+      await Promise.all([
+        firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken).catch(() => null),
+        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => []),
+        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => []),
+        firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => []),
+        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+          where: { fieldPath: 'studentId', value: id.uid },
+        }).catch(() => []),
+        syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken),
+        listStudentHistoryEventsAsync(id.uid, id.bearerToken),
+        listRichAttemptsForStudentAsync(id.uid, id.bearerToken),
+      ]);
 
     const profile = baseProfile
       ? mergeStudentProfileWithExtension(baseProfile, id.photoUrl)
@@ -512,6 +673,8 @@ studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
       ...listExtendedBookmarks(id.uid),
     ]);
 
+    const richMap = new Map(richAttempts.map((r) => [r.attemptId, r]));
+
     res.json({
       exportedAt: new Date().toISOString(),
       studentUid: id.uid,
@@ -519,11 +682,11 @@ studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
       progress: progressAll.filter((p) => p.studentId === id.uid),
       bookmarks,
       studyPlans: plansAll.filter((p) => p.studentId === id.uid),
-      learningHistory: listStudentHistoryEvents(id.uid),
+      learningHistory,
       testAttempts: attemptsAll
         .filter((a) => a.studentId === id.uid)
         .map((a) => {
-          const rich = getRichAttemptById(a.id);
+          const rich = richMap.get(a.id);
           return rich ? { ...a, richAttempt: rich } : a;
         }),
       accountDeletionNote:
@@ -666,16 +829,14 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
       return;
     }
 
-    const useNativeFirestore =
-      FIRESTORE_NATIVE_BOOKMARK_TYPES.has(resourceType) &&
-      !pageNumber &&
-      !req.body?.snippet &&
-      !req.body?.topicId;
+    const useNativeFirestore = FIRESTORE_NATIVE_BOOKMARK_TYPES.has(resourceType);
 
     if (useNativeFirestore) {
       const bookmarkId = createSafeId(
         'bmk',
-        `${id.uid.slice(0, 12)}-${resourceType}-${resourceId.slice(0, 24)}`
+        `${id.uid.slice(0, 12)}-${resourceType}-${resourceId.slice(0, 20)}${
+          pageNumber ? `-p${pageNumber}` : ''
+        }`
       );
       const existingFs = await firestoreGetDocument<StudentBookmark>(
         'bookmarks',
@@ -687,21 +848,41 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
         return;
       }
 
+      const firestoreBookmarkData: Record<string, unknown> = {
+        id: bookmarkId,
+        studentId: id.uid,
+        resourceType,
+        resourceId,
+        title: title.slice(0, 240),
+        subjectId: subjectId.slice(0, 128),
+        chapterId: chapterId.slice(0, 128),
+      };
+      if (typeof req.body?.topicId === 'string' && req.body.topicId.trim()) {
+        firestoreBookmarkData.topicId = req.body.topicId.trim().slice(0, 128);
+      }
+      if (pageNumber !== undefined) {
+        firestoreBookmarkData.pageNumber = pageNumber;
+      }
+      if (typeof req.body?.snippet === 'string' && req.body.snippet.trim()) {
+        firestoreBookmarkData.snippet = req.body.snippet.trim().slice(0, 600);
+      }
+      if (typeof req.body?.subjectName === 'string' && req.body.subjectName.trim()) {
+        firestoreBookmarkData.subjectName = req.body.subjectName.trim().slice(0, 128);
+      }
+      if (typeof req.body?.chapterTitle === 'string' && req.body.chapterTitle.trim()) {
+        firestoreBookmarkData.chapterTitle = req.body.chapterTitle.trim().slice(0, 180);
+      }
+      if (typeof req.body?.referenceUrl === 'string' && req.body.referenceUrl.trim()) {
+        firestoreBookmarkData.referenceUrl = req.body.referenceUrl.trim().slice(0, 600);
+      }
+
       await firestoreCommitDocument({
         collectionName: 'bookmarks',
         docId: bookmarkId,
         isCreate: true,
         includeCreatedAtServerTime: true,
         bearerToken: id.bearerToken,
-        data: {
-          id: bookmarkId,
-          studentId: id.uid,
-          resourceType,
-          resourceId,
-          title: title.slice(0, 240),
-          subjectId: subjectId.slice(0, 128),
-          chapterId: chapterId.slice(0, 128),
-        },
+        data: firestoreBookmarkData,
       });
       const saved = await firestoreGetDocument<StudentBookmark>(
         'bookmarks',
@@ -867,13 +1048,17 @@ studentRouter.delete('/study-plans/:id', async (req: AuthenticatedRequest, res) 
 studentRouter.get('/attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-      where: { fieldPath: 'studentId', value: id.uid },
-    });
+    const [all, richAttempts] = await Promise.all([
+      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
+        where: { fieldPath: 'studentId', value: id.uid },
+      }),
+      listRichAttemptsForStudentAsync(id.uid, id.bearerToken),
+    ]);
+    const richMap = new Map(richAttempts.map((r) => [r.attemptId, r]));
     const mine = all
       .filter((a) => a.studentId === id.uid)
       .map((a) => {
-        const rich = getRichAttemptById(a.id);
+        const rich = richMap.get(a.id);
         return rich ? { ...a, richAttempt: rich } : a;
       })
       .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
@@ -886,7 +1071,7 @@ studentRouter.get('/attempts', async (req: AuthenticatedRequest, res) => {
 studentRouter.get('/test-sessions', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const incomplete = listIncompleteSessionsForStudent(id.uid);
+    const incomplete = await listIncompleteSessionsForStudentAsync(id.uid, id.bearerToken);
     const enriched = incomplete.map((s) => {
       const timer = computeRemainingSeconds(s.startedAt, s.durationMinutes);
       return {
@@ -955,7 +1140,7 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
       }
     }
 
-    let session = getActiveSessionForStudentTest(id.uid, testId);
+    let session = await getActiveSessionForStudentTestAsync(id.uid, testId, id.bearerToken);
     if (session) {
       const timer = computeRemainingSeconds(session.startedAt, session.durationMinutes);
       const hasResponses = Object.keys(session.responsesByQuestionId).length > 0;
@@ -989,7 +1174,7 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
         status: 'in_progress',
         updatedAt: nowIso,
       };
-      session = saveTestSession(freshSession);
+      session = await saveTestSessionAsync(freshSession, id.bearerToken);
     }
 
     const questions = applyPlanToStudentQuestions(rawQuestions, {
@@ -1032,13 +1217,16 @@ studentRouter.put('/tests/:testId/progress', async (req: AuthenticatedRequest, r
   const languageSelected =
     typeof req.body?.languageSelected === 'string' ? req.body.languageSelected : undefined;
 
-  const updated = updateSessionProgress({
-    sessionId,
-    studentId: id.uid,
-    responses,
-    currentQuestionIndex,
-    languageSelected,
-  });
+  const updated = await updateSessionProgressAsync(
+    {
+      sessionId,
+      studentId: id.uid,
+      responses,
+      currentQuestionIndex,
+      languageSelected,
+    },
+    id.bearerToken
+  );
 
   if (!updated || updated.testId !== testId) {
     res.status(404).json({ error: 'Active test session not found or already submitted.' });
@@ -1071,7 +1259,7 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
   try {
     // Duplicate submission protection
     if (sessionId) {
-      const existingRich = getSubmittedAttemptForSession(sessionId);
+      const existingRich = await getSubmittedAttemptForSessionAsync(sessionId, id.bearerToken);
       if (existingRich && existingRich.studentId === id.uid && existingRich.testId === testId) {
         const existingAttempt = await firestoreGetDocument<TestAttempt>(
           'test_attempts',
@@ -1134,7 +1322,7 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
       return;
     }
 
-    const session = sessionId ? getSessionById(sessionId) : null;
+    const session = sessionId ? await getSessionByIdAsync(sessionId, id.bearerToken) : null;
     const validSession =
       session && session.studentId === id.uid && session.testId === testId ? session : null;
 
@@ -1236,23 +1424,30 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
       results: graded.results,
     };
 
-    markSessionSubmittedAndSaveRichAttempt({
-      sessionId: validSession?.sessionId,
-      richAttempt,
-    });
+    await markSessionSubmittedAndSaveRichAttemptAsync(
+      {
+        sessionId: validSession?.sessionId,
+        richAttempt,
+      },
+      id.bearerToken
+    );
 
-    recordStudentHistoryEvent(id.uid, {
-      mode: modeUsed,
-      activityType: 'test_completed',
-      resourceId: testId,
-      title: `Completed Test: ${test.title} (${graded.percentage}%)`,
-      subjectId: test.subjectId,
-      chapterId: test.chapterId,
-      durationSeconds: computedElapsed,
-      progressPercent: graded.percentage,
-      completed: true,
-      timestamp: richAttempt.submittedAt,
-    });
+    await recordStudentHistoryEventAsync(
+      id.uid,
+      {
+        mode: modeUsed,
+        activityType: 'test_completed',
+        resourceId: testId,
+        title: `Completed Test: ${test.title} (${graded.percentage}%)`,
+        subjectId: test.subjectId,
+        chapterId: test.chapterId,
+        durationSeconds: computedElapsed,
+        progressPercent: graded.percentage,
+        completed: true,
+        timestamp: richAttempt.submittedAt,
+      },
+      id.bearerToken
+    );
 
     const legacyCompatibleGrading = {
       score: graded.scoreIntForFirestore,
@@ -1377,16 +1572,20 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
       id.bearerToken
     );
 
-    recordStudentHistoryEvent(id.uid, {
-      mode: modeUsed,
-      activityType: 'pyq_attempted',
-      resourceId: question.id,
-      title: `PYQ (${question.examYear}): ${question.questionText.slice(0, 80)}`,
-      subjectId: question.subjectId,
-      chapterId: question.chapterId || '',
-      completed,
-      progressPercent: completed ? 100 : null,
-    });
+    await recordStudentHistoryEventAsync(
+      id.uid,
+      {
+        mode: modeUsed,
+        activityType: 'pyq_attempted',
+        resourceId: question.id,
+        title: `PYQ (${question.examYear}): ${question.questionText.slice(0, 80)}`,
+        subjectId: question.subjectId,
+        chapterId: question.chapterId || '',
+        completed,
+        progressPercent: completed ? 100 : null,
+      },
+      id.bearerToken
+    );
 
     res.status(201).json({
       attempt: saved ?? {

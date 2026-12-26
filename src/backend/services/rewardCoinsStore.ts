@@ -22,6 +22,12 @@ import {
   type RewardTransactionRecord,
   type StudentRewardsSummary,
 } from '../../shared/domain/rewards.ts';
+import {
+  firestoreCommitDocument,
+  firestoreDeleteDocument,
+  firestoreGetDocument,
+  getFirebaseConfig,
+} from './firestoreRest.ts';
 
 interface StudentRewardWallet {
   uid: string;
@@ -319,4 +325,136 @@ export function verifyAndCreditRewardedAd(
     transaction: tx,
     summary: buildRewardSummaryForWallet(wallet, nowMs),
   };
+}
+
+function canUseFirestoreRewards(bearerToken?: string): bearerToken is string {
+  return Boolean(bearerToken && getFirebaseConfig());
+}
+
+function normalizeWallet(uid: string, raw?: Partial<StudentRewardWallet> | null): StudentRewardWallet {
+  const coinBalance = Math.max(0, Math.round(Number(raw?.coinBalance) || 0));
+  const totalCoinsEarned = Math.max(coinBalance, Math.round(Number(raw?.totalCoinsEarned) || coinBalance));
+  return {
+    uid,
+    coinBalance,
+    totalCoinsEarned,
+    claimedIstDates: Array.isArray(raw?.claimedIstDates)
+      ? raw.claimedIstDates.filter((d): d is string => typeof d === 'string').slice(-4000)
+      : [],
+    usedIdempotencyKeys: Array.isArray(raw?.usedIdempotencyKeys)
+      ? raw.usedIdempotencyKeys.filter((k): k is string => typeof k === 'string').slice(-4000)
+      : [],
+    transactions: Array.isArray(raw?.transactions) ? raw.transactions.slice(0, 200) : [],
+    updatedAt: typeof raw?.updatedAt === 'string' ? raw.updatedAt : new Date().toISOString(),
+  };
+}
+
+async function hydrateWalletFromFirestore(
+  uid: string,
+  bearerToken?: string
+): Promise<{ wallet: StudentRewardWallet; existsRemote: boolean }> {
+  ensureLoaded();
+  if (!canUseFirestoreRewards(bearerToken)) {
+    return { wallet: getOrCreateWallet(uid), existsRemote: false };
+  }
+  try {
+    const remote = await firestoreGetDocument<StudentRewardWallet>('student_rewards', uid, bearerToken);
+    if (remote) {
+      const normalized = normalizeWallet(uid, remote);
+      state.walletsByUid[uid] = normalized;
+      flushToDisk();
+      return { wallet: normalized, existsRemote: true };
+    }
+  } catch {
+    // Fall back to in-memory cache if transient network issue
+  }
+  return { wallet: getOrCreateWallet(uid), existsRemote: false };
+}
+
+async function persistWalletToFirestore(
+  wallet: StudentRewardWallet,
+  existsRemote: boolean,
+  bearerToken: string
+): Promise<void> {
+  const payload: Record<string, unknown> = {
+    uid: wallet.uid,
+    coinBalance: Math.max(0, Math.round(wallet.coinBalance)),
+    totalCoinsEarned: Math.max(Math.round(wallet.coinBalance), Math.round(wallet.totalCoinsEarned)),
+    claimedIstDates: wallet.claimedIstDates.slice(-4000),
+    usedIdempotencyKeys: wallet.usedIdempotencyKeys.slice(-4000),
+    transactions: wallet.transactions.slice(0, 200),
+  };
+  try {
+    await firestoreCommitDocument({
+      collectionName: 'student_rewards',
+      docId: wallet.uid,
+      isCreate: !existsRemote,
+      includeUpdatedAtServerTime: true,
+      bearerToken,
+      data: payload,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (msg.includes('409') || msg.includes('ALREADY_EXISTS') || msg.includes('FAILED_PRECONDITION')) {
+      await firestoreCommitDocument({
+        collectionName: 'student_rewards',
+        docId: wallet.uid,
+        isCreate: existsRemote,
+        includeUpdatedAtServerTime: true,
+        bearerToken,
+        data: payload,
+      });
+    } else {
+      throw err;
+    }
+  }
+}
+
+export async function getStudentRewardsSummaryAsync(
+  uid: string,
+  bearerToken?: string,
+  nowMs: number = Date.now()
+): Promise<StudentRewardsSummary> {
+  const { wallet } = await hydrateWalletFromFirestore(uid, bearerToken);
+  return buildRewardSummaryForWallet(wallet, nowMs);
+}
+
+export async function claimStudentDailyCheckinAsync(
+  uid: string,
+  bearerToken?: string,
+  nowMs: number = Date.now()
+): Promise<ReturnType<typeof claimStudentDailyCheckin>> {
+  const { existsRemote } = await hydrateWalletFromFirestore(uid, bearerToken);
+  const result = claimStudentDailyCheckin(uid, nowMs);
+  if (result.ok && canUseFirestoreRewards(bearerToken)) {
+    const wallet = getOrCreateWallet(uid);
+    await persistWalletToFirestore(wallet, existsRemote, bearerToken);
+  }
+  return result;
+}
+
+export async function verifyAndCreditRewardedAdAsync(
+  uid: string,
+  payload: Parameters<typeof verifyAndCreditRewardedAd>[1],
+  bearerToken?: string,
+  nowMs: number = Date.now()
+): Promise<ReturnType<typeof verifyAndCreditRewardedAd>> {
+  const { existsRemote } = await hydrateWalletFromFirestore(uid, bearerToken);
+  const result = verifyAndCreditRewardedAd(uid, payload, nowMs);
+  if (result.ok && canUseFirestoreRewards(bearerToken)) {
+    const wallet = getOrCreateWallet(uid);
+    await persistWalletToFirestore(wallet, existsRemote, bearerToken);
+  }
+  return result;
+}
+
+export async function deleteStudentRewardsAsync(
+  uid: string,
+  bearerToken?: string
+): Promise<void> {
+  ensureLoaded();
+  delete state.walletsByUid[uid];
+  flushToDisk();
+  if (!canUseFirestoreRewards(bearerToken)) return;
+  await firestoreDeleteDocument('student_rewards', uid, bearerToken).catch(() => undefined);
 }
