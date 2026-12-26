@@ -349,10 +349,6 @@ export function PdfDocumentsManager({
   const handlePdfFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    if (files.length === 1 && pdfQueue.length === 0) {
-      void handleUploadPdf(files[0]);
-      return;
-    }
     const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
     setPdfQueue((prev) => [...prev, ...items]);
     onFeedback(`Added ${items.length} PDF file(s) to batch upload queue.`);

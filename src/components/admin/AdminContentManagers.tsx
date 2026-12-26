@@ -194,10 +194,6 @@ export function NotesManager({
   const handleDocFilesSelected = (fileList: FileList | null, kind: 'pdf' | 'docx') => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    if (files.length === 1 && docQueue.length === 0) {
-      void handleDocUpload(files[0], kind);
-      return;
-    }
     const items = files.map((file, idx) => createBatchQueueItem(file, kind, idx));
     setDocQueue((prev) => [...prev, ...items]);
     onFeedback(`Added ${items.length} ${kind.toUpperCase()} note file(s) to batch upload queue.`);
@@ -1688,10 +1684,6 @@ export function QuestionPaperManager({
   const handlePaperFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    if (files.length === 1 && paperQueue.length === 0) {
-      void handleUploadPdf(files[0]);
-      return;
-    }
     const items = files.map((file, idx) => createBatchQueueItem(file, 'pdf', idx));
     setPaperQueue((prev) => [...prev, ...items]);
     onFeedback(`Added ${items.length} question paper PDF(s) to batch upload queue.`);
@@ -2721,10 +2713,6 @@ export function AudioContentManager({
   const handleAudioFilesSelected = (fileList: FileList | null) => {
     if (!fileList || fileList.length === 0) return;
     const files = Array.from(fileList);
-    if (files.length === 1 && audioQueue.length === 0) {
-      void handleUploadAudio(files[0]);
-      return;
-    }
     const items = files.map((file, idx) => createBatchQueueItem(file, 'audio', idx));
     setAudioQueue((prev) => [...prev, ...items]);
     onFeedback(`Added ${items.length} audio file(s) to batch upload queue.`);
