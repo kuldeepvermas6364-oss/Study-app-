@@ -127,6 +127,16 @@ export function PdfReaderModal({
   const [audioNotice, setAudioNotice] = useState<string | null>(null);
 
   useEffect(() => {
+    document.body.style.overflow = 'hidden';
+    return () => {
+      document.body.style.overflow = '';
+      if (document.fullscreenElement) {
+        void document.exitFullscreen().catch(() => {});
+      }
+    };
+  }, []);
+
+  useEffect(() => {
     let active = true;
     let objectUrl: string | null = null;
     setLoading(true);

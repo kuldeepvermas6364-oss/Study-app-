@@ -408,3 +408,22 @@ export function formatPdfLoadErrorMessage(
   }
   return `Unable to open PDF (${status}). Verify publication or permissions.`;
 }
+
+/**
+ * Builds the URL to open a PDF in Google Drive or external browser tab.
+ * If the resource is already a Google Drive link, uses it directly;
+ * otherwise points to the secure /api/files/:assetId endpoint.
+ */
+export function buildPdfExternalViewUrl(assetId?: string, deliveryUrl?: string): string {
+  if (
+    deliveryUrl &&
+    (deliveryUrl.includes('drive.google.com') || deliveryUrl.includes('docs.google.com'))
+  ) {
+    return deliveryUrl;
+  }
+  if (assetId) {
+    return `/api/files/${encodeURIComponent(assetId)}`;
+  }
+  return deliveryUrl || '#';
+}
+
