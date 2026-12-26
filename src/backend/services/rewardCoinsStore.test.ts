@@ -3,11 +3,18 @@ import crypto from 'node:crypto';
 import test from 'node:test';
 import {
   __resetRewardCoinsStoreForTests,
+  claimClickToEarnAd,
   claimStudentDailyCheckin,
   getStudentRewardsSummary,
+  issueClickToEarnAdSession,
   verifyAndCreditRewardedAd,
 } from './rewardCoinsStore.ts';
-import { DAILY_CHECKIN_COINS, REWARDED_AD_COINS } from '../../shared/domain/rewards.ts';
+import {
+  CLICK_TO_EARN_AD_COINS,
+  DAILY_CHECKIN_COINS,
+  DAILY_CLICK_TO_EARN_AD_CAP,
+  REWARDED_AD_COINS,
+} from '../../shared/domain/rewards.ts';
 
 test('Daily check-in credits coins once per IST calendar day and blocks duplicate/multi-device claims', () => {
   __resetRewardCoinsStoreForTests();
@@ -90,4 +97,68 @@ test('Rewarded ad verification rejects when provider is not configured and valid
     delete process.env.REWARDED_AD_PROVIDER_ENABLED;
     delete process.env.REWARDED_AD_SIGNING_SECRET;
   }
+});
+
+test('Click-to-Earn credits +3 coins per verified ad view, enforces 5s view wait, replay block, and daily cap', () => {
+  __resetRewardCoinsStoreForTests();
+  const baseTime = Date.UTC(2026, 11, 20, 6, 0, 0);
+
+  const session = issueClickToEarnAdSession('student-click-1', baseTime);
+  assert.equal(session.ok, true);
+  assert.ok(session.adSessionToken);
+  assert.equal(session.coinsPerAd, CLICK_TO_EARN_AD_COINS);
+
+  // Claiming too fast (< 5s) must fail cleanly
+  const tooFast = claimClickToEarnAd(
+    'student-click-1',
+    { adSessionToken: session.adSessionToken! },
+    baseTime + 1000
+  );
+  assert.equal(tooFast.ok, false);
+  assert.equal(tooFast.statusCode, 400);
+  assert.equal(tooFast.summary.coinBalance, 0);
+
+  // Claiming after >= 5s credits exactly +3 coins
+  const credited = claimClickToEarnAd(
+    'student-click-1',
+    { adSessionToken: session.adSessionToken! },
+    baseTime + 5200
+  );
+  assert.equal(credited.ok, true);
+  assert.equal(credited.statusCode, 201);
+  assert.equal(credited.summary.coinBalance, 3);
+  assert.equal(credited.summary.clickToEarnClaimedToday, 1);
+
+  // Replay of same session token must be rejected
+  const replay = claimClickToEarnAd(
+    'student-click-1',
+    { adSessionToken: session.adSessionToken! },
+    baseTime + 8000
+  );
+  assert.equal(replay.ok, false);
+  assert.equal(replay.statusCode, 409);
+  assert.equal(replay.summary.coinBalance, 3);
+
+  // Another student cannot claim someone else's token
+  const wrongUser = claimClickToEarnAd(
+    'student-other',
+    { adSessionToken: session.adSessionToken! },
+    baseTime + 6000
+  );
+  assert.equal(wrongUser.ok, false);
+  assert.equal(wrongUser.statusCode, 403);
+
+  // Daily cap stops after DAILY_CLICK_TO_EARN_AD_CAP ads
+  for (let i = 1; i < DAILY_CLICK_TO_EARN_AD_CAP; i += 1) {
+    const t = baseTime + i * 20_000;
+    const s = issueClickToEarnAdSession('student-click-1', t);
+    assert.equal(s.ok, true);
+    const c = claimClickToEarnAd('student-click-1', { adSessionToken: s.adSessionToken! }, t + 6000);
+    assert.equal(c.ok, true);
+  }
+
+  const afterCapSession = issueClickToEarnAdSession('student-click-1', baseTime + 500_000);
+  assert.equal(afterCapSession.ok, false);
+  assert.equal(afterCapSession.statusCode, 429);
+  assert.equal(afterCapSession.summary.coinBalance, DAILY_CLICK_TO_EARN_AD_CAP * CLICK_TO_EARN_AD_COINS);
 });

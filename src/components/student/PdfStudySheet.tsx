@@ -246,6 +246,7 @@ export function PdfStudySheet({
         prompt: finalPrompt,
         context: buildContext(),
         selectedMaterialText: materialExcerpt || undefined,
+        sourceContext: 'pdf_study_sheet',
         imageBase64: imagePayload?.imageBase64,
         imageMimeType: imagePayload?.imageMimeType,
       });
@@ -280,6 +281,7 @@ export function PdfStudySheet({
         prompt: `PDF "${title}" ke page ${currentPage} ke short revision points aur formulas Hinglish mein banao.`,
         context: buildContext(),
         selectedMaterialText: textExcerpt || undefined,
+        sourceContext: 'pdf_study_sheet',
         imageBase64: snap?.dataUrl,
         imageMimeType: snap?.mimeType,
       });
@@ -310,6 +312,7 @@ export function PdfStudySheet({
         prompt: `PDF "${title}" ke page ${currentPage} par based 3 MCQ practice questions aur Hinglish explanation do.`,
         context: buildContext(),
         selectedMaterialText: textExcerpt || undefined,
+        sourceContext: 'pdf_study_sheet',
         imageBase64: snap?.dataUrl,
         imageMimeType: snap?.mimeType,
       });

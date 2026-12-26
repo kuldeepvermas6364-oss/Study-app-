@@ -26,6 +26,10 @@ import {
   extractJsonObjectFromText,
   type GroqMessageContentPart,
 } from './groqAiService.ts';
+import {
+  generateScannerStructuredWithPersonalGemini,
+  isMcqGeminiConfigured,
+} from './personalMcqGeminiService.ts';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const REQUEST_TIMEOUT_MS = 35_000;
@@ -160,27 +164,52 @@ async function callScannerStructured(params: {
         ]
       : params.promptText;
 
-    const result = await callGroqChatCompletion({
-      messages: [
-        { role: 'system', content: systemPrompt },
-        { role: 'user', content: userContent },
-      ],
-      hasVisionAttachment: hasImages,
-      expectJsonObject: !hasImages,
-    });
+    try {
+      const result = await callGroqChatCompletion({
+        messages: [
+          { role: 'system', content: systemPrompt },
+          { role: 'user', content: userContent },
+        ],
+        hasVisionAttachment: hasImages,
+        expectJsonObject: !hasImages,
+      });
 
-    const parsed = extractJsonObjectFromText(result.rawText);
+      const parsed = extractJsonObjectFromText(result.rawText);
+      if (parsed) return parsed;
+      return {
+        readable: true,
+        extractedText: result.rawText,
+        accessibleImageDescription: result.rawText,
+        answerMarkdown: result.rawText,
+        accessibleSpokenSummary: result.rawText.replace(/[#*_`]/g, ' '),
+        observedFromImage: [],
+        stepByStepSolution: [result.rawText],
+        finalAnswer: '',
+      };
+    } catch (groqErr: unknown) {
+      if (isMcqGeminiConfigured()) {
+        const geminiRes = await generateScannerStructuredWithPersonalGemini({
+          systemInstruction: params.systemInstruction,
+          promptText: params.promptText,
+          images: params.images,
+          jsonTemplateDescription: params.jsonTemplateDescription,
+        });
+        const parsed = extractJsonObjectFromText(geminiRes.rawText);
+        if (parsed) return parsed;
+      }
+      throw groqErr;
+    }
+  }
+
+  if (isMcqGeminiConfigured()) {
+    const geminiRes = await generateScannerStructuredWithPersonalGemini({
+      systemInstruction: params.systemInstruction,
+      promptText: params.promptText,
+      images: params.images,
+      jsonTemplateDescription: params.jsonTemplateDescription,
+    });
+    const parsed = extractJsonObjectFromText(geminiRes.rawText);
     if (parsed) return parsed;
-    return {
-      readable: true,
-      extractedText: result.rawText,
-      accessibleImageDescription: result.rawText,
-      answerMarkdown: result.rawText,
-      accessibleSpokenSummary: result.rawText.replace(/[#*_`]/g, ' '),
-      observedFromImage: [],
-      stepByStepSolution: [result.rawText],
-      finalAnswer: '',
-    };
   }
 
   if (!isGeminiConfigured()) {
@@ -277,9 +306,9 @@ export async function extractAndDescribeScanPage(params: {
   subjectName?: string;
   chapterTitle?: string;
 }): Promise<ScannedPageOcrResult> {
-  if (!isAnyAiConfigured()) {
+  if (!isAnyAiConfigured() && !isMcqGeminiConfigured()) {
     throw new AiConfigurationMissingError(
-      'Live OCR requires GROQ_API_KEY configured on the server.'
+      'Live OCR requires MY_PERSONAL_AI or GROQ_API_KEY configured on the server.'
     );
   }
 
@@ -403,9 +432,9 @@ export async function solveScanQuestionWithGemini(params: {
   chapterTitle?: string;
   groundingTextBlock?: string;
 }): Promise<ScanVisualSolveResponse> {
-  if (!isAnyAiConfigured()) {
+  if (!isAnyAiConfigured() && !isMcqGeminiConfigured()) {
     throw new AiConfigurationMissingError(
-      'AI Visual Solver requires GROQ_API_KEY configured on the server.'
+      'AI Visual Solver requires MY_PERSONAL_AI or GROQ_API_KEY configured on the server.'
     );
   }
 

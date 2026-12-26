@@ -11,11 +11,15 @@ import os from 'os';
 import path from 'path';
 import { createSafeId } from '../../shared/domain/adminValidation.ts';
 import {
+  CLICK_TO_EARN_AD_COINS,
+  CLICK_TO_EARN_MIN_VIEW_SECONDS,
   DAILY_CHECKIN_COINS,
+  DAILY_CLICK_TO_EARN_AD_CAP,
   DAILY_REWARDED_AD_CAP,
   REWARDED_AD_COINS,
   canClaimDailyCheckin,
   computeCheckinStreak,
+  countClickToEarnAdsForIstDate,
   countRewardedAdsForIstDate,
   getIstDateKey,
   getNextIstResetInfo,
@@ -134,6 +138,10 @@ export function buildRewardSummaryForWallet(
     wallet.transactions,
     resetInfo.currentIstDateKey
   );
+  const clickToEarnToday = countClickToEarnAdsForIstDate(
+    wallet.transactions,
+    resetInfo.currentIstDateKey
+  );
   const providerCfg = getRewardedVideoProviderConfig();
 
   return {
@@ -149,6 +157,9 @@ export function buildRewardSummaryForWallet(
     rewardedAdCoinsPerView: REWARDED_AD_COINS,
     rewardedAdsAvailable: providerCfg.enabled,
     rewardedAdsUnavailableReason: providerCfg.reason,
+    clickToEarnClaimedToday: clickToEarnToday,
+    dailyClickToEarnCap: DAILY_CLICK_TO_EARN_AD_CAP,
+    clickToEarnCoinsPerAd: CLICK_TO_EARN_AD_COINS,
     nextEligibleResetIso: resetInfo.nextResetUtcIso,
     countdownLabel: resetInfo.countdownLabel,
     recentTransactions: [...wallet.transactions].slice(0, 25),
@@ -327,6 +338,193 @@ export function verifyAndCreditRewardedAd(
   };
 }
 
+let fallbackEphemeralSigningKey: string | null = null;
+
+function getClickAdSigningKey(): string {
+  const fromEnv =
+    process.env.REWARDED_AD_SIGNING_SECRET?.trim() ||
+    process.env.MY_PERSONAL_AI?.trim() ||
+    process.env.GROQ_API_KEY?.trim() ||
+    process.env.ADSTERRA_API_KEY?.trim() ||
+    getFirebaseConfig()?.apiKey;
+  if (fromEnv) {
+    return crypto.createHash('sha256').update(`vidyasetu-click-ad:${fromEnv}`).digest('hex');
+  }
+  if (!fallbackEphemeralSigningKey) {
+    fallbackEphemeralSigningKey = crypto.randomBytes(32).toString('hex');
+  }
+  return fallbackEphemeralSigningKey;
+}
+
+export function issueClickToEarnAdSession(
+  uid: string,
+  nowMs: number = Date.now()
+): {
+  ok: boolean;
+  statusCode: number;
+  message: string;
+  adSessionToken?: string;
+  minViewSeconds: number;
+  coinsPerAd: number;
+  summary: StudentRewardsSummary;
+} {
+  const wallet = getOrCreateWallet(uid);
+  const istDateKey = getIstDateKey(nowMs);
+  const claimedToday = countClickToEarnAdsForIstDate(wallet.transactions, istDateKey);
+
+  if (claimedToday >= DAILY_CLICK_TO_EARN_AD_CAP) {
+    return {
+      ok: false,
+      statusCode: 429,
+      message: `Daily Click-to-Earn limit (${DAILY_CLICK_TO_EARN_AD_CAP} ads / ${DAILY_CLICK_TO_EARN_AD_CAP * CLICK_TO_EARN_AD_COINS} coins) reached for ${istDateKey} (IST).`,
+      minViewSeconds: CLICK_TO_EARN_MIN_VIEW_SECONDS,
+      coinsPerAd: CLICK_TO_EARN_AD_COINS,
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const nonce = crypto.randomBytes(12).toString('hex');
+  const payload = `${uid}:${nonce}:${nowMs}`;
+  const sig = crypto.createHmac('sha256', getClickAdSigningKey()).update(payload).digest('hex');
+
+  return {
+    ok: true,
+    statusCode: 200,
+    message: `Ad session started. View ad for ${CLICK_TO_EARN_MIN_VIEW_SECONDS} seconds to earn +${CLICK_TO_EARN_AD_COINS} coins.`,
+    adSessionToken: `${nonce}.${nowMs}.${sig}`,
+    minViewSeconds: CLICK_TO_EARN_MIN_VIEW_SECONDS,
+    coinsPerAd: CLICK_TO_EARN_AD_COINS,
+    summary: buildRewardSummaryForWallet(wallet, nowMs),
+  };
+}
+
+export function claimClickToEarnAd(
+  uid: string,
+  payload: { adSessionToken: string },
+  nowMs: number = Date.now()
+): {
+  ok: boolean;
+  statusCode: number;
+  message: string;
+  transaction?: RewardTransactionRecord;
+  summary: StudentRewardsSummary;
+} {
+  const wallet = getOrCreateWallet(uid);
+  const token = (payload.adSessionToken || '').trim();
+  const parts = token.split('.');
+  if (parts.length !== 3) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Invalid Click-to-Earn ad session token. Please click "Watch Ad & Earn" again.',
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const [nonce, issuedAtStr, providedSig] = parts;
+  const issuedAtMs = Number(issuedAtStr);
+  if (!nonce || !Number.isFinite(issuedAtMs) || !providedSig) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Malformed Click-to-Earn ad session token.',
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const expectedSig = crypto
+    .createHmac('sha256', getClickAdSigningKey())
+    .update(`${uid}:${nonce}:${issuedAtMs}`)
+    .digest('hex');
+
+  const sigBuf = Buffer.from(providedSig, 'utf8');
+  const expBuf = Buffer.from(expectedSig, 'utf8');
+  if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'Click-to-Earn ad session verification failed.',
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const elapsedMs = nowMs - issuedAtMs;
+  if (elapsedMs < (CLICK_TO_EARN_MIN_VIEW_SECONDS - 0.5) * 1000) {
+    const remainingSec = Math.max(
+      1,
+      Math.ceil((CLICK_TO_EARN_MIN_VIEW_SECONDS * 1000 - Math.max(0, elapsedMs)) / 1000)
+    );
+    return {
+      ok: false,
+      statusCode: 400,
+      message: `Please view the sponsored ad for ${remainingSec}s more before claiming +${CLICK_TO_EARN_AD_COINS} coins.`,
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  if (elapsedMs > 30 * 60_000) {
+    return {
+      ok: false,
+      statusCode: 400,
+      message: 'Ad session expired. Please click the ad link again to earn +3 coins.',
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const istDateKey = getIstDateKey(nowMs);
+  const claimedToday = countClickToEarnAdsForIstDate(wallet.transactions, istDateKey);
+  if (claimedToday >= DAILY_CLICK_TO_EARN_AD_CAP) {
+    return {
+      ok: false,
+      statusCode: 429,
+      message: `Daily Click-to-Earn limit (${DAILY_CLICK_TO_EARN_AD_CAP} ads) reached for ${istDateKey} (IST). Come back after 12:00 AM IST!`,
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const idempotencyKey = `click_ad:${nonce}`;
+  if (wallet.usedIdempotencyKeys.includes(idempotencyKey)) {
+    return {
+      ok: false,
+      statusCode: 409,
+      message: 'This ad view reward has already been claimed.',
+      summary: buildRewardSummaryForWallet(wallet, nowMs),
+    };
+  }
+
+  const nowIso = new Date(nowMs).toISOString();
+  const tx: RewardTransactionRecord = {
+    id: createSafeId('rwdclk', uid.slice(0, 10)),
+    studentId: uid,
+    source: 'click_to_earn_ad',
+    coins: CLICK_TO_EARN_AD_COINS,
+    istDateKey,
+    description: `Click to Earn Ad View (+${CLICK_TO_EARN_AD_COINS} Coins)`,
+    verificationProvider: 'reward_center_click_ad',
+    idempotencyKey,
+    createdAt: nowIso,
+  };
+
+  wallet.usedIdempotencyKeys.push(idempotencyKey);
+  wallet.coinBalance += CLICK_TO_EARN_AD_COINS;
+  wallet.totalCoinsEarned += CLICK_TO_EARN_AD_COINS;
+  wallet.transactions.unshift(tx);
+  if (wallet.transactions.length > 200) {
+    wallet.transactions = wallet.transactions.slice(0, 200);
+  }
+  wallet.updatedAt = nowIso;
+
+  flushToDisk();
+
+  return {
+    ok: true,
+    statusCode: 201,
+    message: `Credited +${CLICK_TO_EARN_AD_COINS} coins for viewing the ad!`,
+    transaction: tx,
+    summary: buildRewardSummaryForWallet(wallet, nowMs),
+  };
+}
+
 function canUseFirestoreRewards(bearerToken?: string): bearerToken is string {
   return Boolean(bearerToken && getFirebaseConfig());
 }
@@ -441,6 +639,30 @@ export async function verifyAndCreditRewardedAdAsync(
 ): Promise<ReturnType<typeof verifyAndCreditRewardedAd>> {
   const { existsRemote } = await hydrateWalletFromFirestore(uid, bearerToken);
   const result = verifyAndCreditRewardedAd(uid, payload, nowMs);
+  if (result.ok && canUseFirestoreRewards(bearerToken)) {
+    const wallet = getOrCreateWallet(uid);
+    await persistWalletToFirestore(wallet, existsRemote, bearerToken);
+  }
+  return result;
+}
+
+export async function issueClickToEarnAdSessionAsync(
+  uid: string,
+  bearerToken?: string,
+  nowMs: number = Date.now()
+): Promise<ReturnType<typeof issueClickToEarnAdSession>> {
+  await hydrateWalletFromFirestore(uid, bearerToken);
+  return issueClickToEarnAdSession(uid, nowMs);
+}
+
+export async function claimClickToEarnAdAsync(
+  uid: string,
+  payload: Parameters<typeof claimClickToEarnAd>[1],
+  bearerToken?: string,
+  nowMs: number = Date.now()
+): Promise<ReturnType<typeof claimClickToEarnAd>> {
+  const { existsRemote } = await hydrateWalletFromFirestore(uid, bearerToken);
+  const result = claimClickToEarnAd(uid, payload, nowMs);
   if (result.ok && canUseFirestoreRewards(bearerToken)) {
     const wallet = getOrCreateWallet(uid);
     await persistWalletToFirestore(wallet, existsRemote, bearerToken);

@@ -60,7 +60,13 @@ import {
   shouldTriggerAutoWebSearch,
   type DuckDuckGoSearchResult,
 } from '../services/duckduckgoService.ts';
-import { getGroqStatus } from '../services/groqAiService.ts';
+import { getGroqStatus, isGroqConfigured } from '../services/groqAiService.ts';
+import {
+  FREE_TIER_GEMINI_MCQ_MODELS,
+  isDedicatedPersonalMcqKeyConfigured,
+  isMcqGeminiConfigured,
+  shouldUsePersonalGeminiForTeacher,
+} from '../services/personalMcqGeminiService.ts';
 import {
   firestoreListCollection,
   firestoreQueryPublished,
@@ -120,9 +126,14 @@ aiRouter.get('/status', (_req, res) => {
   const config = getAiFeatureConfig();
   const groq = getGroqStatus(config.selectedModel);
   const provider = getPrimaryAiProvider();
+  const personalMcqAiConfigured = isDedicatedPersonalMcqKeyConfigured();
+  const mcqGeminiReady = isMcqGeminiConfigured();
   res.json({
     aiEnabled: config.aiEnabled,
-    configured: isAnyAiConfigured(),
+    configured: isAnyAiConfigured() || mcqGeminiReady,
+    personalMcqAiConfigured,
+    mcqProvider: mcqGeminiReady ? 'gemini' : isGroqConfigured() ? 'groq' : 'unconfigured',
+    mcqModels: FREE_TIER_GEMINI_MCQ_MODELS,
     provider,
     activeModel: provider === 'groq' ? groq.activeModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
     visionModel: provider === 'groq' ? groq.visionModel : provider === 'gemini' ? 'gemini-4-hydrogen' : null,
@@ -261,18 +272,37 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
     return;
   }
 
-  if (!isAnyAiConfigured()) {
-    res.status(503).json({
-      code: 'AI_CONFIG_MISSING',
-      error:
-        'Live AI Study Assistant requires GROQ_API_KEY configured on the server.',
-    });
-    return;
-  }
-
   const toolMode = req.body?.toolMode as AiToolMode;
   if (!ALLOWED_TOOL_MODES.includes(toolMode)) {
     res.status(400).json({ error: 'Unsupported AI tool mode.' });
+    return;
+  }
+
+  const practiceTypeRequested = normalizePracticeType(req.body?.practiceType);
+  const hasMcqOptions = Boolean(
+    Array.isArray(req.body?.selectedQuestion?.options) &&
+      req.body.selectedQuestion.options.length >= 2
+  );
+  const sourceContext =
+    req.body?.sourceContext === 'pdf_study_sheet' ? 'pdf_study_sheet' : 'study_assistant';
+  const hasIncomingImage = Boolean(
+    req.body?.imageBase64 || (Array.isArray(req.body?.images) && req.body.images.length > 0)
+  );
+  const isPersonalGeminiEligible = shouldUsePersonalGeminiForTeacher({
+    toolMode,
+    practiceType: practiceTypeRequested,
+    prompt: typeof req.body?.prompt === 'string' ? req.body.prompt : undefined,
+    hasMcqOptions,
+    hasImage: hasIncomingImage,
+    sourceContext,
+  });
+
+  if (!isAnyAiConfigured() && !isMcqGeminiConfigured()) {
+    res.status(503).json({
+      code: 'AI_CONFIG_MISSING',
+      error:
+        'Live AI Study Assistant requires MY_PERSONAL_AI, GROQ_API_KEY, or GEMINI_API_KEY configured on the server.',
+    });
     return;
   }
 
@@ -552,6 +582,8 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
       recentMessages: existingConv?.messages,
       selectedModel: config.selectedModel,
       studentUidForDedup: id.uid,
+      hasMcqOptions,
+      sourceContext,
       imageAttachment: imageAttachments[0],
       imageAttachments: imageAttachments.length > 0 ? imageAttachments : undefined,
     });

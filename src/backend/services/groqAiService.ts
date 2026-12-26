@@ -93,7 +93,6 @@ const FREE_TEXT_MODEL_PRIORITY = [
 
 const FREE_VISION_MODEL_PRIORITY = [
   'qwen/qwen3.8-27b',
-  'meta-models/muse-spark-open',
 ];
 
 const cachedModelsByKeyHash = new Map<string, { fetchedAt: number; models: string[] }>();

@@ -99,6 +99,11 @@ import {
   getSarvamTtsCircuitStatus,
   isSarvamConfigured,
 } from './sarvamTtsService.ts';
+import {
+  FREE_TIER_GEMINI_MCQ_MODELS,
+  isDedicatedPersonalMcqKeyConfigured,
+  isMcqGeminiConfigured,
+} from './personalMcqGeminiService.ts';
 
 export interface CurriculumSnapshot {
   boards: EducationBoard[];
@@ -3158,6 +3163,16 @@ export async function toolCheckSystemHealth(
         : groqTelemetry.configured
         ? `Configured (${groqTelemetry.activeModel}; ${groqTelemetry.totalRequests} requests, ${groqTelemetry.failedRequests} failed, avg ${groqTelemetry.avgLatencyMs}ms).`
         : 'GROQ_API_KEY missing in server environment.',
+    },
+    {
+      id: 'personal_mcq_gemini',
+      label: 'MY_PERSONAL_AI (Free-Tier Gemini MCQ Engine)',
+      status: isDedicatedPersonalMcqKeyConfigured() ? 'healthy' : 'unconfigured',
+      detail: isDedicatedPersonalMcqKeyConfigured()
+        ? `Configured for Admin & Student MCQs (${FREE_TIER_GEMINI_MCQ_MODELS.join(', ')}).`
+        : isMcqGeminiConfigured()
+        ? `Using GEMINI_API_KEY fallback for MCQs (set MY_PERSONAL_AI for dedicated free-tier key).`
+        : 'MY_PERSONAL_AI not configured in Secrets / Vercel Environment Variables.',
     },
     {
       id: 'sarvam_voice',

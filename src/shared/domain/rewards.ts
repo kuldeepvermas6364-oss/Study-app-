@@ -7,8 +7,11 @@ export const REWARD_TIMEZONE = 'Asia/Kolkata';
 export const DAILY_CHECKIN_COINS = 10;
 export const REWARDED_AD_COINS = 15;
 export const DAILY_REWARDED_AD_CAP = 5;
+export const CLICK_TO_EARN_AD_COINS = 3;
+export const DAILY_CLICK_TO_EARN_AD_CAP = 15;
+export const CLICK_TO_EARN_MIN_VIEW_SECONDS = 5;
 
-export type RewardTransactionSource = 'daily_checkin' | 'rewarded_ad';
+export type RewardTransactionSource = 'daily_checkin' | 'rewarded_ad' | 'click_to_earn_ad';
 
 export interface RewardTransactionRecord {
   id: string;
@@ -43,6 +46,9 @@ export interface StudentRewardsSummary {
   rewardedAdCoinsPerView: number;
   rewardedAdsAvailable: boolean;
   rewardedAdsUnavailableReason: string;
+  clickToEarnClaimedToday: number;
+  dailyClickToEarnCap: number;
+  clickToEarnCoinsPerAd: number;
   nextEligibleResetIso: string;
   countdownLabel: string;
   recentTransactions: RewardTransactionRecord[];
@@ -144,4 +150,12 @@ export function countRewardedAdsForIstDate(
   istDateKey: string
 ): number {
   return transactions.filter((t) => t.source === 'rewarded_ad' && t.istDateKey === istDateKey).length;
+}
+
+export function countClickToEarnAdsForIstDate(
+  transactions: readonly RewardTransactionRecord[],
+  istDateKey: string
+): number {
+  return transactions.filter((t) => t.source === 'click_to_earn_ad' && t.istDateKey === istDateKey)
+    .length;
 }

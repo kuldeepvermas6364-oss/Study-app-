@@ -77,9 +77,11 @@ import {
   updateSessionProgressAsync,
 } from '../services/testSessionStore.ts';
 import {
+  claimClickToEarnAdAsync,
   claimStudentDailyCheckinAsync,
   deleteStudentRewardsAsync,
   getStudentRewardsSummaryAsync,
+  issueClickToEarnAdSessionAsync,
   verifyAndCreditRewardedAdAsync,
 } from '../services/rewardCoinsStore.ts';
 
@@ -634,6 +636,50 @@ studentRouter.post('/rewards/ad-verify', async (req: AuthenticatedRequest, res) 
   } catch (err: unknown) {
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to verify rewarded ad.',
+    });
+  }
+});
+
+studentRouter.post('/rewards/click-ad/start', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const result = await issueClickToEarnAdSessionAsync(id.uid, id.bearerToken);
+    res.status(result.statusCode).json({
+      ok: result.ok,
+      message: result.message,
+      adSessionToken: result.adSessionToken,
+      minViewSeconds: result.minViewSeconds,
+      coinsPerAd: result.coinsPerAd,
+      rewards: result.summary,
+      ...(result.ok ? {} : { error: result.message }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to start Click-to-Earn ad session.',
+    });
+  }
+});
+
+studentRouter.post('/rewards/click-ad/claim', async (req: AuthenticatedRequest, res) => {
+  const id = req.verifiedIdentity!;
+  try {
+    const adSessionToken =
+      typeof req.body?.adSessionToken === 'string' ? req.body.adSessionToken : '';
+    const result = await claimClickToEarnAdAsync(
+      id.uid,
+      { adSessionToken },
+      id.bearerToken
+    );
+    res.status(result.statusCode).json({
+      ok: result.ok,
+      message: result.message,
+      transaction: result.transaction,
+      rewards: result.summary,
+      ...(result.ok ? {} : { error: result.message }),
+    });
+  } catch (err: unknown) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Unable to credit Click-to-Earn ad coins.',
     });
   }
 });

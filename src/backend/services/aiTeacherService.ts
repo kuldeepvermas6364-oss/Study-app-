@@ -32,6 +32,13 @@ import {
   type GroqChatMessage,
   type GroqTokenUsage,
 } from './groqAiService.ts';
+import {
+  generateStudentMcqTeacherWithPersonalGemini,
+  isDedicatedPersonalMcqKeyConfigured,
+  isMcqGeminiConfigured,
+  mapPersonalGeminiMcqError,
+  shouldUsePersonalGeminiForTeacher,
+} from './personalMcqGeminiService.ts';
 
 export { AiConfigurationMissingError, AiProviderRequestError, isGroqConfigured };
 
@@ -148,6 +155,8 @@ export interface GenerateTeacherParams {
   recentMessages?: AiChatMessage[];
   selectedModel?: string;
   studentUidForDedup?: string;
+  hasMcqOptions?: boolean;
+  sourceContext?: 'pdf_study_sheet' | 'study_assistant';
   imageAttachment?: {
     base64Data: string;
     mimeType: string;
@@ -380,7 +389,56 @@ export async function generateAiTeacherResponse(
       : [];
   const hasImage = normalizedImages.length > 0;
 
-  // Primary Provider: Groq Free API
+  // Dedicated Free-Tier Gemini Route (`MY_PERSONAL_AI`) for MCQs, PDF Study Tools, and Image Doubts
+  const preferPersonalGemini = shouldUsePersonalGeminiForTeacher({
+    toolMode: params.toolMode,
+    practiceType: params.practiceType,
+    prompt: params.prompt,
+    hasMcqOptions: params.hasMcqOptions,
+    hasImage,
+    sourceContext: params.sourceContext,
+  });
+
+  const invokePersonalGemini = async (): Promise<AiTeacherResponsePayload> => {
+    const geminiResult = await generateStudentMcqTeacherWithPersonalGemini({
+      systemInstruction,
+      fullUserPrompt,
+      images: hasImage ? normalizedImages : undefined,
+    });
+    const parsedJson = extractJsonObjectFromText(geminiResult.rawText);
+    const parsed: Record<string, unknown> = parsedJson ?? {
+      answerMarkdown: geminiResult.rawText,
+      spokenSummary: geminiResult.rawText.replace(/[#*_`]/g, ' ').trim(),
+      sourceClassification:
+        params.verifiedSourcesUsed.length > 0
+          ? 'mixed_verified_and_general'
+          : 'general_knowledge_out_of_syllabus',
+      isOutOfSyllabus: false,
+    };
+    return normalizeTeacherPayload({
+      parsed,
+      input: params,
+      providerUsed: 'gemini',
+      modelUsed: geminiResult.modelUsed,
+    });
+  };
+
+  if (
+    isMcqGeminiConfigured() &&
+    ((isDedicatedPersonalMcqKeyConfigured() && preferPersonalGemini) || !isGroqConfigured())
+  ) {
+    try {
+      return await invokePersonalGemini();
+    } catch (err: unknown) {
+      const mapped = mapPersonalGeminiMcqError(err);
+      if (mapped.statusCode === 401 || !isGroqConfigured()) {
+        throw mapped;
+      }
+      // Fall through cleanly to Groq if MY_PERSONAL_AI hits a temporary rate limit and Groq is configured
+    }
+  }
+
+  // Primary Provider for non-MCQ text chats: Groq Free API (with automatic MY_PERSONAL_AI fallback on error)
   if (isGroqConfigured()) {
     const jsonInstruction = [
       systemInstruction,
@@ -412,35 +470,46 @@ export async function generateAiTeacherResponse(
         ]
       : fullUserPrompt;
 
-    const result = await callGroqChatCompletion({
-      messages: [
-        { role: 'system', content: jsonInstruction },
-        { role: 'user', content: userContent },
-      ],
-      model: getActiveGroqModel(params.selectedModel, hasImage),
-      hasVisionAttachment: hasImage,
-      expectJsonObject: !hasImage,
-      dedupKeySeed: `${params.studentUidForDedup ?? 'anon'}:${params.toolMode}:${params.context.language}:${params.prompt.slice(0, 250)}:${hasImage ? `img${normalizedImages.length}` : 'txt'}`,
-    });
+    try {
+      const result = await callGroqChatCompletion({
+        messages: [
+          { role: 'system', content: jsonInstruction },
+          { role: 'user', content: userContent },
+        ],
+        model: getActiveGroqModel(params.selectedModel, hasImage),
+        hasVisionAttachment: hasImage,
+        expectJsonObject: !hasImage,
+        dedupKeySeed: `${params.studentUidForDedup ?? 'anon'}:${params.toolMode}:${params.context.language}:${params.prompt.slice(0, 250)}:${hasImage ? `img${normalizedImages.length}` : 'txt'}`,
+      });
 
-    const parsedJson = extractJsonObjectFromText(result.rawText);
-    const parsed: Record<string, unknown> = parsedJson ?? {
-      answerMarkdown: result.rawText,
-      spokenSummary: result.rawText.replace(/[#*_`]/g, ' ').trim(),
-      sourceClassification:
-        params.verifiedSourcesUsed.length > 0
-          ? 'mixed_verified_and_general'
-          : 'general_knowledge_out_of_syllabus',
-      isOutOfSyllabus: false,
-    };
+      const parsedJson = extractJsonObjectFromText(result.rawText);
+      const parsed: Record<string, unknown> = parsedJson ?? {
+        answerMarkdown: result.rawText,
+        spokenSummary: result.rawText.replace(/[#*_`]/g, ' ').trim(),
+        sourceClassification:
+          params.verifiedSourcesUsed.length > 0
+            ? 'mixed_verified_and_general'
+            : 'general_knowledge_out_of_syllabus',
+        isOutOfSyllabus: false,
+      };
 
-    return normalizeTeacherPayload({
-      parsed,
-      input: params,
-      providerUsed: 'groq',
-      modelUsed: result.model,
-      tokenUsage: result.tokenUsage,
-    });
+      return normalizeTeacherPayload({
+        parsed,
+        input: params,
+        providerUsed: 'groq',
+        modelUsed: result.model,
+        tokenUsage: result.tokenUsage,
+      });
+    } catch (groqErr: unknown) {
+      if (isMcqGeminiConfigured()) {
+        try {
+          return await invokePersonalGemini();
+        } catch (geminiErr: unknown) {
+          throw mapPersonalGeminiMcqError(geminiErr);
+        }
+      }
+      throw groqErr;
+    }
   }
 
   // Optional Gemini fallback only when GROQ_API_KEY is absent & GEMINI_API_KEY is explicitly configured

@@ -700,6 +700,36 @@ export async function verifyStudentRewardedAd(
   });
 }
 
+export async function startStudentClickToEarnAd(token: string): Promise<{
+  ok: boolean;
+  message: string;
+  adSessionToken: string;
+  minViewSeconds: number;
+  coinsPerAd: number;
+  rewards: import('../shared/domain/rewards.ts').StudentRewardsSummary;
+}> {
+  return apiJson('/api/student/rewards/click-ad/start', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
+export async function claimStudentClickToEarnAd(
+  token: string,
+  adSessionToken: string
+): Promise<{
+  ok: boolean;
+  message: string;
+  transaction?: import('../shared/domain/rewards.ts').RewardTransactionRecord;
+  rewards: import('../shared/domain/rewards.ts').StudentRewardsSummary;
+}> {
+  return apiJson('/api/student/rewards/click-ad/claim', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ adSessionToken }),
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Protected Admin API Endpoints
 // ---------------------------------------------------------------------------
@@ -2151,6 +2181,7 @@ export async function requestAiTeacherAssist(
     difficulty?: 'easy' | 'medium' | 'hard';
     selectedQuestion?: Record<string, unknown>;
     selectedMaterialText?: string;
+    sourceContext?: 'pdf_study_sheet' | 'study_assistant';
     useWebSearch?: boolean;
     imageBase64?: string;
     imageMimeType?: string;

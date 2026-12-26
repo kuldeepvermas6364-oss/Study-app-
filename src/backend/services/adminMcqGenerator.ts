@@ -5,11 +5,9 @@
  * grounded in live DuckDuckGo web search snippets when enabled.
  */
 
-import { GoogleGenAI, ThinkingLevel, Type, type Schema } from '@google/genai';
 import type { DifficultyLevel } from '../../shared/types/academic.ts';
 import {
   isAnyAiConfigured,
-  isGeminiConfigured,
   isGroqConfigured,
 } from './aiTeacherService.ts';
 import {
@@ -26,6 +24,12 @@ import {
   getActiveGroqModel,
   type GroqTokenUsage,
 } from './groqAiService.ts';
+import {
+  generateAdminMcqsWithPersonalGemini,
+  isDedicatedPersonalMcqKeyConfigured,
+  isMcqGeminiConfigured,
+  mapPersonalGeminiMcqError,
+} from './personalMcqGeminiService.ts';
 
 export interface GeneratedAdminMcqDraft {
   questionText: string;
@@ -61,29 +65,6 @@ export interface GenerateAdminMcqsResult {
   modelUsed: string;
   tokenUsage?: GroqTokenUsage;
 }
-
-const ADMIN_MCQ_SCHEMA: Schema = {
-  type: Type.OBJECT,
-  properties: {
-    mcqs: {
-      type: Type.ARRAY,
-      items: {
-        type: Type.OBJECT,
-        properties: {
-          questionText: { type: Type.STRING },
-          options: { type: Type.ARRAY, items: { type: Type.STRING } },
-          correctOptionIndex: { type: Type.INTEGER },
-          explanation: { type: Type.STRING },
-          topicName: { type: Type.STRING },
-          difficulty: { type: Type.STRING },
-          marks: { type: Type.INTEGER },
-        },
-        required: ['questionText', 'options', 'correctOptionIndex', 'explanation'],
-      },
-    },
-  },
-  required: ['mcqs'],
-};
 
 export function buildAdminMcqSearchQuery(params: {
   topic: string;
@@ -241,9 +222,9 @@ export function normalizeGeneratedMcqItems(
 export async function generateAdminMcqsWithSearch(
   params: GenerateAdminMcqsParams
 ): Promise<GenerateAdminMcqsResult> {
-  if (!isAnyAiConfigured()) {
+  if (!isAnyAiConfigured() && !isMcqGeminiConfigured()) {
     throw new AiConfigurationMissingError(
-      'AI MCQ generation requires GROQ_API_KEY (or GEMINI_API_KEY) configured on the server.'
+      'AI MCQ generation requires MY_PERSONAL_AI (Gemini free-tier) or GROQ_API_KEY configured on the server.'
     );
   }
 
@@ -306,6 +287,51 @@ export async function generateAdminMcqsWithSearch(
 
   const userPrompt = `${webContextBlock}\n\nGenerate ${count} "${difficulty}" difficulty MCQs on "${cleanTopic}".`;
 
+  const shouldTryPersonalMcqGemini =
+    isMcqGeminiConfigured() && (isDedicatedPersonalMcqKeyConfigured() || !isGroqConfigured());
+
+  if (shouldTryPersonalMcqGemini) {
+    try {
+      const geminiRes = await generateAdminMcqsWithPersonalGemini({
+        systemPrompt,
+        userPrompt,
+      });
+      const parsed = extractJsonObjectFromText(geminiRes.rawText);
+      const mcqs = normalizeGeneratedMcqItems(parsed, {
+        fallbackTopic: cleanTopic,
+        fallbackDifficulty: difficulty,
+        defaultMarks: 1,
+        maxItems: count,
+      });
+
+      if (mcqs.length > 0) {
+        return {
+          mcqs,
+          webSearchUsed,
+          searchQuery,
+          searchEngine,
+          sources,
+          providerUsed: 'gemini',
+          modelUsed: geminiRes.modelUsed,
+        };
+      }
+
+      if (!isGroqConfigured()) {
+        throw new AiProviderRequestError(
+          'Gemini free-tier returned no valid structured MCQs. Please refine the topic and retry.',
+          502,
+          'AI_PARSE_ERROR'
+        );
+      }
+    } catch (err: unknown) {
+      const mapped = mapPersonalGeminiMcqError(err);
+      if (mapped.statusCode === 401 || !isGroqConfigured()) {
+        throw mapped;
+      }
+      // Fall back gracefully to Groq if MY_PERSONAL_AI hits transient/quota errors and Groq is configured
+    }
+  }
+
   if (isGroqConfigured()) {
     const result = await callGroqChatCompletion({
       messages: [
@@ -346,46 +372,7 @@ export async function generateAdminMcqsWithSearch(
     };
   }
 
-  if (!isGeminiConfigured()) {
-    throw new AiConfigurationMissingError('No AI provider key configured on server.');
-  }
-
-  const ai = new GoogleGenAI({
-    apiKey: process.env.GEMINI_API_KEY!.trim(),
-    httpOptions: { headers: { 'User-Agent': 'aistudio-build' } },
-  });
-
-  const response = await ai.models.generateContent({
-    model: 'gemini-4-hydrogen',
-    contents: userPrompt,
-    config: {
-      systemInstruction: systemPrompt,
-      responseMimeType: 'application/json',
-      responseSchema: ADMIN_MCQ_SCHEMA,
-      thinkingConfig: { thinkingLevel: ThinkingLevel.LOW },
-    },
-  });
-
-  const rawText = (response.text ?? '').trim();
-  const parsed = extractJsonObjectFromText(rawText);
-  const mcqs = normalizeGeneratedMcqItems(parsed, {
-    fallbackTopic: cleanTopic,
-    fallbackDifficulty: difficulty,
-    defaultMarks: 1,
-    maxItems: count,
-  });
-
-  if (mcqs.length === 0) {
-    throw new AiProviderRequestError('Gemini returned no valid structured MCQs. Please retry.', 502);
-  }
-
-  return {
-    mcqs,
-    webSearchUsed,
-    searchQuery,
-    searchEngine,
-    sources,
-    providerUsed: 'gemini',
-    modelUsed: 'gemini-4-hydrogen',
-  };
+  throw new AiConfigurationMissingError(
+    'No AI provider key configured on server for MCQ generation.'
+  );
 }
