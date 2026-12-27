@@ -208,6 +208,13 @@ export function NormalLearningDashboard({
     };
   }, []);
 
+  // Auto-select the first published board if the default board (e.g. board-cbse) does not exist
+  useEffect(() => {
+    if (boards.length > 0 && !boards.some((b) => b.id === selectedBoardId)) {
+      onSelectBoard(boards[0].id);
+    }
+  }, [boards, selectedBoardId, onSelectBoard]);
+
   useEffect(() => {
     let active = true;
     setError(null);
@@ -304,8 +311,13 @@ export function NormalLearningDashboard({
   const selectedBoard = boards.find((b) => b.id === selectedBoardId);
   const selectedStream = streams.find((s) => s.id === selectedStreamId) ?? streams[0];
 
+  const boardLabel = selectedBoard
+    ? /[a-zA-Z]/.test(selectedBoard.code || '')
+      ? selectedBoard.code
+      : selectedBoard.name
+    : 'Board';
   const breadcrumb = formatCurriculumBreadcrumb({
-    boardName: selectedBoard?.code ?? 'CBSE',
+    boardName: boardLabel,
     classLevel: selectedClass,
     streamName: selectedStream?.name ?? 'Stream',
   });

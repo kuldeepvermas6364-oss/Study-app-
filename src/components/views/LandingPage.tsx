@@ -148,6 +148,12 @@ export function LandingPage({
   }, []);
 
   useEffect(() => {
+    if (boards.length > 0 && !boards.some((b) => b.id === selectedBoardId)) {
+      onSelectBoard(boards[0].id);
+    }
+  }, [boards, selectedBoardId, onSelectBoard]);
+
+  useEffect(() => {
     let active = true;
     fetchStreams(selectedBoardId, selectedClass)
       .then((res) => {
