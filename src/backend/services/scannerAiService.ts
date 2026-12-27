@@ -29,13 +29,15 @@ import {
 import {
   generateScannerStructuredWithPersonalGemini,
   isMcqGeminiConfigured,
+  mapPersonalGeminiMcqError,
+  sanitizeGeminiApiKey,
 } from './personalMcqGeminiService.ts';
 
 const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const REQUEST_TIMEOUT_MS = 35_000;
 
 function getScannerGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = sanitizeGeminiApiKey(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     throw new AiConfigurationMissingError(
       'Scanner OCR & visual solver require GROQ_API_KEY configured on the server.'
@@ -52,37 +54,7 @@ function getScannerGeminiClient(): GoogleGenAI {
 }
 
 function mapGeminiError(err: unknown): AiProviderRequestError {
-  if (err instanceof AiConfigurationMissingError || err instanceof AiProviderRequestError) {
-    return err;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  if (
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('401') ||
-    msg.includes('403')
-  ) {
-    return new AiProviderRequestError(
-      'AI API key is invalid or unauthorized. Please check server configuration.',
-      401,
-      'AI_KEY_INVALID'
-    );
-  }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-    return new AiProviderRequestError(
-      'AI rate limit or quota reached. Please wait briefly and retry.',
-      429,
-      'AI_RATE_LIMIT'
-    );
-  }
-  if (msg.includes('TIMEOUT') || msg.includes('aborted')) {
-    return new AiProviderRequestError(
-      'Scanner OCR timed out after 35 seconds. Try cropping tighter or retrying this page.',
-      504,
-      'AI_TIMEOUT'
-    );
-  }
-  return new AiProviderRequestError(`Scanner AI request failed: ${msg}`, 502, 'AI_UPSTREAM_ERROR');
+  return mapPersonalGeminiMcqError(err, 'GEMINI_API_KEY');
 }
 
 const OCR_PAGE_SCHEMA: Schema = {
@@ -188,14 +160,18 @@ async function callScannerStructured(params: {
       };
     } catch (groqErr: unknown) {
       if (isMcqGeminiConfigured()) {
-        const geminiRes = await generateScannerStructuredWithPersonalGemini({
-          systemInstruction: params.systemInstruction,
-          promptText: params.promptText,
-          images: params.images,
-          jsonTemplateDescription: params.jsonTemplateDescription,
-        });
-        const parsed = extractJsonObjectFromText(geminiRes.rawText);
-        if (parsed) return parsed;
+        try {
+          const geminiRes = await generateScannerStructuredWithPersonalGemini({
+            systemInstruction: params.systemInstruction,
+            promptText: params.promptText,
+            images: params.images,
+            jsonTemplateDescription: params.jsonTemplateDescription,
+          });
+          const parsed = extractJsonObjectFromText(geminiRes.rawText);
+          if (parsed) return parsed;
+        } catch {
+          throw groqErr;
+        }
       }
       throw groqErr;
     }

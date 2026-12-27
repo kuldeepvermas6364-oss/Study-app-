@@ -325,10 +325,10 @@ export async function generateAdminMcqsWithSearch(
       }
     } catch (err: unknown) {
       const mapped = mapPersonalGeminiMcqError(err);
-      if (mapped.statusCode === 401 || !isGroqConfigured()) {
+      if (!isGroqConfigured()) {
         throw mapped;
       }
-      // Fall back gracefully to Groq if MY_PERSONAL_AI hits transient/quota errors and Groq is configured
+      // Fall back gracefully to Groq if MY_PERSONAL_AI fails or hits quota and Groq is configured
     }
   }
 

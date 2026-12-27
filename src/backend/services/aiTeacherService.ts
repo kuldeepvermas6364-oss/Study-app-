@@ -37,6 +37,7 @@ import {
   isDedicatedPersonalMcqKeyConfigured,
   isMcqGeminiConfigured,
   mapPersonalGeminiMcqError,
+  sanitizeGeminiApiKey,
   shouldUsePersonalGeminiForTeacher,
 } from './personalMcqGeminiService.ts';
 
@@ -46,7 +47,7 @@ const DEFAULT_GEMINI_MODEL = 'gemini-4-hydrogen';
 const REQUEST_TIMEOUT_MS = 35_000;
 
 export function isGeminiConfigured(): boolean {
-  return Boolean(process.env.GEMINI_API_KEY && process.env.GEMINI_API_KEY.trim().length > 0);
+  return sanitizeGeminiApiKey(process.env.GEMINI_API_KEY).length > 0;
 }
 
 export function isAnyAiConfigured(): boolean {
@@ -60,7 +61,7 @@ export function getPrimaryAiProvider(): 'groq' | 'gemini' | 'unconfigured' {
 }
 
 function getGeminiClient(): GoogleGenAI {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
+  const apiKey = sanitizeGeminiApiKey(process.env.GEMINI_API_KEY);
   if (!apiKey) {
     throw new AiConfigurationMissingError(
       'AI Teacher requires GROQ_API_KEY configured on the server.'
@@ -187,37 +188,7 @@ function normalizeSourceClassification(
 }
 
 function mapGeminiError(err: unknown): AiProviderRequestError {
-  if (err instanceof AiConfigurationMissingError || err instanceof AiProviderRequestError) {
-    return err;
-  }
-  const msg = err instanceof Error ? err.message : String(err);
-  if (
-    msg.includes('API_KEY_INVALID') ||
-    msg.includes('PERMISSION_DENIED') ||
-    msg.includes('401') ||
-    msg.includes('403')
-  ) {
-    return new AiProviderRequestError(
-      'AI API key is invalid or unauthorized. Please verify server environment secrets.',
-      401,
-      'AI_KEY_INVALID'
-    );
-  }
-  if (msg.includes('RESOURCE_EXHAUSTED') || msg.includes('429')) {
-    return new AiProviderRequestError(
-      'AI rate limit or quota reached. Please wait a moment and try again.',
-      429,
-      'AI_RATE_LIMIT'
-    );
-  }
-  if (msg.includes('TIMEOUT') || msg.includes('aborted')) {
-    return new AiProviderRequestError(
-      'The AI Teacher request timed out. Please retry with a shorter question.',
-      504,
-      'AI_TIMEOUT'
-    );
-  }
-  return new AiProviderRequestError(`AI Teacher service error: ${msg}`, 502, 'AI_UPSTREAM_ERROR');
+  return mapPersonalGeminiMcqError(err, 'GEMINI_API_KEY');
 }
 
 function normalizeTeacherPayload(params: {
@@ -431,10 +402,10 @@ export async function generateAiTeacherResponse(
       return await invokePersonalGemini();
     } catch (err: unknown) {
       const mapped = mapPersonalGeminiMcqError(err);
-      if (mapped.statusCode === 401 || !isGroqConfigured()) {
+      if (!isGroqConfigured()) {
         throw mapped;
       }
-      // Fall through cleanly to Groq if MY_PERSONAL_AI hits a temporary rate limit and Groq is configured
+      // Fall through cleanly to Groq whenever MY_PERSONAL_AI cannot fulfill the request and Groq is available
     }
   }
 
@@ -504,8 +475,8 @@ export async function generateAiTeacherResponse(
       if (isMcqGeminiConfigured()) {
         try {
           return await invokePersonalGemini();
-        } catch (geminiErr: unknown) {
-          throw mapPersonalGeminiMcqError(geminiErr);
+        } catch {
+          throw groqErr;
         }
       }
       throw groqErr;

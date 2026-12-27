@@ -3,28 +3,45 @@ import assert from 'node:assert/strict';
 import {
   FREE_TIER_GEMINI_MCQ_MODELS,
   getMcqGeminiApiKey,
+  getMcqGeminiKeyCandidates,
   isDedicatedPersonalMcqKeyConfigured,
   isMcqGeminiConfigured,
   isMcqTaskForTeacher,
   mapPersonalGeminiMcqError,
+  sanitizeGeminiApiKey,
   shouldUsePersonalGeminiForTeacher,
 } from './personalMcqGeminiService.ts';
 
-test('getMcqGeminiApiKey prioritizes MY_PERSONAL_AI over GEMINI_API_KEY', () => {
+test('sanitizeGeminiApiKey strips quotes, whitespace, and Bearer prefix', () => {
+  assert.equal(sanitizeGeminiApiKey('  "AIzaSyTest123456"  '), 'AIzaSyTest123456');
+  assert.equal(sanitizeGeminiApiKey("'AIzaSySingleQuoted'"), 'AIzaSySingleQuoted');
+  assert.equal(sanitizeGeminiApiKey('Bearer AIzaSyBearerKey\n'), 'AIzaSyBearerKey');
+  assert.equal(sanitizeGeminiApiKey('   '), '');
+  assert.equal(sanitizeGeminiApiKey(undefined), '');
+});
+
+test('getMcqGeminiApiKey and getMcqGeminiKeyCandidates prioritize MY_PERSONAL_AI over GEMINI_API_KEY', () => {
   const prevPersonal = process.env.MY_PERSONAL_AI;
   const prevGemini = process.env.GEMINI_API_KEY;
 
   try {
-    process.env.MY_PERSONAL_AI = '  personal-key-123  ';
+    process.env.MY_PERSONAL_AI = '  "personal-key-123"  ';
     process.env.GEMINI_API_KEY = 'general-key-456';
     assert.equal(getMcqGeminiApiKey(), 'personal-key-123');
     assert.equal(isDedicatedPersonalMcqKeyConfigured(), true);
     assert.equal(isMcqGeminiConfigured(), true);
+    assert.deepEqual(getMcqGeminiKeyCandidates(), [
+      { apiKey: 'personal-key-123', source: 'MY_PERSONAL_AI' },
+      { apiKey: 'general-key-456', source: 'GEMINI_API_KEY' },
+    ]);
 
     delete process.env.MY_PERSONAL_AI;
     assert.equal(getMcqGeminiApiKey(), 'general-key-456');
     assert.equal(isDedicatedPersonalMcqKeyConfigured(), false);
     assert.equal(isMcqGeminiConfigured(), true);
+    assert.deepEqual(getMcqGeminiKeyCandidates(), [
+      { apiKey: 'general-key-456', source: 'GEMINI_API_KEY' },
+    ]);
 
     delete process.env.GEMINI_API_KEY;
     assert.equal(getMcqGeminiApiKey(), null);
@@ -82,10 +99,25 @@ test('isMcqTaskForTeacher identifies MCQ generation and MCQ explanation tasks ac
   assert.equal(isMcqTaskForTeacher({ toolMode: 'concept_explainer' }), false);
 });
 
-test('mapPersonalGeminiMcqError maps invalid key and quota errors to structured status codes', () => {
-  const authErr = mapPersonalGeminiMcqError(new Error('401 API_KEY_INVALID'));
+test('mapPersonalGeminiMcqError distinguishes API_KEY_INVALID from 403 free-tier/permission errors and redacts keys', () => {
+  const authErr = mapPersonalGeminiMcqError(new Error('401 API_KEY_INVALID'), 'MY_PERSONAL_AI');
   assert.equal(authErr.statusCode, 401);
   assert.equal(authErr.code, 'AI_KEY_INVALID');
+
+  const freeTierErr = mapPersonalGeminiMcqError(
+    new Error('403 The Gemini API free tier is not available for this project.'),
+    'MY_PERSONAL_AI'
+  );
+  assert.equal(freeTierErr.statusCode, 403);
+  assert.equal(freeTierErr.code, 'AI_FREE_TIER_UNAVAILABLE');
+
+  const refererErr = mapPersonalGeminiMcqError(
+    new Error('403 PERMISSION_DENIED: Requests from referer <empty> are blocked for key AIzaSySecretKey123456'),
+    'MY_PERSONAL_AI'
+  );
+  assert.equal(refererErr.statusCode, 403);
+  assert.equal(refererErr.code, 'AI_PERMISSION_DENIED');
+  assert.equal(refererErr.message.includes('AIzaSySecretKey123456'), false);
 
   const quotaErr = mapPersonalGeminiMcqError(new Error('429 RESOURCE_EXHAUSTED'));
   assert.equal(quotaErr.statusCode, 429);
