@@ -19,6 +19,7 @@ import { pyqRouter } from './routes/pyq.ts';
 import { scannerRouter } from './routes/scanner.ts';
 import { studentRouter } from './routes/student.ts';
 import { adminVideosRouter, videosRouter } from './routes/videos.ts';
+import { seoRouter } from './routes/seo.ts';
 
 export function createApiApp() {
   const app = express();
@@ -34,6 +35,7 @@ export function createApiApp() {
     next();
   });
 
+  app.use('/', seoRouter);
   app.use('/api', healthRouter);
   app.use('/api/ads', adsRouter);
   app.use('/api/curriculum', curriculumRouter);
