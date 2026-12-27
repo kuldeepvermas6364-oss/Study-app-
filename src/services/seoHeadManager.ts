@@ -1,6 +1,9 @@
 import {
+  DEFAULT_OG_IMAGE_ALT,
+  DEFAULT_OG_IMAGE_URL,
   getRouteSeoMeta,
   SITE_NAME,
+  SITE_ORIGIN,
   type SeoRouteKey,
 } from '../shared/domain/seo.ts';
 
@@ -26,6 +29,21 @@ function upsertLinkTag(rel: string, href: string): void {
     document.head.appendChild(el);
   }
   el.setAttribute('href', href);
+}
+
+function upsertJsonLd(id: string, data: Record<string, unknown> | null): void {
+  const existing = document.head.querySelector(`script[type="application/ld+json"][id="${id}"]`);
+  if (!data) {
+    existing?.remove();
+    return;
+  }
+  const el = existing ?? document.createElement('script');
+  el.setAttribute('type', 'application/ld+json');
+  el.setAttribute('id', id);
+  el.textContent = JSON.stringify(data);
+  if (!existing) {
+    document.head.appendChild(el);
+  }
 }
 
 export function applyRouteSeoMeta(route: SeoRouteKey): void {
@@ -54,4 +72,59 @@ export function applyRouteSeoMeta(route: SeoRouteKey): void {
   upsertMetaTag('name', 'twitter:description', meta.description);
   upsertMetaTag('name', 'twitter:image', meta.ogImage);
   upsertMetaTag('name', 'twitter:image:alt', meta.ogImageAlt);
+
+  if (route === 'admin' || route === 'admin-login') {
+    upsertJsonLd('vidyasetu-dynamic-ld', null);
+  } else {
+    upsertJsonLd('vidyasetu-dynamic-ld', {
+      '@context': 'https://schema.org',
+      '@type': 'WebSite',
+      name: SITE_NAME,
+      url: SITE_ORIGIN,
+      potentialAction: {
+        '@type': 'SearchAction',
+        target: `${SITE_ORIGIN}/search?q={search_term_string}`,
+        'query-input': 'required name=search_term_string',
+      },
+    });
+  }
+}
+
+export function applyDynamicSeoMeta(params: {
+  title: string;
+  description: string;
+  keywords: string[];
+  canonicalPath: string;
+  robots?: 'index, follow' | 'noindex, nofollow';
+  jsonLd?: Record<string, unknown> | null;
+}): void {
+  if (typeof document === 'undefined' || !document.head) return;
+
+  const cleanPath = params.canonicalPath.startsWith('/') ? params.canonicalPath : `/${params.canonicalPath}`;
+  const canonicalUrl = `${SITE_ORIGIN}${cleanPath}`;
+  const robots = params.robots ?? 'index, follow';
+
+  document.title = params.title;
+  upsertMetaTag('name', 'description', params.description);
+  upsertMetaTag('name', 'keywords', params.keywords.join(', '));
+  upsertMetaTag('name', 'robots', robots);
+  upsertLinkTag('canonical', canonicalUrl);
+
+  upsertMetaTag('property', 'og:type', 'website');
+  upsertMetaTag('property', 'og:site_name', SITE_NAME);
+  upsertMetaTag('property', 'og:url', canonicalUrl);
+  upsertMetaTag('property', 'og:title', params.title);
+  upsertMetaTag('property', 'og:description', params.description);
+  upsertMetaTag('property', 'og:image', DEFAULT_OG_IMAGE_URL);
+  upsertMetaTag('property', 'og:image:alt', DEFAULT_OG_IMAGE_ALT);
+
+  upsertMetaTag('name', 'twitter:card', 'summary_large_image');
+  upsertMetaTag('name', 'twitter:title', params.title);
+  upsertMetaTag('name', 'twitter:description', params.description);
+  upsertMetaTag('name', 'twitter:image', DEFAULT_OG_IMAGE_URL);
+  upsertMetaTag('name', 'twitter:image:alt', DEFAULT_OG_IMAGE_ALT);
+
+  if (params.jsonLd !== undefined) {
+    upsertJsonLd('vidyasetu-dynamic-ld', params.jsonLd);
+  }
 }

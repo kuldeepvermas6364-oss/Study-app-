@@ -4,7 +4,14 @@ import { getRoutePath, isPlainLeftClick } from '../../shared/domain/seo.ts';
 import type { TextScaleOption, ThemeMode } from '../../shared/types/accessibility.ts';
 import { ThemeAndTextControls } from '../design-system/ThemeAndTextControls.tsx';
 
-export type AppViewRoute = 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
+export type AppViewRoute =
+  | 'landing'
+  | 'normal'
+  | 'search'
+  | 'pyq'
+  | 'audio'
+  | 'admin-login'
+  | 'admin';
 
 interface TopBarProps {
   currentView: AppViewRoute;
@@ -34,8 +41,8 @@ export function TopBar({
   const adminTarget: AppViewRoute = isVerifiedAdmin ? 'admin' : 'admin-login';
   const navItems: Array<{ id: AppViewRoute; label: string; isActiveCheck: (v: AppViewRoute) => boolean }> = [
     { id: 'landing', label: 'Overview', isActiveCheck: (v) => v === 'landing' },
-    { id: 'normal', label: 'Normal Mode', isActiveCheck: (v) => v === 'normal' },
-    { id: 'audio', label: 'Audio Mode', isActiveCheck: (v) => v === 'audio' },
+    { id: 'normal', label: 'Study Hub', isActiveCheck: (v) => v === 'normal' },
+    { id: 'search', label: 'PYQ & Search', isActiveCheck: (v) => v === 'search' || v === 'pyq' },
     {
       id: adminTarget,
       label: isVerifiedAdmin ? 'Admin Panel' : 'Admin Login',
@@ -50,13 +57,13 @@ export function TopBar({
     onNavigate(view);
   };
 
-  const modeSwitchTarget: AppViewRoute = currentView === 'normal' ? 'audio' : 'normal';
+  const modeSwitchTarget: AppViewRoute = currentView === 'normal' ? 'search' : 'normal';
   const modeSwitchLabel =
     currentView === 'normal'
-      ? 'Switch to Audio Mode'
-      : currentView === 'audio'
-      ? 'Switch to Normal Mode'
-      : 'Open Normal Mode';
+      ? 'Search PYQs'
+      : currentView === 'search' || currentView === 'pyq'
+      ? 'Open Study Hub'
+      : 'Open Study Hub';
   const modeSwitchClass =
     currentView === 'normal'
       ? 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-400 dark:text-slate-950 dark:hover:bg-teal-300'

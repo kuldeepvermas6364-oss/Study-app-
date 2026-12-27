@@ -1,14 +1,21 @@
-export type SeoRouteKey = 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
+export type SeoRouteKey =
+  | 'landing'
+  | 'normal'
+  | 'search'
+  | 'pyq'
+  | 'audio'
+  | 'admin-login'
+  | 'admin';
 
 export const SITE_ORIGIN = 'https://study-app-ten-alpha.vercel.app';
 export const SITE_NAME = 'VidyaSetu';
 export const DEFAULT_OG_IMAGE_URL = `${SITE_ORIGIN}/pwa-512x512.png`;
 export const DEFAULT_OG_IMAGE_ALT =
-  'VidyaSetu — Accessible Smart Education Platform for Class 10 and Class 12 students in India';
+  'VidyaSetu — UP Board Class 10 and Class 12 PYQ Papers, Model Papers, Notes & Smart Search';
 
 export interface RouteSeoMeta {
   route: SeoRouteKey;
-  path: '/' | '/normal' | '/audio' | '/admin-login' | '/admin';
+  path: '/' | '/normal' | '/search' | '/pyq' | '/audio' | '/admin-login' | '/admin';
   title: string;
   description: string;
   keywords: string;
@@ -23,25 +30,29 @@ export interface RouteSeoMeta {
 
 const SHARED_KEYWORDS = [
   'VidyaSetu',
+  'UP Board PYQ',
+  'UPMSP Model Paper',
   'Class 10 notes',
   'Class 12 notes',
-  'audio learning for students',
+  'UP Board previous year paper',
   'NCERT study material',
-  'accessible education India',
+  'यूपी बोर्ड मॉडल पेपर',
+  'यूपी बोर्ड प्रश्न पत्र',
 ];
 
 export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   landing: {
     route: 'landing',
     path: '/',
-    title: 'VidyaSetu — Class 10 & 12 Smart Notes & Audio Learning',
+    title: 'UP Board Class 10 & 12 PYQ, Model Papers & Notes | VidyaSetu',
     description:
-      "Study Class 10 & Class 12 NCERT notes, PDFs, 5-year PYQs, mock tests, and voice-first audio lessons on VidyaSetu — India's accessible education platform.",
+      'Free UP Board Class 10 & 12 NCERT notes, previous year papers, model papers, VVI questions & solved PDFs in Hindi and English.',
     keywords: [
       ...SHARED_KEYWORDS,
-      'CBSE Class 10 study app',
-      'CBSE Class 12 board exam prep',
-      'Hindi English notes',
+      'UP Board study material',
+      'Class 12 Hindi Question Paper',
+      'Class 10 important questions',
+      'board exam preparation India',
     ].join(', '),
     canonicalUrl: `${SITE_ORIGIN}/`,
     robots: 'index, follow',
@@ -54,17 +65,62 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   normal: {
     route: 'normal',
     path: '/normal',
-    title: 'Class 10 & 12 Notes, PDFs, PYQs & Mock Tests | VidyaSetu',
+    title: 'Class 10 & 12 Study Hub, Notes PDF & PYQ Bank | VidyaSetu',
     description:
-      'Read Class 10 & 12 NCERT board notes, solved 5-year PYQs, video lessons, and mock tests in Hindi & English with VidyaSetu Normal Visual Learning Mode.',
+      'Read UP Board Class 10 & 12 NCERT board notes, solved previous year papers, PDFs, video lessons, and mock tests in Hindi & English on VidyaSetu.',
     keywords: [
       ...SHARED_KEYWORDS,
       'Class 10 PDF notes',
       'Class 12 PYQ solved papers',
       'NCERT mock tests',
-      'board exam preparation India',
+      'handwritten notes PDF',
     ].join(', '),
     canonicalUrl: `${SITE_ORIGIN}/normal`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  search: {
+    route: 'search',
+    path: '/search',
+    title: 'UP Board Smart Search — PYQ, Model Papers & VVI | VidyaSetu',
+    description:
+      'Search UP Board Class 10 & 12 previous year papers, model papers, VVI questions, chapter-wise notes & solved PDFs in Hindi, English, or Hinglish.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'UP Board search',
+      'UP Board question paper PDF',
+      'UP Board VVI questions 2026',
+      'पुराने प्रश्न पत्र',
+      'अति महत्वपूर्ण प्रश्न',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/search`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  pyq: {
+    route: 'pyq',
+    path: '/pyq',
+    title: 'UP Board Class 10 & 12 PYQ & Solved Papers PDF | VidyaSetu',
+    description:
+      'Download UP Board Class 10 and Class 12 previous year question papers, last 5 year papers, repeated questions, and solved PDFs in Hindi & English.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'UP Board PYQ 2026',
+      'UP Board PYQ 2025',
+      'last 5 year paper UP Board',
+      'repeated questions UP Board',
+      'पिछले वर्षों के प्रश्न',
+      'हल सहित प्रश्न पत्र',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/pyq`,
     robots: 'index, follow',
     ogType: 'website',
     ogLocale: 'en_IN',
@@ -75,18 +131,12 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   audio: {
     route: 'audio',
     path: '/audio',
-    title: 'Audio Learning Mode for Class 10 & 12 | VidyaSetu India',
+    title: 'Audio Learning Mode | VidyaSetu',
     description:
-      'Hands-free audio lessons, voice navigation, and read-aloud NCERT notes for Class 10 & 12 students and visually impaired learners on VidyaSetu Audio Mode.',
-    keywords: [
-      ...SHARED_KEYWORDS,
-      'voice navigation study app',
-      'visually impaired students India',
-      'read aloud NCERT notes',
-      'hands-free audio lessons',
-    ].join(', '),
+      'Accessible audio lessons and read-aloud study resources on VidyaSetu.',
+    keywords: ['VidyaSetu', 'audio learning', 'read aloud notes'].join(', '),
     canonicalUrl: `${SITE_ORIGIN}/audio`,
-    robots: 'index, follow',
+    robots: 'noindex, nofollow',
     ogType: 'website',
     ogLocale: 'en_IN',
     ogImage: DEFAULT_OG_IMAGE_URL,

@@ -21,6 +21,7 @@ import { scannerRouter } from './routes/scanner.ts';
 import { studentRouter } from './routes/student.ts';
 import { adminVideosRouter, videosRouter } from './routes/videos.ts';
 import { seoRouter } from './routes/seo.ts';
+import { adminSeoRouter, seoApiRouter } from './routes/seoApi.ts';
 import { bumpContentVersionAsync } from './services/contentVersionStore.ts';
 
 export function createApiApp() {
@@ -44,7 +45,9 @@ export function createApiApp() {
       req.method === 'PUT' ||
       req.method === 'PATCH' ||
       req.method === 'DELETE';
-    if (isMutation && !req.path.startsWith('/quota/')) {
+    const isReadOnlyPost =
+      req.path.startsWith('/quota/') || req.path === '/seo/suggest-tags';
+    if (isMutation && !isReadOnlyPost) {
       res.on('finish', () => {
         if (res.statusCode >= 200 && res.statusCode < 400) {
           void bumpContentVersionAsync({
@@ -52,6 +55,8 @@ export function createApiApp() {
               ? ['adControls']
               : req.path.startsWith('/videos')
               ? ['media']
+              : req.path.startsWith('/seo/')
+              ? ['curriculum', 'pyq']
               : ['curriculum', 'pyq', 'media'],
             clearCaches: true,
             persistRemote: false,
@@ -65,6 +70,7 @@ export function createApiApp() {
   app.use('/', seoRouter);
   app.use('/api', healthRouter);
   app.use('/api/sync', syncVersionsRouter);
+  app.use('/api/seo', seoApiRouter);
   app.use('/api/ads', adsRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/pyq', pyqRouter);
@@ -75,6 +81,7 @@ export function createApiApp() {
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
   app.use('/api/admin/quota', adminQuotaRouter);
+  app.use('/api/admin/seo', adminSeoRouter);
   app.use('/api/admin/videos', adminVideosRouter);
   app.use('/api/admin/integrations', integrationsRouter);
   app.use('/api/admin/adsterra', adsterraRouter);

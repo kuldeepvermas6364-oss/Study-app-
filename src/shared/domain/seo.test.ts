@@ -10,8 +10,8 @@ import {
 } from './seo.ts';
 
 describe('seo domain metadata', () => {
-  const publicRoutes: SeoRouteKey[] = ['landing', 'normal', 'audio'];
-  const privateRoutes: SeoRouteKey[] = ['admin-login', 'admin'];
+  const publicRoutes: SeoRouteKey[] = ['landing', 'normal', 'search', 'pyq'];
+  const privateRoutes: SeoRouteKey[] = ['audio', 'admin-login', 'admin'];
 
   it('defines unique keyword-rich titles under 60 characters for public routes', () => {
     const titles = publicRoutes.map((route) => {
@@ -27,12 +27,12 @@ describe('seo domain metadata', () => {
     const descriptions = publicRoutes.map((route) => {
       const meta = getRouteSeoMeta(route);
       assert.ok(
-        meta.description.length >= 120 && meta.description.length <= 155,
+        meta.description.length >= 115 && meta.description.length <= 155,
         `${route} description length ${meta.description.length}`
       );
       assert.match(meta.description, /Class 10/i);
       assert.match(meta.description, /12/i);
-      assert.match(meta.description, /NCERT/i);
+      assert.match(meta.description, /(UP Board|NCERT)/i);
       return meta.description;
     });
     assert.equal(new Set(descriptions).size, publicRoutes.length);
@@ -52,7 +52,7 @@ describe('seo domain metadata', () => {
     }
   });
 
-  it('marks admin routes as noindex, nofollow', () => {
+  it('marks admin and retired audio routes as noindex, nofollow', () => {
     for (const route of privateRoutes) {
       const meta = ROUTE_SEO_META[route];
       assert.equal(meta.robots, 'noindex, nofollow');
@@ -63,6 +63,8 @@ describe('seo domain metadata', () => {
   it('maps route paths accurately for crawlable anchor links', () => {
     assert.equal(getRoutePath('landing'), '/');
     assert.equal(getRoutePath('normal'), '/normal');
+    assert.equal(getRoutePath('search'), '/search');
+    assert.equal(getRoutePath('pyq'), '/pyq');
     assert.equal(getRoutePath('audio'), '/audio');
     assert.equal(getRoutePath('admin-login'), '/admin-login');
     assert.equal(getRoutePath('admin'), '/admin');

@@ -1387,5 +1387,25 @@ service cloud.firestore {
         && incoming().updatedAt == request.time;
       allow delete: if false;
     }
+
+    match /seo_config/{docId} {
+      allow get: if isValidId(docId) && docId in ['keywords', 'tags', 'content_meta'];
+      allow list: if false;
+      allow create, update: if isValidId(docId)
+        && docId in ['keywords', 'tags', 'content_meta']
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /search_analytics/{docId} {
+      allow get: if isValidId(docId) && docId == 'summary' && isAdmin();
+      allow list: if false;
+      allow create, update: if isValidId(docId)
+        && docId == 'summary'
+        && isAdmin()
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
   }
 }

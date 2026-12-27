@@ -8,6 +8,7 @@ import {
   FileText,
   Film,
   FolderTree,
+  Globe,
   GraduationCap,
   HardDriveUpload,
   Headphones,
@@ -103,6 +104,7 @@ import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
 import { AdsterraDashboardHub } from '../admin/AdsterraDashboardHub.tsx';
 import { AdminAdControlsManager } from '../admin/AdminAdControlsManager.tsx';
+import { AdminSeoManager } from '../admin/AdminSeoManager.tsx';
 import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
 import { JarvisFloatingHud } from '../admin/JarvisFloatingHud.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
@@ -135,6 +137,7 @@ type AdminModuleId =
   | 'integrations'
   | 'adsterra_revenue'
   | 'ad_controls'
+  | 'seo_management'
   | 'settings'
   | 'logs';
 
@@ -202,6 +205,13 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     label: 'Monetization · Adsterra',
     group: 'operations',
     icon: TrendingUp,
+  },
+  {
+    id: 'seo_management',
+    label: 'SEO & Search',
+    group: 'operations',
+    icon: Globe,
+    isAllowed: canManageAppSettings,
   },
   {
     id: 'ad_controls',
@@ -870,6 +880,13 @@ export function AdminPanel({
           )}
           {activeModule === 'adsterra_revenue' && (
             <AdsterraDashboardHub
+              highContrast={highContrast}
+              token={activeToken}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'seo_management' && (
+            <AdminSeoManager
               highContrast={highContrast}
               token={activeToken}
               onFeedback={handleFeedback}

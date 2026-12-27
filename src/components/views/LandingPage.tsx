@@ -668,33 +668,26 @@ export function LandingPage({
               </div>
             </button>
 
-            {/* Tile 2: Audio Learning */}
+            {/* Tile 2: PYQ & Smart Search */}
             <button
               type="button"
-              onClick={() => onNavigate('audio')}
+              onClick={() => onNavigate('search')}
               className="group relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-violet-400 via-purple-600 to-indigo-700 dark:from-violet-600 dark:via-purple-700 dark:to-indigo-900 p-2.5 sm:p-5 text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[184px] cursor-pointer text-left"
             >
               <div className="flex flex-col items-center text-center gap-2 sm:gap-3 pt-1">
                 <svg viewBox="0 0 64 48" className="w-12 h-9 sm:w-16 sm:h-12 drop-shadow-sm" aria-hidden="true">
-                  <path
-                    d="M14 28v-5c0-10 8-17 18-17s18 7 18 17v5"
-                    stroke="#FFFFFF"
-                    strokeWidth="4.5"
-                    strokeLinecap="round"
-                    fill="none"
-                  />
-                  <rect x="10" y="24" width="9" height="16" rx="4.5" fill="#FFFFFF" />
-                  <rect x="45" y="24" width="9" height="16" rx="4.5" fill="#FFFFFF" />
+                  <circle cx="28" cy="22" r="13" stroke="#FFFFFF" strokeWidth="4.5" fill="none" />
+                  <line x1="38" y1="31" x2="50" y2="42" stroke="#FFFFFF" strokeWidth="4.5" strokeLinecap="round" />
                 </svg>
                 <div>
                   <span className="block font-display text-sm sm:text-lg font-bold leading-tight">
-                    Audio Learning
+                    PYQ &amp; Search
                   </span>
                 </div>
               </div>
               <div className="mt-2 pt-2 border-t border-white/20 flex items-center justify-between gap-1.5">
                 <span className="text-[11px] sm:text-sm font-medium text-white/95 leading-tight">
-                  सुनकर सीखें
+                  पेपर और प्रश्न खोजें
                 </span>
                 <span className="w-6 h-6 sm:w-8 sm:h-8 rounded-full bg-white text-purple-700 flex items-center justify-center shrink-0 shadow-sm group-hover:translate-x-0.5 transition-transform">
                   <ArrowRight className="w-3.5 h-3.5 sm:w-4 sm:h-4" aria-hidden="true" />

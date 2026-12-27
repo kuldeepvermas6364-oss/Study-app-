@@ -1,4 +1,4 @@
-import { Compass, FileText, Headphones, Home, Layers, Menu, Plus, Sparkles, User, X } from 'lucide-react';
+import { Compass, FileText, Home, Layers, Menu, Plus, Search, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
 import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.tsx';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
@@ -14,6 +14,7 @@ import { AdManagerProvider } from './components/ads/AdManager.tsx';
 import { AudioLearningDashboard } from './components/views/AudioLearningDashboard.tsx';
 import { LandingPage, type WorkspaceNavigationOptions } from './components/views/LandingPage.tsx';
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
+import { SmartSearchPyqHub } from './components/views/SmartSearchPyqHub.tsx';
 import { useAuth } from './context/AuthContext.tsx';
 import {
   cacheOfflineStudyText,
@@ -89,6 +90,8 @@ const BUILT_IN_ORIENTATION_TRACKS: AudioTrackDescriptor[] = [
 function getInitialViewFromLocation(): AppViewRoute {
   const path = window.location.pathname.toLowerCase();
   if (path === '/normal') return 'normal';
+  if (path === '/search' || path.startsWith('/up-board/')) return 'search';
+  if (path === '/pyq') return 'pyq';
   if (path === '/audio') return 'audio';
   if (path === '/admin-login') return 'admin-login';
   if (path === '/admin') return 'admin';
@@ -691,7 +694,9 @@ export default function App() {
     }
     const labelMap: Record<AppViewRoute, string> = {
       landing: 'Overview landing page',
-      normal: 'Normal Learning Mode dashboard',
+      normal: 'Study Hub dashboard',
+      search: 'UP Board Smart Search',
+      pyq: 'UP Board PYQ Bank',
       audio: 'Audio Learning Mode dashboard',
       'admin-login': 'Admin Login page',
       admin: 'Admin Panel workspace',
@@ -748,7 +753,12 @@ export default function App() {
   };
 
   const adSurface = {
-    currentView,
+    currentView: (currentView === 'search' || currentView === 'pyq' ? 'normal' : currentView) as
+      | 'landing'
+      | 'normal'
+      | 'audio'
+      | 'admin-login'
+      | 'admin',
     activeSection: activeStudentSection,
     isExamRunning,
     isAuthScreen:
@@ -855,6 +865,24 @@ export default function App() {
             onExamRunningChange={setIsExamRunning}
           />
         )}
+        {(currentView === 'search' || currentView === 'pyq') && (
+          <SmartSearchPyqHub
+            mode={currentView === 'pyq' ? 'pyq' : 'search'}
+            initialClassLevel={
+              window.location.pathname.toLowerCase().includes('/class-10')
+                ? 10
+                : window.location.pathname.toLowerCase().includes('/class-12')
+                ? 12
+                : selectedClass
+            }
+            onOpenStudyHub={(opts) => {
+              if (opts?.classLevel === 10 || opts?.classLevel === 12) {
+                setSelectedClass(opts.classLevel);
+              }
+              handleOpenStudentWorkspace('normal', opts?.section ?? 'subjects');
+            }}
+          />
+        )}
         {currentView === 'audio' && (
           <AudioLearningDashboard
             prefs={prefs}
@@ -949,14 +977,21 @@ export default function App() {
               onClick={(e) => handleAnchorNavigate(e, 'normal')}
               className="hover:underline cursor-pointer"
             >
-              Normal Mode
+              Study Hub
             </a>
             <a
-              href={getRoutePath('audio')}
-              onClick={(e) => handleAnchorNavigate(e, 'audio')}
+              href={getRoutePath('pyq')}
+              onClick={(e) => handleAnchorNavigate(e, 'pyq')}
               className="hover:underline cursor-pointer"
             >
-              Audio Mode
+              PYQ Bank
+            </a>
+            <a
+              href={getRoutePath('search')}
+              onClick={(e) => handleAnchorNavigate(e, 'search')}
+              className="hover:underline cursor-pointer"
+            >
+              Smart Search
             </a>
             <a
               href={getRoutePath(adminProfile ? 'admin' : 'admin-login')}
@@ -970,8 +1005,8 @@ export default function App() {
         </div>
       </footer>
 
-      {/* Unified Bottom App Navigation Bar (All previous tabs + Study Hamburger tab) */}
-      {(currentView === 'landing' || currentView === 'normal' || currentView === 'audio') && (
+      {/* Unified Bottom App Navigation Bar */}
+      {(currentView === 'landing' || currentView === 'normal' || currentView === 'search' || currentView === 'pyq' || currentView === 'audio') && (
         <>
           <nav
             aria-label="Main bottom navigation"
@@ -1022,19 +1057,19 @@ export default function App() {
               </span>
             </div>
 
-            <button
-              type="button"
-              onClick={() => handleOpenStudentWorkspace('normal', 'pyq')}
-              aria-current={currentView === 'normal' && activeStudentSection === 'pyq' ? 'page' : undefined}
+            <a
+              href={getRoutePath('pyq')}
+              onClick={(e) => handleAnchorNavigate(e, 'pyq')}
+              aria-current={currentView === 'pyq' || (currentView === 'normal' && activeStudentSection === 'pyq') ? 'page' : undefined}
               className={`h-full flex flex-col items-center justify-center gap-0.5 text-[11px] leading-tight font-semibold cursor-pointer ${
-                currentView === 'normal' && activeStudentSection === 'pyq'
+                currentView === 'pyq' || (currentView === 'normal' && activeStudentSection === 'pyq')
                   ? 'text-blue-700 dark:text-blue-400 font-bold'
                   : 'text-slate-600 dark:text-slate-300'
               }`}
             >
               <FileText className="w-5 h-5" aria-hidden="true" />
               <span>PYQ</span>
-            </button>
+            </a>
 
             <button
               type="button"
@@ -1135,24 +1170,24 @@ export default function App() {
                 </button>
 
                 <a
-                  href={getRoutePath('audio')}
+                  href={getRoutePath('search')}
                   onClick={(e) => {
                     if (!isPlainLeftClick(e)) return;
                     setBottomStudyMenuOpen(false);
-                    handleAnchorNavigate(e, 'audio');
+                    handleAnchorNavigate(e, 'search');
                   }}
-                  aria-current={currentView === 'audio' ? 'page' : undefined}
+                  aria-current={currentView === 'search' || currentView === 'pyq' ? 'page' : undefined}
                   className={`w-full min-h-12 px-3.5 py-2.5 rounded-xl border text-left flex items-center gap-3 cursor-pointer ${
-                    currentView === 'audio'
-                      ? 'border-purple-600 bg-purple-50 dark:bg-purple-950/50 text-purple-800 dark:text-purple-200 font-bold'
+                    currentView === 'search' || currentView === 'pyq'
+                      ? 'border-blue-600 bg-blue-50 dark:bg-blue-950/50 text-blue-800 dark:text-blue-200 font-bold'
                       : 'border-slate-200 dark:border-slate-800 hover:bg-slate-50 dark:hover:bg-slate-800/70 text-slate-800 dark:text-slate-100'
                   }`}
                 >
-                  <Headphones className="w-5 h-5 text-purple-700 dark:text-purple-400 shrink-0" aria-hidden="true" />
+                  <Search className="w-5 h-5 text-blue-700 dark:text-blue-400 shrink-0" aria-hidden="true" />
                   <div>
-                    <p className="text-sm font-bold leading-tight">Audio Learning</p>
+                    <p className="text-sm font-bold leading-tight">PYQ &amp; Smart Search</p>
                     <p className="text-[11px] text-slate-500 dark:text-slate-400">
-                      Hands-free audio lessons &amp; voice mode
+                      Hindi, English &amp; Hinglish UP Board search
                     </p>
                   </div>
                 </a>
@@ -1244,15 +1279,16 @@ export default function App() {
                     Mock Tests
                   </button>
                   <a
-                    href={getRoutePath('audio')}
+                    href={getRoutePath('search')}
                     onClick={(e) => {
                       if (!isPlainLeftClick(e)) return;
                       setMobileCreateSheetOpen(false);
-                      handleAnchorNavigate(e, 'audio');
+                      handleAnchorNavigate(e, 'search');
                     }}
-                    className="min-h-12 p-3 rounded-2xl bg-purple-100 dark:bg-purple-950/60 text-purple-950 dark:text-purple-100 font-bold text-xs text-left flex items-center cursor-pointer"
+                    className="min-h-12 p-3 rounded-2xl bg-blue-100 dark:bg-blue-950/60 text-blue-950 dark:text-blue-100 font-bold text-xs text-left flex items-center gap-1.5 cursor-pointer"
                   >
-                    Audio Learning Mode
+                    <Search className="w-4 h-4 shrink-0" aria-hidden="true" />
+                    <span>UP Board Smart Search</span>
                   </a>
                 </div>
               </div>

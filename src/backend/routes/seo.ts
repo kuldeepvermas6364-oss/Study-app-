@@ -1,29 +1,69 @@
 /**
- * SEO Sitemap & Robots Routes for Google Search Ranking
- * Generates dynamic sitemap.xml and robots.txt optimized for board exam PYQs and notes.
+ * SEO Sitemap & Robots Routes for Google Search Indexing
+ * Only exposes public/published study URLs — never private student data, admin routes, or authenticated PDFs.
  */
 
 import { Router, type Request, type Response } from 'express';
+import { SITE_ORIGIN } from '../../shared/domain/seo.ts';
+import { getContentSeoMetaMapAsync } from '../services/seoRegistryStore.ts';
 
 export const seoRouter = Router();
 
-seoRouter.get('/sitemap.xml', (_req: Request, res: Response) => {
-  const domain = 'https://study-app-ten-alpha.vercel.app';
+function escapeXml(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
+seoRouter.get('/sitemap.xml', async (_req: Request, res: Response) => {
   const now = new Date().toISOString().slice(0, 10);
 
-  const urls = [
-    { loc: `${domain}/`, priority: '1.0', changefreq: 'daily' },
-    { loc: `${domain}/normal`, priority: '0.9', changefreq: 'daily' },
-    { loc: `${domain}/audio`, priority: '0.8', changefreq: 'weekly' },
+  const staticUrls: Array<{ loc: string; priority: string; changefreq: string }> = [
+    { loc: `${SITE_ORIGIN}/`, priority: '1.0', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/pyq`, priority: '0.95', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/search`, priority: '0.95', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/normal`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/up-board/class-10`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/up-board/class-12`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/up-board/class-12/science`, priority: '0.85', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/up-board/class-12/commerce`, priority: '0.8', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/up-board/class-12/arts`, priority: '0.8', changefreq: 'weekly' },
   ];
+
+  const seenLocs = new Set(staticUrls.map((u) => u.loc));
+  const dynamicUrls: Array<{ loc: string; priority: string; changefreq: string; lastmod?: string }> = [];
+
+  try {
+    const metaMap = await getContentSeoMetaMapAsync();
+    for (const record of Object.values(metaMap)) {
+      if (record.isPublic === false || !record.slug) continue;
+      const cleanSlug = record.slug.startsWith('/') ? record.slug : `/${record.slug}`;
+      const loc = `${SITE_ORIGIN}${cleanSlug}`;
+      if (seenLocs.has(loc)) continue;
+      seenLocs.add(loc);
+      dynamicUrls.push({
+        loc,
+        priority: '0.75',
+        changefreq: 'weekly',
+        lastmod: record.updatedAt ? record.updatedAt.slice(0, 10) : now,
+      });
+    }
+  } catch {
+    // Graceful fallback: always serve core public routes even if Firestore is unavailable.
+  }
+
+  const allUrls = [...staticUrls, ...dynamicUrls.slice(0, 500)];
 
   const xml = `<?xml version="1.0" encoding="UTF-8"?>
 <urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">
-${urls
+${allUrls
   .map(
     (u) => `  <url>
-    <loc>${u.loc}</loc>
-    <lastmod>${now}</lastmod>
+    <loc>${escapeXml(u.loc)}</loc>
+    <lastmod>${'lastmod' in u && u.lastmod ? u.lastmod : now}</lastmod>
     <changefreq>${u.changefreq}</changefreq>
     <priority>${u.priority}</priority>
   </url>`
@@ -32,20 +72,26 @@ ${urls
 </urlset>`;
 
   res.setHeader('Content-Type', 'application/xml; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(xml);
 });
 
 seoRouter.get('/robots.txt', (_req: Request, res: Response) => {
-  const domain = 'https://study-app-ten-alpha.vercel.app';
   const txt = `User-agent: *
 Allow: /
+Allow: /pyq
+Allow: /search
+Allow: /normal
+Allow: /up-board/
 Disallow: /admin
+Disallow: /admin-login
 Disallow: /api/admin
 Disallow: /api/student
 
-Sitemap: ${domain}/sitemap.xml
+Sitemap: ${SITE_ORIGIN}/sitemap.xml
 `;
 
   res.setHeader('Content-Type', 'text/plain; charset=utf-8');
+  res.setHeader('Cache-Control', 'public, max-age=3600');
   res.send(txt);
 });
