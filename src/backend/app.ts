@@ -16,10 +16,12 @@ import { healthRouter } from './routes/health.ts';
 import { integrationsRouter } from './routes/integrations.ts';
 import { notificationsRouter } from './routes/notifications.ts';
 import { pyqRouter } from './routes/pyq.ts';
+import { adminQuotaRouter, syncVersionsRouter } from './routes/quota.ts';
 import { scannerRouter } from './routes/scanner.ts';
 import { studentRouter } from './routes/student.ts';
 import { adminVideosRouter, videosRouter } from './routes/videos.ts';
 import { seoRouter } from './routes/seo.ts';
+import { bumpContentVersionAsync } from './services/contentVersionStore.ts';
 
 export function createApiApp() {
   const app = express();
@@ -35,8 +37,34 @@ export function createApiApp() {
     next();
   });
 
+  // Automatically invalidate cached study data & bump version on successful Admin writes
+  app.use('/api/admin', (req, res, next) => {
+    const isMutation =
+      req.method === 'POST' ||
+      req.method === 'PUT' ||
+      req.method === 'PATCH' ||
+      req.method === 'DELETE';
+    if (isMutation && !req.path.startsWith('/quota/')) {
+      res.on('finish', () => {
+        if (res.statusCode >= 200 && res.statusCode < 400) {
+          void bumpContentVersionAsync({
+            scopes: req.path.startsWith('/adsterra/ad-controls')
+              ? ['adControls']
+              : req.path.startsWith('/videos')
+              ? ['media']
+              : ['curriculum', 'pyq', 'media'],
+            clearCaches: true,
+            persistRemote: false,
+          }).catch(() => undefined);
+        }
+      });
+    }
+    next();
+  });
+
   app.use('/', seoRouter);
   app.use('/api', healthRouter);
+  app.use('/api/sync', syncVersionsRouter);
   app.use('/api/ads', adsRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/pyq', pyqRouter);
@@ -46,6 +74,7 @@ export function createApiApp() {
   app.use('/api/notifications', notificationsRouter);
   app.use('/api/ai', aiRouter);
   app.use('/api/scanner', scannerRouter);
+  app.use('/api/admin/quota', adminQuotaRouter);
   app.use('/api/admin/videos', adminVideosRouter);
   app.use('/api/admin/integrations', integrationsRouter);
   app.use('/api/admin/adsterra', adsterraRouter);

@@ -1,9 +1,8 @@
 /**
- * Centralized AdManager Provider, Real-Time Firestore Sync, Global Script Injector,
- * Safety Gate & Placement Slots controlled via Admin Panel.
+ * Centralized AdManager Provider, Version-Synced Cached Fetch (zero onSnapshot listener),
+ * Global Script Injector, Safety Gate & Placement Slots controlled via Admin Panel.
  */
 
-import { doc, onSnapshot } from 'firebase/firestore';
 import {
   createContext,
   useContext,
@@ -12,8 +11,12 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { db, handleFirestoreError, OperationType } from '../../firebase.ts';
 import { fetchPublicAdControls } from '../../services/apiClient.ts';
+import {
+  fetchRemoteContentVersions,
+  getCachedData,
+  setCachedData,
+} from '../../services/firestoreCache.ts';
 import {
   SCRIPT_AD_UNITS,
   canDisplayAdsOnSurface,
@@ -110,40 +113,40 @@ export function AdManagerProvider({
     surface.hasActiveOverlayBlockingContent,
   ]);
 
-  // Initial fetch
+  // Version-synced cached fetch (replaces continuous onSnapshot listener to save daily quota)
   useEffect(() => {
     let cancelled = false;
-    fetchPublicAdControls()
-      .then((cfg) => {
-        if (!cancelled && cfg) {
-          setAdControls(normalizeAdControlsConfig(cfg));
+    const cacheKey = 'ad_controls_global';
+
+    const localCached = getCachedData<AdControlsConfig>(cacheKey, { allowStale: true });
+    if (localCached) {
+      setAdControls(normalizeAdControlsConfig(localCached));
+    }
+
+    fetchRemoteContentVersions(false)
+      .then(async (versions) => {
+        if (cancelled) return;
+        const freshCached = getCachedData<AdControlsConfig>(cacheKey, {
+          expectedVersion: versions?.adControlsVersion,
+        });
+        if (freshCached) {
+          setAdControls(normalizeAdControlsConfig(freshCached));
+          return;
+        }
+        const remote = await fetchPublicAdControls();
+        if (!cancelled && remote) {
+          const normalized = normalizeAdControlsConfig(remote);
+          setAdControls(normalized);
+          setCachedData(cacheKey, normalized, versions?.adControlsVersion);
         }
       })
       .catch(() => {
-        // Fallback to default
+        // Silent fallback to cached/default config
       });
+
     return () => {
       cancelled = true;
     };
-  }, []);
-
-  // Real-time Firestore sync listener for ad controls
-  useEffect(() => {
-    const path = 'ad_controls/global';
-    const ref = doc(db, 'ad_controls', 'global');
-    const unsubscribe = onSnapshot(
-      ref,
-      (snapshot) => {
-        if (snapshot.exists()) {
-          const data = snapshot.data();
-          setAdControls(normalizeAdControlsConfig(data));
-        }
-      },
-      (error) => {
-        handleFirestoreError(error, OperationType.GET, path);
-      }
-    );
-    return unsubscribe;
   }, []);
 
   useGlobalScriptInjector(adsPermitted, adControls);

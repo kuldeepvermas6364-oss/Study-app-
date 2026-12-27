@@ -33,7 +33,38 @@ import {
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
 
+import {
+  formatBilingualQuotaMessage,
+  isQuotaErrorLike,
+} from '../../shared/domain/quota.ts';
+import {
+  getCachedContentVersions,
+} from '../services/contentVersionStore.ts';
+import {
+  recordCacheHit,
+  registerServerCacheClearer,
+  runSingleFlight,
+} from '../services/quotaTracker.ts';
+
 export const curriculumRouter = Router();
+
+interface CacheEntry<T> {
+  payload: T;
+  timestamp: number;
+}
+
+const CURRICULUM_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes (auto-cleared on admin write)
+const curriculumContentCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+const boardsStreamsCache = new Map<string, CacheEntry<Record<string, unknown>>>();
+
+registerServerCacheClearer(() => {
+  curriculumContentCache.clear();
+  boardsStreamsCache.clear();
+});
+
+function isQuotaError(err: unknown): boolean {
+  return isQuotaErrorLike(err);
+}
 
 curriculumRouter.get('/boards', async (_req, res) => {
   const dbReady = Boolean(getFirebaseConfig());
@@ -149,8 +180,57 @@ curriculumRouter.get('/content', async (req, res) => {
     return;
   }
 
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const cacheKey = `${boardId}:${classLevel}:${streamId ?? 'all'}`;
+  const cachedEntry = curriculumContentCache.get(cacheKey);
+  if (!forceRefresh && cachedEntry && Date.now() - cachedEntry.timestamp < CURRICULUM_CACHE_TTL_MS) {
+    recordCacheHit('curriculum', 9);
+    res.json({
+      ...cachedEntry.payload,
+      servedFromCache: true,
+      contentVersion: getCachedContentVersions().curriculumVersion,
+    });
+    return;
+  }
+
   try {
-    const [
+    const responsePayload = await runSingleFlight(`curriculum:${cacheKey}`, async () => {
+      const [
+        allSubjects,
+        allChapters,
+        allTopics,
+        allNotes,
+        allPdfs,
+        allAudio,
+        allTests,
+        allTestQuestions,
+        allAssets,
+      ] = await Promise.all([
+        firestoreQueryPublished<Subject>('subjects'),
+        firestoreQueryPublished<Chapter>('chapters'),
+        firestoreQueryPublished<Topic>('topics'),
+        firestoreQueryPublished<StudyNote>('notes'),
+        firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
+        firestoreQueryPublished<AudioContentItem>('audio_content'),
+        firestoreQueryPublished<PracticeTest>('tests'),
+        firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
+        firestoreQueryPublished<UploadedAssetRecord>('uploaded_assets').catch(
+          () => [] as UploadedAssetRecord[]
+        ),
+      ]);
+      return {
+        allSubjects,
+        allChapters,
+        allTopics,
+        allNotes,
+        allPdfs,
+        allAudio,
+        allTests,
+        allTestQuestions,
+        allAssets,
+      };
+    });
+    const {
       allSubjects,
       allChapters,
       allTopics,
@@ -160,19 +240,7 @@ curriculumRouter.get('/content', async (req, res) => {
       allTests,
       allTestQuestions,
       allAssets,
-    ] = await Promise.all([
-      firestoreQueryPublished<Subject>('subjects'),
-      firestoreQueryPublished<Chapter>('chapters'),
-      firestoreQueryPublished<Topic>('topics'),
-      firestoreQueryPublished<StudyNote>('notes'),
-      firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
-      firestoreQueryPublished<AudioContentItem>('audio_content'),
-      firestoreQueryPublished<PracticeTest>('tests'),
-      firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
-      firestoreQueryPublished<UploadedAssetRecord>('uploaded_assets').catch(
-        () => [] as UploadedAssetRecord[]
-      ),
-    ]);
+    } = responsePayload;
 
     const subjects = allSubjects.filter(
       (s) =>
@@ -242,9 +310,10 @@ curriculumRouter.get('/content', async (req, res) => {
         createdAt: asset.createdAt,
       }));
 
-    res.json({
+    const resultPayload: Record<string, unknown> = {
       filter: { boardId, classLevel, streamId },
       databaseConnected: true,
+      contentVersion: getCachedContentVersions().curriculumVersion,
       subjects,
       chapters,
       topics,
@@ -258,8 +327,26 @@ curriculumRouter.get('/content', async (req, res) => {
         subjects.length > 0
           ? `Loaded ${subjects.length} published subjects from Cloud Firestore.`
           : 'No published subjects for this stream yet. Add and publish curriculum in the Admin Portal.',
-    });
+    };
+    curriculumContentCache.set(cacheKey, { payload: resultPayload, timestamp: Date.now() });
+    res.json(resultPayload);
   } catch (err: unknown) {
+    if (isQuotaError(err)) {
+      if (cachedEntry) {
+        res.json({
+          ...cachedEntry.payload,
+          servedFromCache: true,
+          quotaLimited: true,
+          message: formatBilingualQuotaMessage(true),
+        });
+        return;
+      }
+      res.status(429).json({
+        error: formatBilingualQuotaMessage(false),
+        code: 'RESOURCE_EXHAUSTED',
+      });
+      return;
+    }
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to load published curriculum.',
     });

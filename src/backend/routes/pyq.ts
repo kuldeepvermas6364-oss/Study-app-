@@ -26,7 +26,26 @@ import {
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
 
+import {
+  clampListPageLimit,
+  formatBilingualQuotaMessage,
+  isQuotaErrorLike,
+} from '../../shared/domain/quota.ts';
+import { getCachedContentVersions } from '../services/contentVersionStore.ts';
+import {
+  recordCacheHit,
+  registerServerCacheClearer,
+  runSingleFlight,
+} from '../services/quotaTracker.ts';
+
 export const pyqRouter = Router();
+
+const PYQ_CACHE_TTL_MS = 10 * 60 * 1000;
+const pyqRecordsCache = new Map<string, { payload: Record<string, unknown>; timestamp: number }>();
+
+registerServerCacheClearer(() => {
+  pyqRecordsCache.clear();
+});
 
 pyqRouter.get('/records', async (req, res) => {
   const boardId = sanitizeIdParam(req.query.boardId) ?? 'board-cbse';
@@ -81,19 +100,37 @@ pyqRouter.get('/records', async (req, res) => {
     return;
   }
 
+  const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+  const pageLimit = req.query.limit ? clampListPageLimit(req.query.limit, 25) : null;
+  const cacheKey = `${boardId}:${classLevel}:${streamId ?? 'all'}:${subjectId ?? 'all'}:${year ?? 'all'}:${chapterId ?? 'all'}:${topicId ?? 'all'}:${questionFormat}:${marks ?? 'all'}:${difficulty}:${language}:${searchText.trim().toLowerCase()}:${pageLimit ?? 'all'}`;
+  const cachedEntry = pyqRecordsCache.get(cacheKey);
+  if (!forceRefresh && cachedEntry && Date.now() - cachedEntry.timestamp < PYQ_CACHE_TTL_MS) {
+    recordCacheHit('pyq', 7);
+    res.json({
+      ...cachedEntry.payload,
+      servedFromCache: true,
+      pyqVersion: getCachedContentVersions().pyqVersion,
+    });
+    return;
+  }
+
   try {
-    const [allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc] =
-      await Promise.all([
-        firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }),
-        firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }),
-        firestoreQueryPublished<RepeatedQuestionCluster>('repeated_questions', {
-          requireVerified: true,
-        }),
-        firestoreQueryPublished<Subject>('subjects'),
-        firestoreQueryPublished<Chapter>('chapters'),
-        firestoreQueryPublished<Topic>('topics'),
-        firestoreGetDocument<AppSettingsRecord>('app_settings', 'global').catch(() => null),
-      ]);
+    const raw = await runSingleFlight(`pyq:${cacheKey}`, async () => {
+      const [allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc] =
+        await Promise.all([
+          firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }),
+          firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }),
+          firestoreQueryPublished<RepeatedQuestionCluster>('repeated_questions', {
+            requireVerified: true,
+          }),
+          firestoreQueryPublished<Subject>('subjects'),
+          firestoreQueryPublished<Chapter>('chapters'),
+          firestoreQueryPublished<Topic>('topics'),
+          firestoreGetDocument<AppSettingsRecord>('app_settings', 'global').catch(() => null),
+        ]);
+      return { allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc };
+    });
+    const { allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc } = raw;
 
     const lookbackYears = Math.max(1, Math.min(10, Number(settingsDoc?.pyqLookbackYears) || 5));
 
@@ -171,14 +208,21 @@ pyqRouter.get('/records', async (req, res) => {
       papers: boardClassPapers,
     });
 
-    res.json({
+    const pagedQuestions = pageLimit ? filteredQuestions.slice(0, pageLimit) : filteredQuestions;
+    const pagedPapers = pageLimit ? filteredPapers.slice(0, pageLimit) : filteredPapers;
+
+    const payload: Record<string, unknown> = {
       filter: { boardId, classLevel },
       databaseConnected: true,
+      pyqVersion: getCachedContentVersions().pyqVersion,
       verifiedPaperCount: boardClassPapers.length,
       lookbackYears,
       fiveYearWindow,
-      questions: filteredQuestions,
-      papers: filteredPapers,
+      questions: pagedQuestions,
+      totalQuestions: filteredQuestions.length,
+      hasMoreQuestions: pageLimit !== null && filteredQuestions.length > pageLimit,
+      papers: pagedPapers,
+      totalPapers: filteredPapers.length,
       subjects,
       chapters,
       topics,
@@ -188,8 +232,26 @@ pyqRouter.get('/records', async (req, res) => {
         verifiedOnlyFrequencies: true,
         manualAdminReviewSupported: true,
       },
-    });
+    };
+    pyqRecordsCache.set(cacheKey, { payload, timestamp: Date.now() });
+    res.json(payload);
   } catch (err: unknown) {
+    if (isQuotaErrorLike(err)) {
+      if (cachedEntry) {
+        res.json({
+          ...cachedEntry.payload,
+          servedFromCache: true,
+          quotaLimited: true,
+          message: formatBilingualQuotaMessage(true),
+        });
+        return;
+      }
+      res.status(429).json({
+        error: formatBilingualQuotaMessage(false),
+        code: 'RESOURCE_EXHAUSTED',
+      });
+      return;
+    }
     res.status(500).json({
       error: err instanceof Error ? err.message : 'Unable to load verified PYQ archive.',
     });

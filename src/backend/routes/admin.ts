@@ -121,6 +121,7 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
+import { registerServerCacheClearer } from '../services/quotaTracker.ts';
 import {
   getRichAttemptByIdAsync,
   listRichAttemptsForTestAsync,
@@ -440,29 +441,45 @@ adminRouter.get(
   })
 );
 
+const ADMIN_OVERVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
+let cachedAdminOverview: { payload: Record<string, unknown>; timestamp: number } | null = null;
+registerServerCacheClearer(() => {
+  cachedAdminOverview = null;
+});
+
 adminRouter.get(
   '/overview',
   asyncHandler(async (req, res) => {
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    if (
+      !forceRefresh &&
+      cachedAdminOverview &&
+      Date.now() - cachedAdminOverview.timestamp < ADMIN_OVERVIEW_CACHE_TTL_MS
+    ) {
+      res.json({ ...cachedAdminOverview.payload, servedFromCache: true });
+      return;
+    }
+
     const token = req.adminContext!.bearerToken;
     const [boards, streams, subjects, chapters, notes, pyqs, papers, students, tests, logs] =
       await Promise.all([
-        firestoreListCollection<EducationBoard>('boards', token),
-        firestoreListCollection<AcademicStream>('streams', token),
-        firestoreListCollection<Subject>('subjects', token),
-        firestoreListCollection<Chapter>('chapters', token),
-        firestoreListCollection<StudyNote>('notes', token),
-        firestoreListCollection<PyqQuestion>('pyqs', token),
-        firestoreListCollection<QuestionPaper>('question_papers', token),
-        firestoreListCollection<StudentAccountRecord>('students', token),
-        firestoreListCollection<PracticeTest>('tests', token),
-        firestoreListCollection<AdminActivityLog>('admin_activity_logs', token),
+        firestoreListCollection<EducationBoard>('boards', token, { limit: 50 }),
+        firestoreListCollection<AcademicStream>('streams', token, { limit: 100 }),
+        firestoreListCollection<Subject>('subjects', token, { limit: 100 }),
+        firestoreListCollection<Chapter>('chapters', token, { limit: 150 }),
+        firestoreListCollection<StudyNote>('notes', token, { limit: 150 }),
+        firestoreListCollection<PyqQuestion>('pyqs', token, { limit: 150 }),
+        firestoreListCollection<QuestionPaper>('question_papers', token, { limit: 100 }),
+        firestoreListCollection<StudentAccountRecord>('students', token, { limit: 100 }),
+        firestoreListCollection<PracticeTest>('tests', token, { limit: 100 }),
+        firestoreListCollection<AdminActivityLog>('admin_activity_logs', token, { limit: 25 }),
       ]);
 
     const sortedLogs = [...logs]
       .sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''))
       .slice(0, 20);
 
-    res.json({
+    const payload: Record<string, unknown> = {
       totalClasses: 2, // Strictly Class 10 & Class 12
       totalBoards: boards.length,
       totalStreams: streams.length,
@@ -474,7 +491,9 @@ adminRouter.get(
       totalStudents: students.length,
       totalTests: tests.length,
       recentActivities: sortedLogs,
-    });
+    };
+    cachedAdminOverview = { payload, timestamp: Date.now() };
+    res.json(payload);
   })
 );
 

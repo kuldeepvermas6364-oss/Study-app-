@@ -4,6 +4,7 @@ import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.ts
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
 import { SkipLink } from './components/layout/SkipLink.tsx';
+import { QuotaFallbackBanner } from './components/layout/QuotaFallbackBanner.tsx';
 import { TopBar, type AppViewRoute } from './components/layout/TopBar.tsx';
 import { OfflineIndicator, PWAInstallButton } from './components/pwa/PWAInstallAndOffline.tsx';
 import type { TestsDashboardTab } from './components/student/PracticeTestsSection.tsx';
@@ -801,6 +802,8 @@ export default function App() {
         onTextScaleChange={handleTextScaleChange}
         onToggleHighContrast={handleToggleHighContrast}
       />
+
+      <QuotaFallbackBanner />
 
       <main id="main-content" tabIndex={-1} className="flex-1 focus:outline-none">
         {currentView === 'landing' && (

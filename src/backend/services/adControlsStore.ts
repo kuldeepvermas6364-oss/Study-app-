@@ -16,13 +16,19 @@ import {
   firestoreCommitDocument,
   firestoreGetDocument,
 } from './firestoreRest.ts';
+import { bumpContentVersionAsync } from './contentVersionStore.ts';
+import { recordCacheHit, registerServerCacheClearer } from './quotaTracker.ts';
 
 const AD_CONTROLS_COLLECTION = 'ad_controls';
 const AD_CONTROLS_DOC_ID = 'global';
-const CACHE_TTL_MS = 10_000;
+const CACHE_TTL_MS = 5 * 60 * 1000; // 5 minutes; invalidated immediately on admin toggle
 
 let cachedControls: AdControlsConfig | null = null;
 let cachedAtMs = 0;
+
+registerServerCacheClearer(() => {
+  cachedAtMs = 0;
+});
 
 export interface AdControlsPatchInput {
   masterEnabled?: boolean;
@@ -70,6 +76,7 @@ export async function getAdControlsConfigAsync(options?: {
 }): Promise<AdControlsConfig> {
   const now = Date.now();
   if (!options?.forceRefresh && cachedControls && now - cachedAtMs < CACHE_TTL_MS) {
+    recordCacheHit('ad_controls', 1);
     return cachedControls;
   }
 
@@ -120,16 +127,17 @@ export async function updateAdControlsConfigAsync(params: {
     },
   });
 
-  const saved = await firestoreGetDocument<AdControlsConfig>(
-    AD_CONTROLS_COLLECTION,
-    AD_CONTROLS_DOC_ID,
-    params.bearerToken
-  ).catch(() => null);
-
-  const finalConfig = saved ? normalizeAdControlsConfig(saved) : next;
-  cachedControls = finalConfig;
+  // Skip redundant post-write GET re-read to save 1 Firestore read unit per toggle
+  cachedControls = next;
   cachedAtMs = Date.now();
-  return finalConfig;
+  await bumpContentVersionAsync({
+    scopes: ['adControls'],
+    bearerToken: params.bearerToken,
+    actorUid: params.actorUid,
+    clearCaches: false,
+    persistRemote: false,
+  }).catch(() => undefined);
+  return next;
 }
 
 export function __resetAdControlsCacheForTests() {

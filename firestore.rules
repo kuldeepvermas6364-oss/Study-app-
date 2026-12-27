@@ -1370,5 +1370,22 @@ service cloud.firestore {
         && incoming().submittedAt == existing().submittedAt;
       allow delete: if isValidId(attemptId) && ((isSignedIn() && existing().studentId == request.auth.uid) || isPlatformAdmin());
     }
+
+    match /sync_meta/{metaId} {
+      allow get: if isValidId(metaId) && metaId == 'versions';
+      allow list: if false;
+      allow create, update: if isValidId(metaId)
+        && metaId == 'versions'
+        && isAdmin()
+        && incoming().keys().hasAll(['curriculumVersion', 'pyqVersion', 'mediaVersion', 'adControlsVersion', 'updatedAt'])
+        && incoming().keys().hasOnly(['curriculumVersion', 'pyqVersion', 'mediaVersion', 'adControlsVersion', 'updatedByUid', 'updatedAt'])
+        && incoming().curriculumVersion is int && incoming().curriculumVersion >= 1
+        && incoming().pyqVersion is int && incoming().pyqVersion >= 1
+        && incoming().mediaVersion is int && incoming().mediaVersion >= 1
+        && incoming().adControlsVersion is int && incoming().adControlsVersion >= 1
+        && (!('updatedByUid' in incoming()) || (incoming().updatedByUid is string && incoming().updatedByUid.size() <= 128))
+        && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
   }
 }

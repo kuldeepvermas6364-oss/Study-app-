@@ -91,6 +91,7 @@ import {
   StudentManager,
 } from '../admin/AdminOperationsManagers.tsx';
 import { AdminOverviewSection } from '../admin/AdminOverviewSection.tsx';
+import { AdminQuotaSaverCard } from '../admin/AdminQuotaSaverCard.tsx';
 import { PdfDocumentsManager } from '../admin/AdminPdfLibraryManager.tsx';
 import {
   AdminTeamManager,
@@ -623,17 +624,23 @@ export function AdminPanel({
           }`}
         >
           {activeModule === 'overview' && (
-            <AdminOverviewSection
-              highContrast={highContrast}
-              token={activeToken}
-              stats={stats}
-              loading={loading}
-              initializingDefaults={initializingDefaults}
-              onInitializeDefaults={() => void handleInitDefaults()}
-              onRefresh={() => void refreshAllData()}
-              onSelectModule={(id) => selectModule(id as AdminModuleId)}
-              onFeedback={handleFeedback}
-            />
+            <div className="space-y-6">
+              <AdminQuotaSaverCard
+                getFreshToken={getFreshToken}
+                onAnnounce={onAnnounce}
+              />
+              <AdminOverviewSection
+                highContrast={highContrast}
+                token={activeToken}
+                stats={stats}
+                loading={loading}
+                initializingDefaults={initializingDefaults}
+                onInitializeDefaults={() => void handleInitDefaults()}
+                onRefresh={() => void refreshAllData()}
+                onSelectModule={(id) => selectModule(id as AdminModuleId)}
+                onFeedback={handleFeedback}
+              />
+            </div>
           )}
           {activeModule === 'boards' && (
             <BoardManager

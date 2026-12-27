@@ -10,6 +10,7 @@ import {
   FileText,
   Headphones,
   History,
+  RefreshCw,
   Repeat,
   Sparkles,
   X,
@@ -38,6 +39,15 @@ import {
   type CurriculumContentResponse,
   type PyqRecordsResponse,
 } from '../../services/apiClient.ts';
+import {
+  emitQuotaExceededEvent,
+  fetchRemoteContentVersions,
+  formatQuotaErrorMessage,
+  getCachedData,
+  isQuotaExceededError,
+  setCachedData,
+} from '../../services/firestoreCache.ts';
+import { enqueueCoalescedWrite } from '../../services/writeBatcher.ts';
 import type { SpeechSegment } from '../../shared/domain/speechPreparation.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import { formatCurriculumBreadcrumb } from '../../shared/domain/curriculum.ts';
@@ -151,6 +161,7 @@ export function NormalLearningDashboard({
   const [pyqState, setPyqState] = useState<PyqRecordsResponse | null>(null);
   const [bookmarks, setBookmarks] = useState<RichStudentBookmark[]>([]);
   const [loading, setLoading] = useState(true);
+  const [refreshNonce, setRefreshNonce] = useState(0);
   const [error, setError] = useState<string | null>(null);
   const [previewPdf, setPreviewPdf] = useState<{
     assetId: string;
@@ -199,32 +210,87 @@ export function NormalLearningDashboard({
 
   useEffect(() => {
     let active = true;
-    setLoading(true);
     setError(null);
+    const manualRefresh = refreshNonce > 0;
 
-    fetchStreams(selectedBoardId, selectedClass)
-      .then((streamRes) => {
-        if (!active) return;
+    const cacheKeyContent = `curriculum_${selectedBoardId}_${selectedClass}_${selectedStreamId || 'default'}`;
+    const cacheKeyPyq = `pyq_${selectedBoardId}_${selectedClass}_${selectedStreamId || 'default'}`;
+
+    // Paint cached data immediately so UI feels instant
+    const staleLocalContent = selectedStreamId
+      ? getCachedData<CurriculumContentResponse>(cacheKeyContent, { allowStale: true })
+      : null;
+    const staleLocalPyq = selectedStreamId
+      ? getCachedData<PyqRecordsResponse>(cacheKeyPyq, { allowStale: true })
+      : null;
+    if (staleLocalContent && !manualRefresh) {
+      setContentState(staleLocalContent);
+      if (staleLocalPyq) setPyqState(staleLocalPyq);
+    }
+
+    setLoading(!staleLocalContent || manualRefresh);
+
+    fetchRemoteContentVersions(manualRefresh)
+      .then(async (versions) => {
+        if (!active) return null;
+
+        if (!manualRefresh && selectedStreamId) {
+          const freshContent = getCachedData<CurriculumContentResponse>(cacheKeyContent, {
+            expectedVersion: versions?.curriculumVersion,
+          });
+          const freshPyq = getCachedData<PyqRecordsResponse>(cacheKeyPyq, {
+            expectedVersion: versions?.pyqVersion,
+          });
+          if (freshContent && freshPyq) {
+            setContentState(freshContent);
+            setPyqState(freshPyq);
+            setLoading(false);
+            return null;
+          }
+        }
+
+        const streamRes = await fetchStreams(selectedBoardId, selectedClass);
+        if (!active) return null;
         setStreams(streamRes.streams);
         const matchingStream = streamRes.streams.find((s) => s.id === selectedStreamId);
         const nextStreamId = matchingStream?.id ?? streamRes.streams[0]?.id ?? '';
         if (nextStreamId && nextStreamId !== selectedStreamId) {
           onSelectStream(nextStreamId);
+          return null;
         }
-        return Promise.all([
+        const [contentRes, pyqRes] = await Promise.all([
           fetchCurriculumContent(selectedBoardId, selectedClass, nextStreamId),
           fetchPyqRecords(selectedBoardId, selectedClass, nextStreamId),
         ]);
+        return { contentRes, pyqRes, versions };
       })
       .then((results) => {
         if (!active || !results) return;
-        setContentState(results[0]);
-        setPyqState(results[1]);
+        setContentState(results.contentRes);
+        setPyqState(results.pyqRes);
+        setCachedData(cacheKeyContent, results.contentRes, results.versions?.curriculumVersion);
+        setCachedData(cacheKeyPyq, results.pyqRes, results.versions?.pyqVersion);
       })
       .catch((err: unknown) => {
-        if (active) {
-          setError(err instanceof Error ? err.message : 'Unable to load curriculum workspace.');
+        if (!active) return;
+        if (isQuotaExceededError(err)) {
+          const fallbackContent = getCachedData<CurriculumContentResponse>(cacheKeyContent, {
+            allowStale: true,
+          });
+          const fallbackPyq = getCachedData<PyqRecordsResponse>(cacheKeyPyq, {
+            allowStale: true,
+          });
+          const usingCache = Boolean(fallbackContent);
+          if (fallbackContent) {
+            setContentState(fallbackContent);
+            if (fallbackPyq) setPyqState(fallbackPyq);
+          }
+          const msg = formatQuotaErrorMessage(err, usingCache);
+          emitQuotaExceededEvent({ source: 'study_hub', usingCache, message: msg });
+          setError(msg);
+          return;
         }
+        setError(formatQuotaErrorMessage(err));
       })
       .finally(() => {
         if (active) setLoading(false);
@@ -233,7 +299,7 @@ export function NormalLearningDashboard({
     return () => {
       active = false;
     };
-  }, [selectedBoardId, selectedClass, selectedStreamId, onSelectStream]);
+  }, [selectedBoardId, selectedClass, selectedStreamId, onSelectStream, refreshNonce]);
 
   const selectedBoard = boards.find((b) => b.id === selectedBoardId);
   const selectedStream = streams.find((s) => s.id === selectedStreamId) ?? streams[0];
@@ -306,27 +372,31 @@ export function NormalLearningDashboard({
     if (!user) return;
     const subName = publishedSubjects.find((s) => s.id === params.subjectId)?.name;
     const ch = publishedChapters.find((c) => c.id === params.chapterId);
-    getFreshToken()
-      .then((tok) =>
-        tok
-          ? recordStudentHistoryEvent(tok, {
-              mode: 'normal',
-              activityType: params.activityType,
-              resourceId: params.resourceId,
-              title: params.title,
-              subjectId: params.subjectId ?? '',
-              subjectName: subName,
-              chapterId: params.chapterId ?? '',
-              chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
-              durationSeconds: params.durationSeconds,
-              durationDeltaSeconds: params.durationDeltaSeconds,
-              pageNumber: params.pageNumber,
-              completed: params.completed,
-              progressPercent: params.progressPercent,
-            })
-          : null
-      )
-      .catch(() => {});
+    const payload = {
+      mode: 'normal' as const,
+      activityType: params.activityType,
+      resourceId: params.resourceId,
+      title: params.title,
+      subjectId: params.subjectId ?? '',
+      subjectName: subName,
+      chapterId: params.chapterId ?? '',
+      chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+      durationSeconds: params.durationSeconds,
+      durationDeltaSeconds: params.durationDeltaSeconds,
+      pageNumber: params.pageNumber,
+      completed: params.completed,
+      progressPercent: params.progressPercent,
+    };
+    enqueueCoalescedWrite({
+      key: `history:${params.activityType}:${params.resourceId}`,
+      payload,
+      debounceMs: 10_000,
+      execute: async () => {
+        const tok = await getFreshToken();
+        if (!tok) return;
+        await recordStudentHistoryEvent(tok, payload);
+      },
+    });
   };
 
   const handleOpenNotePdf = (note: StudyNote) => {
@@ -617,13 +687,25 @@ export function NormalLearningDashboard({
             {breadcrumb}
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => onSelectSection('classes')}
-          className="min-h-10 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
-        >
-          Class {selectedClass} · Change
-        </button>
+        <div className="flex shrink-0 items-center gap-2">
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => setRefreshNonce((n) => n + 1)}
+            aria-label="Refresh study content"
+            className="inline-flex min-h-10 items-center gap-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 px-3 py-1.5 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 disabled:opacity-60 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${loading ? 'animate-spin' : ''}`} />
+            Refresh
+          </button>
+          <button
+            type="button"
+            onClick={() => onSelectSection('classes')}
+            className="min-h-10 px-3 py-1.5 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 text-xs font-semibold text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            Class {selectedClass} · Change
+          </button>
+        </div>
       </div>
 
       <StudentSectionNav

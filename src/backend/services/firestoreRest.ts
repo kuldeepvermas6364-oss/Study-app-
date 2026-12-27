@@ -6,6 +6,8 @@
 
 import fs from 'fs';
 import path from 'path';
+import { isQuotaErrorLike } from '../../shared/domain/quota.ts';
+import { record429Hit, recordReadOp, recordWriteOp } from './quotaTracker.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -182,7 +184,7 @@ export function buildRunQueryBody(params: {
   const structuredQuery: Record<string, unknown> = {
     from: [{ collectionId: params.collectionName }],
     orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
-    limit: params.limit ?? 500,
+    limit: params.limit ?? 100,
   };
 
   if (fieldFilters.length === 1) {
@@ -219,8 +221,8 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
   }
 
   const maxTotal = options?.limit;
-  const defaultPageSize = Math.max(1, Math.min(1000, options?.pageSize ?? 500));
-  const maxPages = Math.max(1, Math.min(20, options?.maxPages ?? 5));
+  const defaultPageSize = Math.max(1, Math.min(250, options?.pageSize ?? 100));
+  const maxPages = Math.max(1, Math.min(10, options?.maxPages ?? 2));
 
   const results: T[] = [];
   let startAfterDocName: string | undefined;
@@ -244,6 +246,9 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
     });
     if (!res.ok) {
       const text = await res.text();
+      if (res.status === 429 || isQuotaErrorLike(text)) {
+        record429Hit(collectionName);
+      }
       throw new Error(`Firestore list ${collectionName} failed (${res.status}): ${text}`);
     }
 
@@ -255,6 +260,8 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
         Boolean(r.document)
       )
       .map((r) => r.document);
+
+    recordReadOp(collectionName, Math.max(1, docs.length));
 
     for (const doc of docs) {
       results.push(fromFirestoreDocument<T>(doc));
@@ -310,20 +317,25 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
       structuredQuery: {
         from: [{ collectionId: collectionName }],
         where,
-        limit: 300,
+        limit: 100,
       },
     }),
   });
 
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 429 || isQuotaErrorLike(text)) {
+      record429Hit(collectionName);
+    }
     throw new Error(`Firestore query ${collectionName} failed (${res.status}): ${text}`);
   }
 
   const rows = (await res.json()) as Array<{
     document?: { name?: string; fields?: Record<string, FirestoreRestValue> };
   }>;
-  return rows.filter((r) => Boolean(r.document)).map((r) => fromFirestoreDocument<T>(r.document!));
+  const matched = rows.filter((r) => Boolean(r.document));
+  recordReadOp(collectionName, Math.max(1, matched.length));
+  return matched.map((r) => fromFirestoreDocument<T>(r.document!));
 }
 
 export async function firestoreGetDocument<T = Record<string, unknown>>(
@@ -339,11 +351,18 @@ export async function firestoreGetDocument<T = Record<string, unknown>>(
   const res = await fetch(`${baseUrl}/${collectionName}/${encodeURIComponent(docId)}`, {
     headers,
   });
-  if (res.status === 404) return null;
+  if (res.status === 404) {
+    recordReadOp(collectionName, 1);
+    return null;
+  }
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 429 || isQuotaErrorLike(text)) {
+      record429Hit(collectionName);
+    }
     throw new Error(`Firestore get ${collectionName}/${docId} failed (${res.status}): ${text}`);
   }
+  recordReadOp(collectionName, 1);
   const doc = (await res.json()) as {
     name?: string;
     fields?: Record<string, FirestoreRestValue>;
@@ -407,10 +426,14 @@ export async function firestoreCommitDocument(params: {
 
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 429 || isQuotaErrorLike(text)) {
+      record429Hit(params.collectionName);
+    }
     throw new Error(
       `Firestore commit ${params.collectionName}/${params.docId} failed (${res.status}): ${text}`
     );
   }
+  recordWriteOp(params.collectionName, 1);
 }
 
 export async function firestoreDeleteDocument(
@@ -425,6 +448,10 @@ export async function firestoreDeleteDocument(
   });
   if (!res.ok) {
     const text = await res.text();
+    if (res.status === 429 || isQuotaErrorLike(text)) {
+      record429Hit(collectionName);
+    }
     throw new Error(`Firestore delete ${collectionName}/${docId} failed (${res.status}): ${text}`);
   }
+  recordWriteOp(collectionName, 1);
 }

@@ -215,13 +215,13 @@ export async function tickAiAdminScheduler(params?: {
   };
 }
 
-export function startAiAdminSchedulerLoop(intervalMs = 30_000): void {
+export function startAiAdminSchedulerLoop(intervalMs = 300_000): void {
   if (schedulerIntervalHandle) return;
   schedulerIntervalHandle = setInterval(() => {
     void tickAiAdminScheduler().catch(() => {
       // Never crash host server on background tick error
     });
-  }, Math.max(5_000, intervalMs));
+  }, Math.max(60_000, intervalMs));
   // Unref timer so CLI scripts & test runners exit cleanly
   if (typeof schedulerIntervalHandle.unref === 'function') {
     schedulerIntervalHandle.unref();
