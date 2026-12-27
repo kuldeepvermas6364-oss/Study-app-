@@ -1,20 +1,29 @@
 /**
- * Centralized AdManager Provider, Global Script Deduplicator, Safety Gate & Placement Slots
+ * Centralized AdManager Provider, Real-Time Firestore Sync, Global Script Injector,
+ * Safety Gate & Placement Slots controlled via Admin Panel.
  */
 
+import { doc, onSnapshot } from 'firebase/firestore';
 import {
   createContext,
   useContext,
   useEffect,
   useMemo,
+  useState,
   type ReactNode,
 } from 'react';
+import { db, handleFirestoreError, OperationType } from '../../firebase.ts';
+import { fetchPublicAdControls } from '../../services/apiClient.ts';
 import {
-  POPUNDER_DISABLED,
   SCRIPT_AD_UNITS,
   canDisplayAdsOnSurface,
-  isPopunderUnit,
+  createDefaultAdControlsConfig,
+  isAdUnitAllowed,
+  normalizeAdControlsConfig,
+  type AdControlsConfig,
   type AdDisplaySurfaceContext,
+  type AdPlacementAreaKey,
+  type AdUnitId,
   type BannerUnitId,
   type ScriptUnitId,
 } from '../../shared/domain/ads.ts';
@@ -25,40 +34,63 @@ import { ResponsiveHorizontalBanner, useIsXlDesktop } from './ResponsiveAd.tsx';
 interface AdManagerContextValue {
   adsPermitted: boolean;
   surface: AdDisplaySurfaceContext;
+  adControls: AdControlsConfig;
+  isUnitAllowed: (unitId: AdUnitId, placement?: AdPlacementAreaKey) => boolean;
 }
 
 const AdManagerContext = createContext<AdManagerContextValue>({
   adsPermitted: true,
   surface: { currentView: 'landing' },
+  adControls: createDefaultAdControlsConfig(),
+  isUnitAllowed: () => true,
 });
 
-const loadedGlobalScripts = new Set<string>();
+/**
+ * Manages global script injection (Popunder script1 and Social Overlay script2)
+ * strictly when enabled by admin and permitted on the current surface.
+ */
+function useGlobalScriptInjector(adsPermitted: boolean, adControls: AdControlsConfig) {
+  useEffect(() => {
+    if (typeof document === 'undefined') return;
 
-function loadGlobalScriptOnce(unitId: ScriptUnitId) {
-  if (typeof document === 'undefined') return;
-  if (POPUNDER_DISABLED && isPopunderUnit(unitId)) return;
-  const unit = SCRIPT_AD_UNITS[unitId];
-  if (!unit || unit.kind === 'popunder' || unit.isLink || unit.containerId) return;
+    const scriptIds: ScriptUnitId[] = ['script1', 'script2'];
 
-  if (loadedGlobalScripts.has(unit.id)) return;
-  if (document.querySelector(`script[data-vidya-ad-id="${unit.id}"]`)) {
-    loadedGlobalScripts.add(unit.id);
-    return;
-  }
+    for (const unitId of scriptIds) {
+      const unit = SCRIPT_AD_UNITS[unitId];
+      if (!unit) continue;
 
-  loadedGlobalScripts.add(unit.id);
-  const script = document.createElement('script');
-  script.type = 'text/javascript';
-  script.async = true;
-  if (unit.dataCfasync) {
-    script.setAttribute('data-cfasync', unit.dataCfasync);
-  }
-  script.setAttribute('data-vidya-ad-id', unit.id);
-  script.src = unit.src;
-  script.onerror = () => {
-    // Allow silent degradation on ad-blocker / network refusal
-  };
-  document.body.appendChild(script);
+      const shouldRun = adsPermitted && isAdUnitAllowed(adControls, unitId);
+      const existing = document.querySelector(`script[data-vidya-ad-id="${unit.id}"]`);
+
+      if (shouldRun && !existing) {
+        try {
+          const script = document.createElement('script');
+          script.type = 'text/javascript';
+          script.async = true;
+          if (unit.dataCfasync) {
+            script.setAttribute('data-cfasync', unit.dataCfasync);
+          }
+          if (unit.fetchPriority) {
+            script.setAttribute('fetchpriority', unit.fetchPriority);
+          }
+          script.setAttribute('data-vidya-ad-id', unit.id);
+          script.src = unit.src;
+          script.onerror = () => {
+            // Silent degradation on network refusal / ad blocker
+          };
+          document.body.appendChild(script);
+        } catch {
+          // ignore
+        }
+      } else if (!shouldRun && existing) {
+        try {
+          existing.remove();
+        } catch {
+          // ignore
+        }
+      }
+    }
+  }, [adsPermitted, adControls]);
 }
 
 export function AdManagerProvider({
@@ -68,6 +100,7 @@ export function AdManagerProvider({
   surface: AdDisplaySurfaceContext;
   children: ReactNode;
 }) {
+  const [adControls, setAdControls] = useState<AdControlsConfig>(() => createDefaultAdControlsConfig());
   const adsPermitted = useMemo(() => canDisplayAdsOnSurface(surface), [
     surface.currentView,
     surface.activeSection,
@@ -77,15 +110,60 @@ export function AdManagerProvider({
     surface.hasActiveOverlayBlockingContent,
   ]);
 
-  // Popunder (script1) is permanently disabled/removed per VidyaSetu SmartLink-only policy.
-  // Normal navigation, scrolling, and page loads must never trigger Popunder or SmartLink ads.
+  // Initial fetch
+  useEffect(() => {
+    let cancelled = false;
+    fetchPublicAdControls()
+      .then((cfg) => {
+        if (!cancelled && cfg) {
+          setAdControls(normalizeAdControlsConfig(cfg));
+        }
+      })
+      .catch(() => {
+        // Fallback to default
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  // Real-time Firestore sync listener for ad controls
+  useEffect(() => {
+    const path = 'ad_controls/global';
+    const ref = doc(db, 'ad_controls', 'global');
+    const unsubscribe = onSnapshot(
+      ref,
+      (snapshot) => {
+        if (snapshot.exists()) {
+          const data = snapshot.data();
+          setAdControls(normalizeAdControlsConfig(data));
+        }
+      },
+      (error) => {
+        handleFirestoreError(error, OperationType.GET, path);
+      }
+    );
+    return unsubscribe;
+  }, []);
+
+  useGlobalScriptInjector(adsPermitted, adControls);
+
+  const isUnitAllowed = useMemo(
+    () => (unitId: AdUnitId, placement?: AdPlacementAreaKey) => {
+      if (!adsPermitted) return false;
+      return isAdUnitAllowed(adControls, unitId, placement);
+    },
+    [adsPermitted, adControls]
+  );
 
   const value = useMemo(
     () => ({
       adsPermitted,
       surface,
+      adControls,
+      isUnitAllowed,
     }),
-    [adsPermitted, surface]
+    [adsPermitted, surface, adControls, isUnitAllowed]
   );
 
   return <AdManagerContext.Provider value={value}>{children}</AdManagerContext.Provider>;
@@ -97,13 +175,23 @@ export function useAdManager() {
 
 export function AdPlacement({
   children,
+  unitId,
+  placement,
   suppress = false,
 }: {
   children: ReactNode;
+  unitId?: AdUnitId;
+  placement?: AdPlacementAreaKey;
   suppress?: boolean;
 }) {
-  const { adsPermitted } = useAdManager();
+  const { isUnitAllowed, adsPermitted } = useAdManager();
   if (!adsPermitted || suppress) return null;
+  if (unitId && !isUnitAllowed(unitId, placement)) {
+    return null;
+  }
+  if (placement && !isUnitAllowed('banner5', placement)) {
+    return null;
+  }
   return <>{children}</>;
 }
 
@@ -111,13 +199,15 @@ export function BannerAdWidget({
   bannerId,
   label = 'Sponsored',
   className = '',
+  placement,
 }: {
   bannerId: BannerUnitId;
   label?: string;
   className?: string;
+  placement?: AdPlacementAreaKey;
 }) {
   return (
-    <AdPlacement>
+    <AdPlacement unitId={bannerId} placement={placement}>
       <BannerAd bannerId={bannerId} label={label} className={className} />
     </AdPlacement>
   );
@@ -127,13 +217,15 @@ export function ScriptAdWidget({
   scriptId,
   label = 'Sponsored Partner Content',
   className = '',
+  placement,
 }: {
   scriptId: ScriptUnitId;
   label?: string;
   className?: string;
+  placement?: AdPlacementAreaKey;
 }) {
   return (
-    <AdPlacement>
+    <AdPlacement unitId={scriptId} placement={placement}>
       {scriptId === 'script4' ? (
         <NativeAd label={label} className={className} />
       ) : scriptId === 'script3' ? (
@@ -145,7 +237,7 @@ export function ScriptAdWidget({
 
 export function HomeFeedAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="homeFeed">
       <div className="space-y-3 my-4">
         <BannerAd bannerId="banner5" label="Sponsored Study Partner" />
         <NativeAd label="Sponsored Learning Resource" />
@@ -156,7 +248,7 @@ export function HomeFeedAdSlot() {
 
 export function HomeBottomAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="homeFeed">
       <div className="my-3">
         <ResponsiveHorizontalBanner label="Sponsored" />
       </div>
@@ -166,7 +258,7 @@ export function HomeBottomAdSlot() {
 
 export function ExplorePageAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="explore">
       <div className="space-y-3 my-5">
         <BannerAd bannerId="banner5" label="Sponsored Discovery" />
         <NativeAd label="Sponsored Learning Tool" />
@@ -177,7 +269,7 @@ export function ExplorePageAdSlot() {
 
 export function StudyContentAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="studyMaterial">
       <div className="my-5 space-y-3">
         <BannerAd bannerId="banner5" label="Sponsored Resource" />
         <NativeAd label="Sponsored Study Partner" />
@@ -191,7 +283,7 @@ export function DesktopSidebarAdSlot() {
   if (!isXl) return null;
 
   return (
-    <AdPlacement>
+    <AdPlacement placement="desktopSidebar">
       <aside aria-label="Sponsored sidebar" className="hidden xl:flex flex-col gap-4 w-48 shrink-0">
         <div className="sticky top-20 space-y-4">
           <BannerAd bannerId="banner4" label="Sponsored" />
@@ -204,7 +296,7 @@ export function DesktopSidebarAdSlot() {
 
 export function NotesFooterAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="notesFooter">
       <div className="pt-2">
         <ResponsiveHorizontalBanner label="Sponsored" />
       </div>
@@ -214,7 +306,7 @@ export function NotesFooterAdSlot() {
 
 export function TestIntroAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="testsPages">
       <div className="pt-1">
         <ResponsiveHorizontalBanner label="Sponsored" />
       </div>
@@ -224,7 +316,7 @@ export function TestIntroAdSlot() {
 
 export function TestResultAdSlot() {
   return (
-    <AdPlacement>
+    <AdPlacement placement="testsPages">
       <div className="space-y-3 pt-2">
         <BannerAd bannerId="banner5" label="Sponsored" />
       </div>
@@ -234,7 +326,7 @@ export function TestResultAdSlot() {
 
 export function ProfileFooterAdSlot({ isAuthenticated }: { isAuthenticated: boolean }) {
   return (
-    <AdPlacement suppress={!isAuthenticated}>
+    <AdPlacement placement="notesFooter" suppress={!isAuthenticated}>
       <div className="pt-2">
         <ResponsiveHorizontalBanner label="Sponsored" />
       </div>

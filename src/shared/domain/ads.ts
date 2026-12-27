@@ -1,11 +1,21 @@
 /**
- * Pure Domain Registry & Placement Safety Rules for VidyaSetu Advertising
- * Preserves all 10 supplied publisher ad units, dimensions, and keys verbatim.
+ * Pure Domain Registry, Placement Safety Rules & Live Admin Ad Controls for VidyaSetu Advertising
+ * Preserves all 10 supplied publisher ad units, dimensions, keys, and URLs verbatim.
  */
 
 export type BannerUnitId = 'banner1' | 'banner2' | 'banner3' | 'banner4' | 'banner5' | 'banner6';
 export type ScriptUnitId = 'script1' | 'script2' | 'script3' | 'script4';
+export type AdUnitId = BannerUnitId | ScriptUnitId;
 export type ViewportTier = 'mobile' | 'tablet' | 'desktop';
+
+export type AdPlacementAreaKey =
+  | 'homeFeed'
+  | 'explore'
+  | 'studyMaterial'
+  | 'desktopSidebar'
+  | 'notesFooter'
+  | 'testsPages'
+  | 'rewardCenter';
 
 export interface BannerAdDefinition {
   id: BannerUnitId;
@@ -27,6 +37,55 @@ export interface ScriptAdDefinition {
   fetchPriority?: 'high';
 }
 
+export interface AdUnitCatalogItem {
+  id: AdUnitId;
+  title: string;
+  formatLabel: string;
+  dimensions: string;
+  hostLabel: string;
+  placementSummary: string;
+}
+
+export interface AdControlsConfig {
+  id: 'global';
+  masterEnabled: boolean;
+  units: Record<AdUnitId, boolean>;
+  placements: Record<AdPlacementAreaKey, boolean>;
+  updatedByUid: string;
+  updatedAt: string;
+}
+
+export const ALL_BANNER_UNIT_IDS: readonly BannerUnitId[] = [
+  'banner1',
+  'banner2',
+  'banner3',
+  'banner4',
+  'banner5',
+  'banner6',
+] as const;
+
+export const ALL_SCRIPT_UNIT_IDS: readonly ScriptUnitId[] = [
+  'script1',
+  'script2',
+  'script3',
+  'script4',
+] as const;
+
+export const ALL_AD_UNIT_IDS: readonly AdUnitId[] = [
+  ...ALL_SCRIPT_UNIT_IDS,
+  ...ALL_BANNER_UNIT_IDS,
+] as const;
+
+export const ALL_AD_PLACEMENT_KEYS: readonly AdPlacementAreaKey[] = [
+  'homeFeed',
+  'explore',
+  'studyMaterial',
+  'desktopSidebar',
+  'notesFooter',
+  'testsPages',
+  'rewardCenter',
+] as const;
+
 export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
   banner1: {
     id: 'banner1',
@@ -34,7 +93,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 728,
     height: 90,
     key: 'ea4f0d3fc14bc08fd142afdaa26f91f5',
-    scriptUrl: 'https://www.highperformanceformat.com/ea4f0d3fc14bc08fd142afdaa26f91f5/invoke.js',
+    scriptUrl: 'https://bauval.org/22/ea4f0d3fc14bc08fd142afdaa26f91f5',
   },
   banner2: {
     id: 'banner2',
@@ -42,7 +101,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 320,
     height: 50,
     key: '54a0efa481158b2b8dc70449a9119615',
-    scriptUrl: 'https://www.highperformanceformat.com/54a0efa481158b2b8dc70449a9119615/invoke.js',
+    scriptUrl: 'https://bauval.org/22/54a0efa481158b2b8dc70449a9119615',
   },
   banner3: {
     id: 'banner3',
@@ -50,7 +109,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 160,
     height: 600,
     key: 'f4447724d2a57e670a6e2642d9d20df3',
-    scriptUrl: 'https://www.highperformanceformat.com/f4447724d2a57e670a6e2642d9d20df3/invoke.js',
+    scriptUrl: 'https://bauval.org/22/f4447724d2a57e670a6e2642d9d20df3',
   },
   banner4: {
     id: 'banner4',
@@ -58,7 +117,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 160,
     height: 300,
     key: 'c16f166f663d72e492f651c241515d64',
-    scriptUrl: 'https://www.highperformanceformat.com/c16f166f663d72e492f651c241515d64/invoke.js',
+    scriptUrl: 'https://bauval.org/22/c16f166f663d72e492f651c241515d64',
   },
   banner5: {
     id: 'banner5',
@@ -66,7 +125,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 300,
     height: 250,
     key: '8186f3ea42480cb80a3fa95ee6e5ca27',
-    scriptUrl: 'https://www.highperformanceformat.com/8186f3ea42480cb80a3fa95ee6e5ca27/invoke.js',
+    scriptUrl: 'https://bauval.org/22/8186f3ea42480cb80a3fa95ee6e5ca27',
   },
   banner6: {
     id: 'banner6',
@@ -74,7 +133,7 @@ export const BANNER_AD_UNITS: Record<BannerUnitId, BannerAdDefinition> = {
     width: 468,
     height: 60,
     key: 'c8efb06a0f4f03ebd1ad63a7401f4f4b',
-    scriptUrl: 'https://www.highperformanceformat.com/c8efb06a0f4f03ebd1ad63a7401f4f4b/invoke.js',
+    scriptUrl: 'https://bauval.org/22/c8efb06a0f4f03ebd1ad63a7401f4f4b',
   },
 };
 
@@ -95,7 +154,7 @@ export const SCRIPT_AD_UNITS: Record<ScriptUnitId, ScriptAdDefinition> = {
   },
   script3: {
     id: 'script3',
-    name: 'Ad Unit 3 (Direct Link)',
+    name: 'Ad Unit 3 (Direct Link / SmartLink)',
     kind: 'direct_link',
     src: 'https://araplhn.org/4/73a4e56aa7a8680ad49dc7375168823d',
     isLink: true,
@@ -110,6 +169,212 @@ export const SCRIPT_AD_UNITS: Record<ScriptUnitId, ScriptAdDefinition> = {
     fetchPriority: 'high',
   },
 };
+
+export const ALL_AD_UNIT_CATALOG: readonly AdUnitCatalogItem[] = [
+  {
+    id: 'script1',
+    title: 'Popunder Script',
+    formatLabel: 'Popunder',
+    dimensions: 'Full Window Trigger',
+    hostLabel: 'abscloud.org/1/4241...',
+    placementSummary: 'Global public learning shell (auto-blocked in Admin, Exam, Auth & PDF reader)',
+  },
+  {
+    id: 'script2',
+    title: 'Social Bar / Overlay',
+    formatLabel: 'Social Overlay',
+    dimensions: 'Floating Responsive',
+    hostLabel: 'bauval.org/14/d473...',
+    placementSummary: 'Global floating student bar (auto-hidden in Admin, Exam, Auth & PDF reader)',
+  },
+  {
+    id: 'script3',
+    title: 'Direct Link / SmartLink',
+    formatLabel: 'Direct Link',
+    dimensions: 'Action Button / Card',
+    hostLabel: 'araplhn.org/4/73a4...',
+    placementSummary: 'Reward Center (+3 Coins Click-to-Earn) & Sponsored Resource cards',
+  },
+  {
+    id: 'script4',
+    title: 'Native Banner Widget',
+    formatLabel: 'Native Banner',
+    dimensions: 'Fluid Container',
+    hostLabel: 'bauval.org/21/1aa0...',
+    placementSummary: 'Home Feed, Explore Discovery & Study Material hub breaks',
+  },
+  {
+    id: 'banner1',
+    title: 'Desktop Leaderboard',
+    formatLabel: 'Iframe Banner',
+    dimensions: '728 × 90',
+    hostLabel: 'bauval.org/22/ea4f...',
+    placementSummary: 'Desktop footer banners (Home bottom, Notes footer, Practice Test intro, Profile)',
+  },
+  {
+    id: 'banner2',
+    title: 'Mobile Compact Banner',
+    formatLabel: 'Iframe Banner',
+    dimensions: '320 × 50',
+    hostLabel: 'bauval.org/22/54a0...',
+    placementSummary: 'Mobile viewport horizontal banner slots (<640px screens)',
+  },
+  {
+    id: 'banner3',
+    title: 'Desktop Tall Skyscraper',
+    formatLabel: 'Iframe Banner',
+    dimensions: '160 × 600',
+    hostLabel: 'bauval.org/22/f444...',
+    placementSummary: 'XL Desktop right sticky sidebar (Normal Dashboard)',
+  },
+  {
+    id: 'banner4',
+    title: 'Desktop Vertical Sidebar',
+    formatLabel: 'Iframe Banner',
+    dimensions: '160 × 300',
+    hostLabel: 'bauval.org/22/c16f...',
+    placementSummary: 'XL Desktop right sticky sidebar above 160×600 unit',
+  },
+  {
+    id: 'banner5',
+    title: 'Medium Rectangle',
+    formatLabel: 'Iframe Banner',
+    dimensions: '300 × 250',
+    hostLabel: 'bauval.org/22/8186...',
+    placementSummary: 'Home feed, Explore, Study Material breaks & Test Result summary',
+  },
+  {
+    id: 'banner6',
+    title: 'Tablet Horizontal Banner',
+    formatLabel: 'Iframe Banner',
+    dimensions: '468 × 60',
+    hostLabel: 'bauval.org/22/c8ef...',
+    placementSummary: 'Tablet viewport horizontal banner slots (640px–1023px screens)',
+  },
+] as const;
+
+export const AD_PLACEMENT_LABELS: Record<
+  AdPlacementAreaKey,
+  { label: string; description: string }
+> = {
+  homeFeed: {
+    label: 'Home Feed & Landing',
+    description: 'Home dashboard feed card and bottom horizontal banner',
+  },
+  explore: {
+    label: 'Explore & Discovery',
+    description: 'Explore section in-feed 300×250 & Native Banner',
+  },
+  studyMaterial: {
+    label: 'Study Material Hub',
+    description: 'Subject cards list breaks & bottom study partner block',
+  },
+  desktopSidebar: {
+    label: 'Desktop Sticky Sidebar',
+    description: 'Right rail 160×300 and 160×600 skyscraper ads on large screens',
+  },
+  notesFooter: {
+    label: 'Notes & Profile Footers',
+    description: 'Non-intrusive bottom horizontal banners below Notes Reader and Profile',
+  },
+  testsPages: {
+    label: 'Practice Tests (Intro & Result)',
+    description: 'Shown before test starts and on result summary (never during live test)',
+  },
+  rewardCenter: {
+    label: 'Reward Center (+3 Coins Click-to-Earn)',
+    description: 'Controls Click-to-Earn Sponsored Direct Link offers inside Student Wallet',
+  },
+};
+
+export const DEFAULT_AD_CONTROLS_CONFIG: AdControlsConfig = {
+  id: 'global',
+  masterEnabled: true,
+  units: {
+    script1: true,
+    script2: true,
+    script3: true,
+    script4: true,
+    banner1: true,
+    banner2: true,
+    banner3: true,
+    banner4: true,
+    banner5: true,
+    banner6: true,
+  },
+  placements: {
+    homeFeed: true,
+    explore: true,
+    studyMaterial: true,
+    desktopSidebar: true,
+    notesFooter: true,
+    testsPages: true,
+    rewardCenter: true,
+  },
+  updatedByUid: 'system-default',
+  updatedAt: new Date(0).toISOString(),
+};
+
+export function createDefaultAdControlsConfig(): AdControlsConfig {
+  return {
+    id: 'global',
+    masterEnabled: DEFAULT_AD_CONTROLS_CONFIG.masterEnabled,
+    units: { ...DEFAULT_AD_CONTROLS_CONFIG.units },
+    placements: { ...DEFAULT_AD_CONTROLS_CONFIG.placements },
+    updatedByUid: DEFAULT_AD_CONTROLS_CONFIG.updatedByUid,
+    updatedAt: DEFAULT_AD_CONTROLS_CONFIG.updatedAt,
+  };
+}
+
+export function normalizeAdControlsConfig(input: unknown): AdControlsConfig {
+  const base = createDefaultAdControlsConfig();
+  if (!input || typeof input !== 'object') {
+    return base;
+  }
+  const obj = input as Record<string, unknown>;
+
+  if (typeof obj.masterEnabled === 'boolean') {
+    base.masterEnabled = obj.masterEnabled;
+  }
+
+  if (obj.units && typeof obj.units === 'object') {
+    const rawUnits = obj.units as Record<string, unknown>;
+    for (const unitId of ALL_AD_UNIT_IDS) {
+      if (typeof rawUnits[unitId] === 'boolean') {
+        base.units[unitId] = rawUnits[unitId] as boolean;
+      }
+    }
+  }
+
+  if (obj.placements && typeof obj.placements === 'object') {
+    const rawPlacements = obj.placements as Record<string, unknown>;
+    for (const key of ALL_AD_PLACEMENT_KEYS) {
+      if (typeof rawPlacements[key] === 'boolean') {
+        base.placements[key] = rawPlacements[key] as boolean;
+      }
+    }
+  }
+
+  if (typeof obj.updatedByUid === 'string' && obj.updatedByUid.trim()) {
+    base.updatedByUid = obj.updatedByUid.trim().slice(0, 128);
+  }
+  if (typeof obj.updatedAt === 'string' && obj.updatedAt.trim()) {
+    base.updatedAt = obj.updatedAt.trim().slice(0, 64);
+  }
+
+  return base;
+}
+
+export function isAdUnitAllowed(
+  config: AdControlsConfig,
+  unitId: AdUnitId,
+  placement?: AdPlacementAreaKey
+): boolean {
+  if (!config.masterEnabled) return false;
+  if (!config.units[unitId]) return false;
+  if (placement && !config.placements[placement]) return false;
+  return true;
+}
 
 export interface AdDisplaySurfaceContext {
   currentView: 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin';
@@ -163,7 +428,7 @@ export function selectHorizontalBannerForTier(tier: ViewportTier): BannerAdDefin
 
 /**
  * Builds isolated HTML document string for a banner unit inside a sandboxed/same-origin iframe
- * so synchronous document.write() and per-slot window.atOptions never collide across concurrent banners.
+ * so synchronous execution and per-slot atOptions never collide across concurrent banners.
  */
 export function buildBannerIframeSrcDoc(unit: BannerAdDefinition): string {
   const optionsJson = JSON.stringify({
@@ -195,9 +460,9 @@ export function buildBannerIframeSrcDoc(unit: BannerAdDefinition): string {
 </head>
 <body>
 <script type="text/javascript">
-  window.atOptions = ${optionsJson};
+  atOptions = ${optionsJson};
 </script>
-<script type="text/javascript" src="${unit.scriptUrl}"></script>
+<script type="text/javascript" data-cfasync="false" src="${unit.scriptUrl}"></script>
 </body>
 </html>`;
 }
@@ -220,8 +485,6 @@ export function chunkStudyItemsForAds<T>(items: readonly T[], chunkSize = 9, max
   return groups;
 }
 
-export const POPUNDER_DISABLED = true as const;
-
 export const REWARD_CENTER_SMARTLINK_URL = SCRIPT_AD_UNITS.script3.src;
 
 export function isPopunderUnit(unitId: ScriptUnitId): boolean {
@@ -234,4 +497,3 @@ export function buildRewardCenterSmartLinkUrl(subId: string): string {
   url.searchParams.set('sub_id', cleanSubId);
   return url.toString();
 }
-

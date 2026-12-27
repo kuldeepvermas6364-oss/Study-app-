@@ -5,6 +5,7 @@
 
 import express, { type NextFunction, type Request, type Response } from 'express';
 import { createRateLimiter } from './middleware/rateLimit.ts';
+import { adsRouter } from './routes/ads.ts';
 import { adsterraRouter } from './routes/adsterra.ts';
 import { adminRouter } from './routes/admin.ts';
 import { adminAiManagerRouter } from './routes/adminAiManager.ts';
@@ -34,6 +35,7 @@ export function createApiApp() {
   });
 
   app.use('/api', healthRouter);
+  app.use('/api/ads', adsRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/pyq', pyqRouter);
   app.use('/api/files', filesRouter);

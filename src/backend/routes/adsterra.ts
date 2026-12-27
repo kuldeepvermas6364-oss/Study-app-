@@ -31,6 +31,13 @@ import {
   testAdsterraConnection,
   tickAdsterraAutoSync,
 } from '../services/adsterraService.ts';
+import { createSafeId } from '../../shared/domain/adminValidation.ts';
+import {
+  getAdControlsConfigAsync,
+  updateAdControlsConfigAsync,
+  type AdControlsPatchInput,
+} from '../services/adControlsStore.ts';
+import { firestoreCommitDocument } from '../services/firestoreRest.ts';
 import type {
   AdsterraDatePreset,
   AdsterraGroupBy,
@@ -221,3 +228,67 @@ adsterraRouter.post('/scheduler/tick', async (_req: AuthenticatedRequest, res: R
     });
   }
 });
+
+adsterraRouter.get('/ad-controls', async (req: AuthenticatedRequest, res: Response) => {
+  try {
+    const config = await getAdControlsConfigAsync({
+      bearerToken: req.adminContext?.bearerToken,
+      forceRefresh: true,
+    });
+    res.json({ ok: true, config });
+  } catch (err) {
+    res.status(500).json({
+      error: err instanceof Error ? err.message : 'Failed to load ad controls configuration.',
+    });
+  }
+});
+
+adsterraRouter.put(
+  '/ad-controls',
+  requireAdminPermission(canManageAppSettings),
+  async (req: AuthenticatedRequest, res: Response) => {
+    try {
+      const ctx = req.adminContext!;
+      const body = (req.body ?? {}) as AdControlsPatchInput;
+
+      const config = await updateAdControlsConfigAsync({
+        patch: {
+          masterEnabled: typeof body.masterEnabled === 'boolean' ? body.masterEnabled : undefined,
+          units: body.units && typeof body.units === 'object' ? body.units : undefined,
+          placements: body.placements && typeof body.placements === 'object' ? body.placements : undefined,
+        },
+        actorUid: ctx.uid,
+        bearerToken: ctx.bearerToken,
+      });
+
+      const activeUnitCount = Object.values(config.units).filter(Boolean).length;
+      const logId = createSafeId('log');
+      await firestoreCommitDocument({
+        collectionName: 'admin_activity_logs',
+        docId: logId,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        bearerToken: ctx.bearerToken,
+        data: {
+          id: logId,
+          actorUid: ctx.uid,
+          actorEmail: ctx.email,
+          action: 'update_ad_controls',
+          resourceType: 'ad_controls',
+          resourceId: 'global',
+          summary: `Updated Ad Controls: master=${config.masterEnabled ? 'ON' : 'OFF'}, activeUnits=${activeUnitCount}/10`,
+        },
+      }).catch(() => null);
+
+      res.json({
+        ok: true,
+        message: 'Ad visibility controls saved to Firestore.',
+        config,
+      });
+    } catch (err) {
+      res.status(400).json({
+        error: err instanceof Error ? err.message : 'Failed to update ad controls configuration.',
+      });
+    }
+  }
+);

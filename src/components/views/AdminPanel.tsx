@@ -101,6 +101,7 @@ import {
 import { AdminAiManager } from '../admin/AdminAiManager.tsx';
 import { AdminAnnouncementsManager } from '../admin/AdminAnnouncementsManager.tsx';
 import { AdsterraDashboardHub } from '../admin/AdsterraDashboardHub.tsx';
+import { AdminAdControlsManager } from '../admin/AdminAdControlsManager.tsx';
 import { IntegrationCenterHub } from '../admin/IntegrationCenter/IntegrationCenterHub.tsx';
 import { JarvisFloatingHud } from '../admin/JarvisFloatingHud.tsx';
 import { PersonalAdminAiAgent } from '../admin/PersonalAdminAiAgent.tsx';
@@ -132,6 +133,7 @@ type AdminModuleId =
   | 'personal_ai'
   | 'integrations'
   | 'adsterra_revenue'
+  | 'ad_controls'
   | 'settings'
   | 'logs';
 
@@ -199,6 +201,13 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
     label: 'Monetization · Adsterra',
     group: 'operations',
     icon: TrendingUp,
+  },
+  {
+    id: 'ad_controls',
+    label: 'Ad Controls (On/Off)',
+    group: 'operations',
+    icon: Sliders,
+    isAllowed: canManageAppSettings,
   },
   {
     id: 'settings',
@@ -854,6 +863,13 @@ export function AdminPanel({
           )}
           {activeModule === 'adsterra_revenue' && (
             <AdsterraDashboardHub
+              highContrast={highContrast}
+              token={activeToken}
+              onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'ad_controls' && (
+            <AdminAdControlsManager
               highContrast={highContrast}
               token={activeToken}
               onFeedback={handleFeedback}

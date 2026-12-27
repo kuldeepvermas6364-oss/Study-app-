@@ -58,6 +58,7 @@ import type {
 } from '../../shared/types/adsterra.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
+import { AdminAdControlsManager } from './AdminAdControlsManager.tsx';
 
 interface AdsterraDashboardProps {
   highContrast: boolean;
@@ -72,6 +73,7 @@ type DashboardTabId =
   | 'countries'
   | 'reports'
   | 'ad_management'
+  | 'ad_controls'
   | 'settings';
 
 export function AdsterraDashboardHub({
@@ -1194,6 +1196,14 @@ export function AdsterraDashboardHub({
             ))}
           </div>
         </SurfacePanel>
+      )}
+
+      {activeTab === 'ad_controls' && (
+        <AdminAdControlsManager
+          highContrast={highContrast}
+          token={token}
+          onFeedback={onFeedback}
+        />
       )}
 
       {/* TAB 7: API CONNECTION & SETTINGS */}

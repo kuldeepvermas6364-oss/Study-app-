@@ -1,0 +1,138 @@
+/**
+ * Firestore-Backed Store for Live Ad Enablement Controls (ad_controls/global)
+ * Syncs across Vercel serverless instances and local dev via Firestore REST API.
+ */
+
+import {
+  ALL_AD_PLACEMENT_KEYS,
+  ALL_AD_UNIT_IDS,
+  createDefaultAdControlsConfig,
+  normalizeAdControlsConfig,
+  type AdControlsConfig,
+  type AdPlacementAreaKey,
+  type AdUnitId,
+} from '../../shared/domain/ads.ts';
+import {
+  firestoreCommitDocument,
+  firestoreGetDocument,
+} from './firestoreRest.ts';
+
+const AD_CONTROLS_COLLECTION = 'ad_controls';
+const AD_CONTROLS_DOC_ID = 'global';
+const CACHE_TTL_MS = 10_000;
+
+let cachedControls: AdControlsConfig | null = null;
+let cachedAtMs = 0;
+
+export interface AdControlsPatchInput {
+  masterEnabled?: boolean;
+  units?: Partial<Record<AdUnitId, boolean>>;
+  placements?: Partial<Record<AdPlacementAreaKey, boolean>>;
+}
+
+export function mergeAdControlsPatch(
+  current: AdControlsConfig,
+  patch: AdControlsPatchInput,
+  updatedByUid: string,
+  nowIso: string = new Date().toISOString()
+): AdControlsConfig {
+  const next = normalizeAdControlsConfig(current);
+
+  if (typeof patch.masterEnabled === 'boolean') {
+    next.masterEnabled = patch.masterEnabled;
+  }
+
+  if (patch.units && typeof patch.units === 'object') {
+    for (const unitId of ALL_AD_UNIT_IDS) {
+      if (typeof patch.units[unitId] === 'boolean') {
+        next.units[unitId] = patch.units[unitId] as boolean;
+      }
+    }
+  }
+
+  if (patch.placements && typeof patch.placements === 'object') {
+    for (const placementKey of ALL_AD_PLACEMENT_KEYS) {
+      if (typeof patch.placements[placementKey] === 'boolean') {
+        next.placements[placementKey] = patch.placements[placementKey] as boolean;
+      }
+    }
+  }
+
+  next.id = 'global';
+  next.updatedByUid = updatedByUid.trim().slice(0, 128) || 'admin';
+  next.updatedAt = nowIso;
+  return next;
+}
+
+export async function getAdControlsConfigAsync(options?: {
+  bearerToken?: string;
+  forceRefresh?: boolean;
+}): Promise<AdControlsConfig> {
+  const now = Date.now();
+  if (!options?.forceRefresh && cachedControls && now - cachedAtMs < CACHE_TTL_MS) {
+    return cachedControls;
+  }
+
+  try {
+    const doc = await firestoreGetDocument<AdControlsConfig>(
+      AD_CONTROLS_COLLECTION,
+      AD_CONTROLS_DOC_ID,
+      options?.bearerToken
+    );
+    const resolved = doc ? normalizeAdControlsConfig(doc) : createDefaultAdControlsConfig();
+    cachedControls = resolved;
+    cachedAtMs = now;
+    return resolved;
+  } catch {
+    return cachedControls ?? createDefaultAdControlsConfig();
+  }
+}
+
+export async function updateAdControlsConfigAsync(params: {
+  patch: AdControlsPatchInput;
+  actorUid: string;
+  bearerToken: string;
+}): Promise<AdControlsConfig> {
+  const existingDoc = await firestoreGetDocument<AdControlsConfig>(
+    AD_CONTROLS_COLLECTION,
+    AD_CONTROLS_DOC_ID,
+    params.bearerToken
+  ).catch(() => null);
+
+  const current = existingDoc
+    ? normalizeAdControlsConfig(existingDoc)
+    : cachedControls ?? createDefaultAdControlsConfig();
+
+  const next = mergeAdControlsPatch(current, params.patch, params.actorUid);
+
+  await firestoreCommitDocument({
+    collectionName: AD_CONTROLS_COLLECTION,
+    docId: AD_CONTROLS_DOC_ID,
+    isCreate: !existingDoc,
+    includeUpdatedAtServerTime: true,
+    bearerToken: params.bearerToken,
+    data: {
+      id: 'global',
+      masterEnabled: next.masterEnabled,
+      units: next.units,
+      placements: next.placements,
+      updatedByUid: params.actorUid,
+    },
+  });
+
+  const saved = await firestoreGetDocument<AdControlsConfig>(
+    AD_CONTROLS_COLLECTION,
+    AD_CONTROLS_DOC_ID,
+    params.bearerToken
+  ).catch(() => null);
+
+  const finalConfig = saved ? normalizeAdControlsConfig(saved) : next;
+  cachedControls = finalConfig;
+  cachedAtMs = Date.now();
+  return finalConfig;
+}
+
+export function __resetAdControlsCacheForTests() {
+  cachedControls = null;
+  cachedAtMs = 0;
+}

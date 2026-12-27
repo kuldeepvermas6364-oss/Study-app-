@@ -48,7 +48,8 @@ export function BannerAdWidget({ bannerId, className = '', label = 'Sponsored Ad
       const script = document.createElement('script');
       script.type = 'text/javascript';
       script.async = true;
-      script.src = `https://www.highperformanceformat.com/${config.key}/invoke.js`;
+      script.setAttribute('data-cfasync', 'false');
+      script.src = config.scriptUrl;
 
       script.onerror = () => {
         setLoadFailed(true);

@@ -119,6 +119,11 @@ import type {
   AdsterraGroupBy,
   AdsterraSyncStatusInfo,
 } from '../shared/types/adsterra.ts';
+import type {
+  AdControlsConfig,
+  AdPlacementAreaKey,
+  AdUnitId,
+} from '../shared/domain/ads.ts';
 import { getWorkspaceAccessToken } from './workspaceAuthBridge.ts';
 
 export interface PlatformHealthResponse {
@@ -3486,4 +3491,34 @@ export async function downloadAdsterraCsvReport(
   a.click();
   document.body.removeChild(a);
   window.URL.revokeObjectURL(url);
+}
+
+export async function fetchPublicAdControls(): Promise<AdControlsConfig> {
+  const res = await apiJson<{ ok: boolean; config: AdControlsConfig }>('/api/ads/config');
+  return res.config;
+}
+
+export async function fetchAdminAdControls(token: string): Promise<AdControlsConfig> {
+  const res = await apiJson<{ ok: boolean; config: AdControlsConfig }>('/api/admin/adsterra/ad-controls', {
+    headers: { Authorization: `Bearer ${token}` },
+  });
+  return res.config;
+}
+
+export async function updateAdminAdControls(
+  token: string,
+  payload: {
+    masterEnabled?: boolean;
+    units?: Partial<Record<AdUnitId, boolean>>;
+    placements?: Partial<Record<AdPlacementAreaKey, boolean>>;
+  }
+): Promise<{ ok: boolean; message: string; config: AdControlsConfig }> {
+  return apiJson('/api/admin/adsterra/ad-controls', {
+    method: 'PUT',
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${token}`,
+    },
+    body: JSON.stringify(payload),
+  });
 }

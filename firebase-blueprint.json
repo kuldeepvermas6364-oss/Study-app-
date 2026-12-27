@@ -795,6 +795,20 @@
         "results": { "type": "array" }
       },
       "required": ["attemptId", "testId", "testTitle", "studentId", "modeUsed", "submittedAt", "timeTakenSeconds", "score", "obtainedMarksExact", "totalMarks", "percentage", "accuracyPercentage", "correctCount", "incorrectCount", "unansweredCount", "pendingEvaluationCount", "negativeMarksDeducted", "evaluationStatus", "responses", "results"]
+    },
+    "AdControlsConfig": {
+      "title": "AdControlsConfig",
+      "description": "Live platform advertising master switch, 10 individual ad unit toggles, and placement toggles controlled via Admin Panel.",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "masterEnabled": { "type": "boolean" },
+        "units": { "type": "object" },
+        "placements": { "type": "object" },
+        "updatedByUid": { "type": "string", "minLength": 1, "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["id", "masterEnabled", "units", "placements", "updatedByUid", "updatedAt"]
     }
   },
   "firestore": {
@@ -941,6 +955,10 @@
     "/rich_test_attempts/{attemptId}": {
       "schema": { "$ref": "#/entities/RichTestAttempt" },
       "description": "Detailed per-question test attempt breakdown and reviewer evaluation records."
+    },
+    "/ad_controls/{controlId}": {
+      "schema": { "$ref": "#/entities/AdControlsConfig" },
+      "description": "Global admin ad enablement controls for all 10 publisher ad units and placement areas."
     }
   }
 }

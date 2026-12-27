@@ -468,6 +468,38 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidAdControlsConfig(data) {
+      return data.keys().hasAll(['id', 'masterEnabled', 'units', 'placements', 'updatedByUid', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'masterEnabled', 'units', 'placements', 'updatedByUid', 'updatedAt'])
+        && isValidId(data.id)
+        && data.masterEnabled is bool
+        && data.units is map
+        && data.units.keys().hasAll(['script1', 'script2', 'script3', 'script4', 'banner1', 'banner2', 'banner3', 'banner4', 'banner5', 'banner6'])
+        && data.units.keys().hasOnly(['script1', 'script2', 'script3', 'script4', 'banner1', 'banner2', 'banner3', 'banner4', 'banner5', 'banner6'])
+        && data.units.script1 is bool
+        && data.units.script2 is bool
+        && data.units.script3 is bool
+        && data.units.script4 is bool
+        && data.units.banner1 is bool
+        && data.units.banner2 is bool
+        && data.units.banner3 is bool
+        && data.units.banner4 is bool
+        && data.units.banner5 is bool
+        && data.units.banner6 is bool
+        && data.placements is map
+        && data.placements.keys().hasAll(['homeFeed', 'explore', 'studyMaterial', 'desktopSidebar', 'notesFooter', 'testsPages', 'rewardCenter'])
+        && data.placements.keys().hasOnly(['homeFeed', 'explore', 'studyMaterial', 'desktopSidebar', 'notesFooter', 'testsPages', 'rewardCenter'])
+        && data.placements.homeFeed is bool
+        && data.placements.explore is bool
+        && data.placements.studyMaterial is bool
+        && data.placements.desktopSidebar is bool
+        && data.placements.notesFooter is bool
+        && data.placements.testsPages is bool
+        && data.placements.rewardCenter is bool
+        && isValidId(data.updatedByUid)
+        && data.updatedAt is timestamp;
+    }
+
     function isValidStudent(data) {
       return data.keys().hasAll(['uid', 'fullName', 'email', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'accountStatus', 'createdAt', 'updatedAt'])
         && data.keys().hasOnly(['uid', 'fullName', 'email', 'preferredMode', 'boardId', 'classLevel', 'streamId', 'accountStatus', 'createdAt', 'updatedAt'])
@@ -1108,6 +1140,24 @@ service cloud.firestore {
       allow get, list: if true;
       allow create: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == settingId && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
+      allow delete: if false;
+    }
+
+    match /ad_controls/{controlId} {
+      allow get: if isValidId(controlId);
+      allow list: if isAdmin();
+      allow create: if isValidId(controlId)
+        && isPlatformAdmin()
+        && isValidAdControlsConfig(incoming())
+        && incoming().id == controlId
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
+      allow update: if isValidId(controlId)
+        && isPlatformAdmin()
+        && isValidAdControlsConfig(incoming())
+        && incoming().id == existing().id
+        && incoming().updatedByUid == request.auth.uid
+        && incoming().updatedAt == request.time;
       allow delete: if false;
     }
 
