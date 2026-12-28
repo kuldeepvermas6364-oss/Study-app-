@@ -1931,6 +1931,15 @@ export async function deleteAdminAsset(token: string, assetId: string): Promise<
   });
 }
 
+export async function syncPublishedLinkedAssets(
+  token: string
+): Promise<{ ok: boolean; checkedCount: number; syncedCount: number }> {
+  return apiJson('/api/admin/assets/sync-published-links', {
+    method: 'POST',
+    headers: authHeaders(token),
+  });
+}
+
 export async function fetchProtectedAssetObjectUrl(
   assetId: string,
   token?: string | null

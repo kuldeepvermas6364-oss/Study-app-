@@ -18,6 +18,7 @@ import {
   deleteAdminPdfDocument,
   readFileAsBase64,
   runAdminOcr,
+  syncPublishedLinkedAssets,
   transitionAdminPublishingStatus,
   updateAdminPdfDocument,
   uploadAdminAsset,
@@ -1136,9 +1137,36 @@ export function PdfDocumentsManager({
       </SurfacePanel>
 
       <SurfacePanel highContrast={highContrast} className="space-y-3">
-        <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
-          PDF Study Library ({data.pdfDocuments.length})
-        </h3>
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h3 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+            PDF Study Library ({data.pdfDocuments.length})
+          </h3>
+          <Button
+            type="button"
+            variant="secondary"
+            disabled={busy}
+            onClick={async () => {
+              setBusy(true);
+              try {
+                const result = await syncPublishedLinkedAssets(token);
+                onFeedback(
+                  `Synced ${result.syncedCount} of ${result.checkedCount} linked published PDF assets to public status.`
+                );
+                await onRefresh();
+              } catch (err: unknown) {
+                onFeedback(
+                  err instanceof Error ? err.message : 'Unable to sync linked PDF assets.',
+                  true
+                );
+              } finally {
+                setBusy(false);
+              }
+            }}
+          >
+            <RefreshCw className="w-4 h-4" aria-hidden="true" />
+            <span>Publish All Linked PDFs</span>
+          </Button>
+        </div>
         {data.pdfDocuments.length === 0 ? (
           <p className="text-sm text-slate-600 dark:text-slate-300">
             No study PDFs uploaded yet.

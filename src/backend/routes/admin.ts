@@ -354,16 +354,23 @@ async function syncLinkedAssetStatus(
       ? 'archived'
       : 'draft';
 
-  if (asset.status === normalizedAssetStatus) return;
+  if (
+    asset.status === normalizedAssetStatus &&
+    (normalizedAssetStatus !== 'published' || asset.accessLevel !== 'authenticated')
+  ) {
+    return;
+  }
 
   await firestoreCommitDocument({
     collectionName: 'uploaded_assets',
     docId: asset.id,
     isCreate: false,
+    includeUpdatedAtServerTime: true,
     bearerToken,
     data: {
       ...asset,
       status: normalizedAssetStatus,
+      accessLevel: normalizedAssetStatus === 'published' ? 'public' : asset.accessLevel ?? 'public',
     },
   });
 
@@ -4050,6 +4057,50 @@ adminRouter.delete(
     });
 
     res.json({ deleted: true, id: assetId });
+  })
+);
+
+adminRouter.post(
+  '/assets/sync-published-links',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const [notes, pdfDocs, papers] = await Promise.all([
+      firestoreListCollection<StudyNote>('notes', token).catch(() => []),
+      firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
+      firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
+    ]);
+
+    const linkedIds = new Set<string>();
+    for (const n of notes) {
+      if (n.status === 'published' && n.documentAssetId) linkedIds.add(n.documentAssetId);
+    }
+    for (const d of pdfDocs) {
+      if (d.status === 'published' && d.pdfAssetId) linkedIds.add(d.pdfAssetId);
+    }
+    for (const p of papers) {
+      if (p.status === 'published' && p.pdfAssetId) linkedIds.add(p.pdfAssetId);
+    }
+
+    let updatedCount = 0;
+    for (const assetId of linkedIds) {
+      try {
+        await syncLinkedAssetStatus(assetId, 'published', token);
+        updatedCount += 1;
+      } catch {
+        // Continue syncing remaining linked assets cleanly
+      }
+    }
+
+    await logAdminActivity({
+      req,
+      action: 'SYNC_LINKED_ASSETS',
+      resourceType: 'uploaded_assets',
+      resourceId: 'bulk-sync',
+      summary: `Synced ${updatedCount} published PDF assets to public published status.`,
+    });
+
+    res.json({ ok: true, checkedCount: linkedIds.size, syncedCount: updatedCount });
   })
 );
 
