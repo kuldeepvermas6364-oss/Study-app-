@@ -350,19 +350,10 @@ export function StaticTrustPages({ page, onNavigatePath }: StaticTrustPagesProps
 
           <section className="space-y-2">
             <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              3. Cookies &amp; Google AdSense Advertising
+              3. Cookies &amp; Third-Party Advertising (Adsterra &amp; Partners)
             </h2>
             <p>
-              Third-party vendors, including Google, may use cookies to serve ads based on a visitor&apos;s prior visits to VidyaSetu or other websites. Google&apos;s use of advertising cookies enables it and its partners to serve relevant ads to users. Visitors may opt out of personalized advertising by visiting{' '}
-              <a
-                href="https://www.google.com/settings/ads"
-                target="_blank"
-                rel="noopener noreferrer"
-                className="text-blue-700 dark:text-blue-400 underline"
-              >
-                Google Ads Settings
-              </a>
-              .
+              To keep all UP Board, CBSE, BSEB, and MPBSE study materials free for students, VidyaSetu partners with <strong>Adsterra and third-party ad networks</strong>. These third-party ad partners may use cookies, web beacons, or IP addresses to serve relevant ads to visitors, limit repetitive impressions, and measure ad delivery performance. We do not share your account password or private learning notes with advertising networks, and you can manage or disable cookies anytime through your web browser settings.
             </p>
           </section>
 
@@ -416,6 +407,15 @@ export function StaticTrustPages({ page, onNavigatePath }: StaticTrustPagesProps
             </h2>
             <p>
               All Previous Year Question Papers (PYQs), Model Papers, VVI Questions, and Study Notes are published strictly for educational practice and reference. Students are advised to verify official exam dates, syllabus updates, and circulars directly on official board websites such as <code>upmsp.edu.in</code> or <code>cbse.gov.in</code>.
+            </p>
+          </section>
+
+          <section className="space-y-2">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+              Third-Party Advertising &amp; External Links
+            </h2>
+            <p>
+              VidyaSetu displays advertisements served by Adsterra and third-party ad networks to support free student access. Third-party ad partners may use cookies, web beacons, or IP addresses to deliver relevant ads to visitors. VidyaSetu does not endorse external advertised products or websites, and clicking third-party links is governed by the respective advertiser&apos;s privacy practices.
             </p>
           </section>
 

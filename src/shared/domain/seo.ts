@@ -189,9 +189,9 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   'privacy-policy': {
     route: 'privacy-policy',
     path: '/privacy-policy',
-    title: 'Privacy Policy — Student Data & AdSense Info | VidyaSetu',
+    title: 'Privacy Policy — Student Data & Cookies | VidyaSetu',
     description:
-      'Read VidyaSetu Privacy Policy covering Class 10 & 12 student accounts, local storage, cookies, analytics, and Google AdSense practices.',
+      'Read VidyaSetu Privacy Policy covering Class 10 & 12 student accounts, local storage, cookies, and Adsterra third-party ad network practices.',
     keywords: [
       ...SHARED_KEYWORDS,
       'VidyaSetu Privacy Policy',
