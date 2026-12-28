@@ -24,23 +24,31 @@ seoRouter.get('/sitemap.xml', async (_req: Request, res: Response) => {
 
   const staticUrls: Array<{ loc: string; priority: string; changefreq: string }> = [
     { loc: `${SITE_ORIGIN}/`, priority: '1.0', changefreq: 'daily' },
-    { loc: `${SITE_ORIGIN}/pyq`, priority: '0.95', changefreq: 'daily' },
-    { loc: `${SITE_ORIGIN}/search`, priority: '0.95', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/normal`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/audio`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/explore`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/pyq`, priority: '0.95', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/study`, priority: '0.9', changefreq: 'daily' },
+    { loc: `${SITE_ORIGIN}/search`, priority: '0.95', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/up-board/class-10`, priority: '0.9', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/up-board/class-12`, priority: '0.9', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/science`, priority: '0.85', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/commerce`, priority: '0.8', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/arts`, priority: '0.8', changefreq: 'weekly' },
-    { loc: `${SITE_ORIGIN}/about`, priority: '0.6', changefreq: 'monthly' },
-    { loc: `${SITE_ORIGIN}/contact`, priority: '0.6', changefreq: 'monthly' },
-    { loc: `${SITE_ORIGIN}/privacy-policy`, priority: '0.5', changefreq: 'monthly' },
-    { loc: `${SITE_ORIGIN}/disclaimer`, priority: '0.5', changefreq: 'monthly' },
     ...SEO_LANDING_PAGES.map((page) => ({
       loc: `${SITE_ORIGIN}${page.path}`,
       priority: page.priority,
       changefreq: page.changefreq,
     })),
+    { loc: `${SITE_ORIGIN}/notes/up-board-class-12-physics`, priority: '0.85', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/notes/up-board-class-10-science`, priority: '0.85', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/notes/up-board-class-12-hindi`, priority: '0.85', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/notes/cbse-class-12-physics`, priority: '0.8', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/notes/cbse-class-10-science`, priority: '0.8', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/about`, priority: '0.6', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/contact`, priority: '0.6', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/privacy-policy`, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/disclaimer`, priority: '0.5', changefreq: 'monthly' },
   ];
 
   const seenLocs = new Set(staticUrls.map((u) => u.loc));
@@ -89,12 +97,15 @@ ${allUrls
 seoRouter.get('/robots.txt', (_req: Request, res: Response) => {
   const txt = `User-agent: *
 Allow: /
+Allow: /normal
+Allow: /audio
+Allow: /explore
 Allow: /pyq
 Allow: /pyq/
+Allow: /study
 Allow: /model-paper/
 Allow: /notes/
 Allow: /search
-Allow: /normal
 Allow: /up-board/
 Allow: /about
 Allow: /contact

@@ -1,4 +1,22 @@
 User-agent: *
 Allow: /
+Allow: /normal
+Allow: /audio
+Allow: /explore
+Allow: /pyq
+Allow: /pyq/
+Allow: /study
+Allow: /model-paper/
+Allow: /notes/
+Allow: /search
+Allow: /up-board/
+Allow: /about
+Allow: /contact
+Allow: /privacy-policy
+Allow: /disclaimer
+Disallow: /admin-portal
+Disallow: /admin
+Disallow: /admin-login
+Disallow: /api/
 
 Sitemap: https://study-app-ten-alpha.vercel.app/sitemap.xml
