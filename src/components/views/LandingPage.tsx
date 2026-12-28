@@ -4,6 +4,7 @@ import {
   BookOpen,
   Calendar,
   CheckCircle2,
+  ChevronDown,
   Clock,
   MessageSquare,
   Pencil,
@@ -165,6 +166,7 @@ export function LandingPage({
   const [searchQuery, setSearchQuery] = useState('');
   const [remindersOpen, setRemindersOpen] = useState(false);
   const [classSwitcherOpen, setClassSwitcherOpen] = useState(false);
+  const [seoDirectoryOpen, setSeoDirectoryOpen] = useState(false);
 
   // New study plan inline composer inside Reminders Drawer
   const [newPlanTitle, setNewPlanTitle] = useState('');
@@ -1205,47 +1207,64 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* 6B. CRAWLABLE UP BOARD PYQ & MODEL PAPER DIRECTORY (Non-Brand Google Discovery) */}
+        {/* 6B. COMPACT PYQ & MODEL PAPER DIRECTORY (Collapsed into 1 clean line until clicked) */}
         <section
           aria-labelledby="up-board-seo-directory-heading"
-          className={`rounded-2xl bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 ${highContrastCardBorder}`}
+          className={`rounded-2xl bg-white dark:bg-slate-900 p-3 sm:p-4 ${highContrastCardBorder}`}
         >
-          <div className="flex flex-wrap items-baseline justify-between gap-2">
-            <div>
-              <h2
-                id="up-board-seo-directory-heading"
-                className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50"
-              >
-                UP Board Class 10 &amp; 12 PYQ, Model Papers &amp; Question Bank (Hindi Medium)
-              </h2>
-              <p className="text-xs text-slate-600 dark:text-slate-400">
-                Direct pages for trending board exam searches — 2025, 2026, 2027 papers &amp; subject-wise notes.
-              </p>
-            </div>
-            <a
-              href="/search"
-              onClick={(e) => handleSeoAnchorClick(e, '/search')}
-              className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+          <button
+            type="button"
+            onClick={() => setSeoDirectoryOpen((v) => !v)}
+            aria-expanded={seoDirectoryOpen}
+            className="w-full flex items-center justify-between gap-3 text-left cursor-pointer"
+          >
+            <h2
+              id="up-board-seo-directory-heading"
+              className="font-display text-sm sm:text-base font-bold text-slate-900 dark:text-slate-50 truncate"
             >
-              <span>All Smart Search</span>
-              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-            </a>
-          </div>
-          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
-            {SEO_LANDING_PAGES.map((p) => (
-              <a
-                key={p.path}
-                href={p.path}
-                onClick={(e) => handleSeoAnchorClick(e, p.path)}
-                className="rounded-lg border border-slate-200 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-400 px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-400 flex items-center justify-between gap-2 transition-colors"
-              >
-                <span className="truncate">{p.navLabel}</span>
-                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
-                  {p.shortTag}
-                </span>
-              </a>
-            ))}
-          </div>
+              Class 10 &amp; 12 PYQ, Model Papers &amp; Question Banks
+            </h2>
+            <span className="inline-flex items-center gap-1.5 text-xs font-semibold text-blue-700 dark:text-blue-400 shrink-0 whitespace-nowrap">
+              <span>{seoDirectoryOpen ? 'Hide' : `${SEO_LANDING_PAGES.length} Pages`}</span>
+              <ChevronDown
+                className={`w-4 h-4 transition-transform ${seoDirectoryOpen ? 'rotate-180' : ''}`}
+                aria-hidden="true"
+              />
+            </span>
+          </button>
+
+          {seoDirectoryOpen && (
+            <div className="mt-3 pt-3 border-t border-slate-200 dark:border-slate-800 space-y-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <p className="text-xs text-slate-600 dark:text-slate-400">
+                  Direct pages for UP Board, CBSE, BSEB &amp; MPBSE — 2025, 2026 &amp; 2027 papers and subject-wise notes.
+                </p>
+                <a
+                  href="/search"
+                  onClick={(e) => handleSeoAnchorClick(e, '/search')}
+                  className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1 shrink-0 whitespace-nowrap"
+                >
+                  <span>All Smart Search</span>
+                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                </a>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+                {SEO_LANDING_PAGES.map((p) => (
+                  <a
+                    key={p.path}
+                    href={p.path}
+                    onClick={(e) => handleSeoAnchorClick(e, p.path)}
+                    className="rounded-lg border border-slate-200 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-400 px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-400 flex items-center justify-between gap-2 transition-colors"
+                  >
+                    <span className="truncate">{p.navLabel}</span>
+                    <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                      {p.shortTag}
+                    </span>
+                  </a>
+                ))}
+              </div>
+            </div>
+          )}
         </section>
 
         {/* 7. CLEAN STUDENT QUICK ACCESS STRIP */}
