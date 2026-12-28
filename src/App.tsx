@@ -14,8 +14,10 @@ import { AdManagerProvider } from './components/ads/AdManager.tsx';
 import { AudioLearningDashboard } from './components/views/AudioLearningDashboard.tsx';
 import { LandingPage, type WorkspaceNavigationOptions } from './components/views/LandingPage.tsx';
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
+import { SeoLandingPage } from './components/views/SeoLandingPage.tsx';
 import { SmartSearchPyqHub } from './components/views/SmartSearchPyqHub.tsx';
 import { useAuth } from './context/AuthContext.tsx';
+import { findSeoLandingPageByPath } from './shared/domain/seoLandingPages.ts';
 import {
   cacheOfflineStudyText,
   coordinatedSpeechBridge,
@@ -90,6 +92,7 @@ const BUILT_IN_ORIENTATION_TRACKS: AudioTrackDescriptor[] = [
 function getInitialViewFromLocation(): AppViewRoute {
   const path = window.location.pathname.toLowerCase();
   if (path === '/normal') return 'normal';
+  if (findSeoLandingPageByPath(path)) return 'seo-landing';
   if (path === '/search' || path.startsWith('/up-board/')) return 'search';
   if (path === '/pyq') return 'pyq';
   if (path === '/audio') return 'audio';
@@ -178,6 +181,9 @@ function loadStoredUiPrefs(): AccessibilityPreferences {
 export default function App() {
   const { user, studentProfile, adminProfile } = useAuth();
   const [currentView, setCurrentView] = useState<AppViewRoute>(getInitialViewFromLocation);
+  const [activePathname, setActivePathname] = useState<string>(() =>
+    typeof window !== 'undefined' ? window.location.pathname : '/'
+  );
   const [prefs, setPrefs] = useState<AccessibilityPreferences>(loadStoredUiPrefs);
   const [announcement, setAnnouncement] = useState<string>('');
   const lastAnnouncementRef = useRef<string>('');
@@ -300,13 +306,18 @@ export default function App() {
   }, [prefs]);
 
   useEffect(() => {
-    const onPopState = () => setCurrentView(getInitialViewFromLocation());
+    const onPopState = () => {
+      setActivePathname(window.location.pathname);
+      setCurrentView(getInitialViewFromLocation());
+    };
     window.addEventListener('popstate', onPopState);
     return () => window.removeEventListener('popstate', onPopState);
   }, []);
 
   useEffect(() => {
-    applyRouteSeoMeta(currentView);
+    if (currentView !== 'seo-landing') {
+      applyRouteSeoMeta(currentView);
+    }
   }, [currentView]);
 
   useEffect(() => {
@@ -688,22 +699,55 @@ export default function App() {
     coordinatedSpeechBridge.stopAll();
     setAudioState((prev) => stopAudio(prev));
     setCurrentView(view);
-    const nextPath = view === 'landing' ? '/' : `/${view}`;
+    const nextPath = view === 'landing' ? '/' : view === 'seo-landing' ? activePathname : `/${view}`;
     if (window.location.pathname !== nextPath) {
       window.history.pushState(null, '', nextPath);
+      setActivePathname(nextPath);
     }
     const labelMap: Record<AppViewRoute, string> = {
       landing: 'Overview landing page',
       normal: 'Study Hub dashboard',
       search: 'UP Board Smart Search',
       pyq: 'UP Board PYQ Bank',
+      'seo-landing': 'UP Board Papers & Model Papers page',
       audio: 'Audio Learning Mode dashboard',
       'admin-login': 'Admin Login page',
       admin: 'Admin Panel workspace',
     };
     announce(`Navigated to ${labelMap[view]}.`, 'navigation');
     window.scrollTo({ top: 0, behavior: 'auto' });
-  }, [announce]);
+  }, [announce, activePathname]);
+
+  const handleNavigatePath = useCallback(
+    (targetPath: string) => {
+      setMobileCreateSheetOpen(false);
+      setBottomStudyMenuOpen(false);
+      setIsExamRunning(false);
+      stopExplicitVoiceRecognition();
+      coordinatedSpeechBridge.stopAll();
+      setAudioState((prev) => stopAudio(prev));
+
+      const normalized = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
+      const pathOnly = normalized.split('?')[0].split('#')[0];
+      if (window.location.pathname + window.location.search !== normalized) {
+        window.history.pushState(null, '', normalized);
+      }
+      setActivePathname(pathOnly);
+      if (findSeoLandingPageByPath(pathOnly)) {
+        setCurrentView('seo-landing');
+      } else if (pathOnly === '/search' || pathOnly.startsWith('/up-board/')) {
+        setCurrentView('search');
+      } else if (pathOnly === '/pyq') {
+        setCurrentView('pyq');
+      } else if (pathOnly === '/normal') {
+        setCurrentView('normal');
+      } else {
+        setCurrentView('landing');
+      }
+      window.scrollTo({ top: 0, behavior: 'auto' });
+    },
+    []
+  );
 
   const handleAnchorNavigate = useCallback(
     (event: MouseEvent<HTMLAnchorElement>, view: AppViewRoute) => {
@@ -753,12 +797,11 @@ export default function App() {
   };
 
   const adSurface = {
-    currentView: (currentView === 'search' || currentView === 'pyq' ? 'normal' : currentView) as
-      | 'landing'
-      | 'normal'
-      | 'audio'
-      | 'admin-login'
-      | 'admin',
+    currentView: (
+      currentView === 'search' || currentView === 'pyq' || currentView === 'seo-landing'
+        ? 'normal'
+        : currentView
+    ) as 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin',
     activeSection: activeStudentSection,
     isExamRunning,
     isAuthScreen:
@@ -827,6 +870,7 @@ export default function App() {
             onSelectBoard={setSelectedBoardId}
             onSelectStream={setSelectedStreamId}
             onNavigate={handleNavigate}
+            onNavigatePath={handleNavigatePath}
             onOpenStudentWorkspace={handleOpenStudentWorkspace}
           />
         )}
@@ -865,8 +909,25 @@ export default function App() {
             onExamRunningChange={setIsExamRunning}
           />
         )}
+        {currentView === 'seo-landing' && (() => {
+          const matchedPage = findSeoLandingPageByPath(activePathname);
+          if (!matchedPage) return null;
+          return (
+            <SeoLandingPage
+              page={matchedPage}
+              onNavigatePath={handleNavigatePath}
+              onOpenStudyHub={(opts) => {
+                if (opts?.classLevel === 10 || opts?.classLevel === 12) {
+                  setSelectedClass(opts.classLevel);
+                }
+                handleOpenStudentWorkspace('normal', opts?.section ?? 'subjects');
+              }}
+            />
+          );
+        })()}
         {(currentView === 'search' || currentView === 'pyq') && (
           <SmartSearchPyqHub
+            key={`${currentView}:${activePathname}:${typeof window !== 'undefined' ? window.location.search : ''}`}
             mode={currentView === 'pyq' ? 'pyq' : 'search'}
             initialClassLevel={
               window.location.pathname.toLowerCase().includes('/class-10')
@@ -1006,7 +1067,7 @@ export default function App() {
       </footer>
 
       {/* Unified Bottom App Navigation Bar */}
-      {(currentView === 'landing' || currentView === 'normal' || currentView === 'search' || currentView === 'pyq' || currentView === 'audio') && (
+      {(currentView === 'landing' || currentView === 'normal' || currentView === 'search' || currentView === 'pyq' || currentView === 'seo-landing' || currentView === 'audio') && (
         <>
           <nav
             aria-label="Main bottom navigation"

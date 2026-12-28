@@ -11,6 +11,10 @@ import path from 'path';
 import { createApiApp } from './src/backend/app.ts';
 import { startAiAdminSchedulerLoop } from './src/backend/services/aiAdminScheduler.ts';
 import { startAdsterraAutoSyncScheduler } from './src/backend/services/adsterraService.ts';
+import {
+  findSeoLandingPageByPath,
+  injectSeoIntoHtml,
+} from './src/shared/domain/seoLandingPages.ts';
 
 async function startServer() {
   const app = createApiApp();
@@ -54,17 +58,49 @@ async function startServer() {
       },
       appType: 'spa',
     });
+
+    // Inject unique non-brand SEO HTML metadata for landing page routes in dev too
+    app.use(async (req, res, next) => {
+      if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.includes('.')) {
+        next();
+        return;
+      }
+      const seoPage = findSeoLandingPageByPath(req.path);
+      if (!seoPage) {
+        next();
+        return;
+      }
+      try {
+        const indexPath = path.resolve(process.cwd(), 'index.html');
+        const rawTemplate = fs.readFileSync(indexPath, 'utf-8');
+        const transformed = await vite.transformIndexHtml(req.originalUrl, rawTemplate);
+        const injected = injectSeoIntoHtml(transformed, req.path);
+        res.status(200).setHeader('Content-Type', 'text/html; charset=utf-8').send(injected);
+      } catch (err) {
+        next(err);
+      }
+    });
+
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('/{*splat}', (req, res) => {
       const indexFile = path.join(distDir, 'index.html');
-      if (fs.existsSync(indexFile)) {
-        res.sendFile(indexFile);
-      } else {
+      if (!fs.existsSync(indexFile)) {
         res.status(404).send('Build output not found. Run npm run build first.');
+        return;
       }
+      const seoPage = findSeoLandingPageByPath(req.path);
+      if (seoPage) {
+        const rawHtml = fs.readFileSync(indexFile, 'utf-8');
+        res
+          .status(200)
+          .setHeader('Content-Type', 'text/html; charset=utf-8')
+          .send(injectSeoIntoHtml(rawHtml, req.path));
+        return;
+      }
+      res.sendFile(indexFile);
     });
   }
 

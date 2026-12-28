@@ -1,6 +1,6 @@
 import { Lock, Menu, X } from 'lucide-react';
 import { useState, type MouseEvent } from 'react';
-import { getRoutePath, isPlainLeftClick } from '../../shared/domain/seo.ts';
+import { getRoutePath, isPlainLeftClick, type SeoRouteKey } from '../../shared/domain/seo.ts';
 import type { TextScaleOption, ThemeMode } from '../../shared/types/accessibility.ts';
 import { ThemeAndTextControls } from '../design-system/ThemeAndTextControls.tsx';
 
@@ -9,6 +9,7 @@ export type AppViewRoute =
   | 'normal'
   | 'search'
   | 'pyq'
+  | 'seo-landing'
   | 'audio'
   | 'admin-login'
   | 'admin';
@@ -38,11 +39,11 @@ export function TopBar({
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const adminTarget: AppViewRoute = isVerifiedAdmin ? 'admin' : 'admin-login';
-  const navItems: Array<{ id: AppViewRoute; label: string; isActiveCheck: (v: AppViewRoute) => boolean }> = [
+  const adminTarget: SeoRouteKey = isVerifiedAdmin ? 'admin' : 'admin-login';
+  const navItems: Array<{ id: SeoRouteKey; label: string; isActiveCheck: (v: AppViewRoute) => boolean }> = [
     { id: 'landing', label: 'Overview', isActiveCheck: (v) => v === 'landing' },
     { id: 'normal', label: 'Study Hub', isActiveCheck: (v) => v === 'normal' },
-    { id: 'search', label: 'PYQ & Search', isActiveCheck: (v) => v === 'search' || v === 'pyq' },
+    { id: 'search', label: 'PYQ & Search', isActiveCheck: (v) => v === 'search' || v === 'pyq' || v === 'seo-landing' },
     {
       id: adminTarget,
       label: isVerifiedAdmin ? 'Admin Panel' : 'Admin Login',

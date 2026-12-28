@@ -4,6 +4,10 @@ import fs from 'fs';
 import path from 'path';
 import {defineConfig} from 'vite';
 import {VitePWA} from 'vite-plugin-pwa';
+import {
+  injectSeoIntoHtml,
+  SEO_LANDING_PAGES,
+} from './src/shared/domain/seoLandingPages.ts';
 
 export default defineConfig(() => {
   return {
@@ -106,6 +110,34 @@ export default defineConfig(() => {
           const distAssets = path.resolve(distDir, 'src/assets');
           if (fs.existsSync(distDir) && fs.existsSync(srcAssets)) {
             fs.cpSync(srcAssets, distAssets, {recursive: true, force: true});
+          }
+        },
+      },
+      // Pre-renders dedicated static HTML entrypoints for all trending UP Board SEO landing pages
+      // so Googlebot and Edge CDNs receive unique keyword-first <title>, <meta>, JSON-LD, and <noscript> HTML.
+      {
+        name: 'prerender-seo-landing-pages',
+        apply: 'build',
+        closeBundle(error?: Error): void {
+          if (error) {
+            return;
+          }
+          const distDir = path.resolve(import.meta.dirname, 'dist');
+          const baseIndexPath = path.join(distDir, 'index.html');
+          if (!fs.existsSync(baseIndexPath)) {
+            return;
+          }
+          const baseHtml = fs.readFileSync(baseIndexPath, 'utf-8');
+          for (const page of SEO_LANDING_PAGES) {
+            const relDir = page.path.replace(/^\/+/, '');
+            if (!relDir) continue;
+            const targetDir = path.join(distDir, relDir);
+            fs.mkdirSync(targetDir, {recursive: true});
+            fs.writeFileSync(
+              path.join(targetDir, 'index.html'),
+              injectSeoIntoHtml(baseHtml, page.path),
+              'utf-8'
+            );
           }
         },
       },

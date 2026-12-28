@@ -5,6 +5,7 @@
 
 import { Router, type Request, type Response } from 'express';
 import { SITE_ORIGIN } from '../../shared/domain/seo.ts';
+import { SEO_LANDING_PAGES } from '../../shared/domain/seoLandingPages.ts';
 import { getContentSeoMetaMapAsync } from '../services/seoRegistryStore.ts';
 
 export const seoRouter = Router();
@@ -31,6 +32,11 @@ seoRouter.get('/sitemap.xml', async (_req: Request, res: Response) => {
     { loc: `${SITE_ORIGIN}/up-board/class-12/science`, priority: '0.85', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/commerce`, priority: '0.8', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/arts`, priority: '0.8', changefreq: 'weekly' },
+    ...SEO_LANDING_PAGES.map((page) => ({
+      loc: `${SITE_ORIGIN}${page.path}`,
+      priority: page.priority,
+      changefreq: page.changefreq,
+    })),
   ];
 
   const seenLocs = new Set(staticUrls.map((u) => u.loc));

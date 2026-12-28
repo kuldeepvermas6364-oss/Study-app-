@@ -13,8 +13,10 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent } from 'react';
+import { useCallback, useEffect, useMemo, useState, type FormEvent, type MouseEvent } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
+import { isPlainLeftClick } from '../../shared/domain/seo.ts';
+import { SEO_LANDING_PAGES } from '../../shared/domain/seoLandingPages.ts';
 import {
   createStudentStudyPlan,
   fetchBoards,
@@ -66,6 +68,7 @@ interface LandingPageProps {
   onSelectBoard: (boardId: string) => void;
   onSelectStream: (streamId: string) => void;
   onNavigate: (view: AppViewRoute) => void;
+  onNavigatePath?: (path: string) => void;
   onOpenStudentWorkspace: (
     mode: 'normal' | 'audio',
     section: StudentSectionId,
@@ -89,9 +92,43 @@ export function LandingPage({
   onSelectBoard,
   onSelectStream,
   onNavigate,
+  onNavigatePath,
   onOpenStudentWorkspace,
 }: LandingPageProps) {
   const { user, studentProfile, getFreshToken } = useAuth();
+  const [heroSearchInput, setHeroSearchInput] = useState('');
+
+  const navigateSeoPath = useCallback(
+    (path: string) => {
+      if (onNavigatePath) {
+        onNavigatePath(path);
+        return;
+      }
+      if (typeof window !== 'undefined') {
+        window.location.href = path;
+      }
+    },
+    [onNavigatePath]
+  );
+
+  const handleSeoAnchorClick = useCallback(
+    (event: MouseEvent<HTMLAnchorElement>, path: string) => {
+      if (!isPlainLeftClick(event)) return;
+      event.preventDefault();
+      navigateSeoPath(path);
+    },
+    [navigateSeoPath]
+  );
+
+  const handleHeroSearchSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    const q = heroSearchInput.trim();
+    if (!q) {
+      navigateSeoPath('/search');
+      return;
+    }
+    navigateSeoPath(`/search?q=${encodeURIComponent(q)}`);
+  };
 
   const [boards, setBoards] = useState<EducationBoard[]>([]);
   const [streams, setStreams] = useState<AcademicStream[]>([]);
@@ -450,6 +487,50 @@ export function LandingPage({
             </button>
           </div>
         </header>
+
+        {/* 1B. PROMINENT TOP SEARCH BAR (Visible Above The Fold + Trending Non-Brand UP Board Links) */}
+        <section
+          aria-label="Quick search for UP Board PYQs, model papers, and notes"
+          className={`rounded-2xl bg-white dark:bg-slate-900 p-3 sm:p-4 shadow-sm space-y-2.5 ${highContrastCardBorder}`}
+        >
+          <form onSubmit={handleHeroSearchSubmit} role="search" className="flex flex-col sm:flex-row gap-2">
+            <div className="relative flex-1">
+              <Search
+                className="w-5 h-5 text-blue-600 dark:text-blue-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                aria-hidden="true"
+              />
+              <input
+                type="search"
+                value={heroSearchInput}
+                onChange={(e) => setHeroSearchInput(e.target.value)}
+                placeholder="Search e.g. PYQ 2025 UP Board Hindi Medium, 12th Physics, Model Paper 2026..."
+                aria-label="Search UP Board PYQ, model papers, and notes"
+                className="w-full min-h-12 pl-11 pr-4 rounded-xl border-2 border-blue-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white dark:focus:bg-slate-900"
+              />
+            </div>
+            <button
+              type="submit"
+              className="min-h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-slate-950 text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+            >
+              <Search className="w-4 h-4" aria-hidden="true" />
+              <span>Search Papers</span>
+            </button>
+          </form>
+
+          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs">
+            <span className="font-semibold text-slate-500 dark:text-slate-400">Trending:</span>
+            {SEO_LANDING_PAGES.slice(0, 6).map((p) => (
+              <a
+                key={p.path}
+                href={p.path}
+                onClick={(e) => handleSeoAnchorClick(e, p.path)}
+                className="font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+              >
+                {p.navLabel}
+              </a>
+            ))}
+          </div>
+        </section>
 
         {/* 2. STUDENT WELCOME BANNER */}
         <section
@@ -1106,6 +1187,49 @@ export function LandingPage({
                 सेटिंग्स
               </span>
             </button>
+          </div>
+        </section>
+
+        {/* 6B. CRAWLABLE UP BOARD PYQ & MODEL PAPER DIRECTORY (Non-Brand Google Discovery) */}
+        <section
+          aria-labelledby="up-board-seo-directory-heading"
+          className={`rounded-2xl bg-white dark:bg-slate-900 p-4 sm:p-5 space-y-3 ${highContrastCardBorder}`}
+        >
+          <div className="flex flex-wrap items-baseline justify-between gap-2">
+            <div>
+              <h2
+                id="up-board-seo-directory-heading"
+                className="font-display text-base sm:text-lg font-bold text-slate-900 dark:text-slate-50"
+              >
+                UP Board Class 10 &amp; 12 PYQ, Model Papers &amp; Question Bank (Hindi Medium)
+              </h2>
+              <p className="text-xs text-slate-600 dark:text-slate-400">
+                Direct pages for trending board exam searches — 2025, 2026, 2027 papers &amp; subject-wise notes.
+              </p>
+            </div>
+            <a
+              href="/search"
+              onClick={(e) => handleSeoAnchorClick(e, '/search')}
+              className="text-xs font-semibold text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+            >
+              <span>All Smart Search</span>
+              <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+            </a>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {SEO_LANDING_PAGES.map((p) => (
+              <a
+                key={p.path}
+                href={p.path}
+                onClick={(e) => handleSeoAnchorClick(e, p.path)}
+                className="rounded-lg border border-slate-200 dark:border-slate-800 hover:border-blue-500 dark:hover:border-blue-400 px-3 py-2 text-xs sm:text-sm font-medium text-slate-800 dark:text-slate-200 hover:text-blue-700 dark:hover:text-blue-400 flex items-center justify-between gap-2 transition-colors"
+              >
+                <span className="truncate">{p.navLabel}</span>
+                <span className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 shrink-0">
+                  {p.shortTag}
+                </span>
+              </a>
+            ))}
           </div>
         </section>
 
