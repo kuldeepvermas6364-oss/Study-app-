@@ -163,7 +163,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   { id: 'topics', label: 'Topics', group: 'curriculum', icon: FileText },
   { id: 'notes', label: 'Notes & PDF/DOCX', group: 'content', icon: ScrollText },
   { id: 'pdf_docs', label: 'PDF Library & OCR', group: 'content', icon: ScanText },
-  { id: 'pdf_errors', label: 'PDF Error Alerts', group: 'operations', icon: FileWarning },
+  { id: 'pdf_errors', label: 'PDF Doctor Bot & Alerts', group: 'operations', icon: FileWarning },
   { id: 'pyqs', label: 'PYQ Bank', group: 'content', icon: HelpCircle },
   { id: 'papers', label: 'Question Papers', group: 'content', icon: FileText },
   { id: 'repeated', label: 'Repeated Qs', group: 'content', icon: Repeat },

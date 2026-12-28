@@ -72,3 +72,60 @@ export function describePdfErrorFixHint(code: PdfErrorCode): string {
       return 'Is PDF ki details check karke Replace, Publish ya Delete karein.';
   }
 }
+
+export type PdfErrorDisposition = 'auto_fix' | 'auto_delete' | 'manual_protected';
+
+export type PdfBotActionKind =
+  | 'fixed_draft'
+  | 'verified_published'
+  | 'resolved_alert'
+  | 'deleted_unsolvable'
+  | 'classified_updated'
+  | 'classified_added_paper'
+  | 'protected_manual';
+
+export interface PdfDoctorBotSettings {
+  autoRunOnUpload: boolean;
+  autoDeleteUnsolvable: boolean;
+  autoClassifyModelPapers: boolean;
+  updatedAt: string;
+}
+
+export interface PdfDoctorBotActionItem {
+  id: string;
+  action: PdfBotActionKind;
+  targetType: 'question_paper' | 'pdf_document' | 'note' | 'uploaded_asset' | 'pdf_error_alert';
+  recordId: string;
+  assetId?: string;
+  title: string;
+  reason: string;
+  detectedYear?: number;
+  detectedSubjectId?: string;
+  detectedSubjectName?: string;
+  detectedClassLevel?: 10 | 12;
+  detectedCategory?: 'model_paper' | 'pyq' | 'study_pdf';
+  applied: boolean;
+}
+
+export interface PdfDoctorBotRunSummary {
+  dryRun: boolean;
+  scannedAssets: number;
+  scannedPapers: number;
+  scannedPdfDocs: number;
+  scannedNotes: number;
+  fixedCount: number;
+  deletedCount: number;
+  classifiedCount: number;
+  addedToYearSubjectCount: number;
+  protectedCount: number;
+  resolvedAlertsCount: number;
+}
+
+export interface PdfDoctorBotRunReport {
+  runId: string;
+  ranAt: string;
+  triggeredBy: 'manual_admin' | 'upload_hook' | 'scheduler';
+  summary: PdfDoctorBotRunSummary;
+  actions: PdfDoctorBotActionItem[];
+}
+

@@ -3537,13 +3537,26 @@ export async function updateAdminAdControls(
 // ---------------------------------------------------------------------------
 
 import type {
+  PdfDoctorBotActionItem,
+  PdfDoctorBotRunReport,
+  PdfDoctorBotRunSummary,
+  PdfDoctorBotSettings,
   PdfErrorAlert,
   PdfErrorCode,
   PdfErrorSourceType,
   PdfErrorSummary,
 } from '../shared/types/pdfErrors.ts';
 
-export type { PdfErrorAlert, PdfErrorCode, PdfErrorSourceType, PdfErrorSummary };
+export type {
+  PdfDoctorBotActionItem,
+  PdfDoctorBotRunReport,
+  PdfDoctorBotRunSummary,
+  PdfDoctorBotSettings,
+  PdfErrorAlert,
+  PdfErrorCode,
+  PdfErrorSourceType,
+  PdfErrorSummary,
+};
 
 export async function reportPdfOpenError(payload: {
   assetId: string;
@@ -3626,4 +3639,47 @@ export async function fixAdminPdfErrorAlert(
     body: JSON.stringify(payload),
   });
 }
+
+export async function fetchAdminPdfBotStatus(token: string): Promise<{
+  settings: PdfDoctorBotSettings;
+  lastRun: PdfDoctorBotRunReport | null;
+  canDelete: boolean;
+}> {
+  return apiJson('/api/admin/pdf-bot/status', {
+    headers: authHeaders(token),
+  });
+}
+
+export async function updateAdminPdfBotSettings(
+  token: string,
+  patch: Partial<Pick<PdfDoctorBotSettings, 'autoRunOnUpload' | 'autoDeleteUnsolvable' | 'autoClassifyModelPapers'>>
+): Promise<{
+  settings: PdfDoctorBotSettings;
+  canDelete: boolean;
+}> {
+  return apiJson('/api/admin/pdf-bot/settings', {
+    method: 'PUT',
+    headers: authHeaders(token),
+    body: JSON.stringify(patch),
+  });
+}
+
+export async function runAdminPdfBot(
+  token: string,
+  options?: {
+    dryRun?: boolean;
+    autoDeleteUnsolvable?: boolean;
+    autoClassify?: boolean;
+  }
+): Promise<{
+  report: PdfDoctorBotRunReport;
+  alertsSummary: PdfErrorSummary;
+}> {
+  return apiJson('/api/admin/pdf-bot/run', {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(options ?? {}),
+  });
+}
+
 

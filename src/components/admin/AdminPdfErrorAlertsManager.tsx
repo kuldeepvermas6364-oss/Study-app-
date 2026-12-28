@@ -1,9 +1,14 @@
 import {
   AlertTriangle,
+  Bot,
   CheckCircle2,
+  Eye,
   FileWarning,
+  Play,
   RefreshCw,
   ShieldAlert,
+  ShieldCheck,
+  Sparkles,
   Trash2,
   Upload,
   Wrench,
@@ -12,11 +17,16 @@ import {
 import { useCallback, useEffect, useState } from 'react';
 import {
   deleteAdminPdfErrorAlert,
+  fetchAdminPdfBotStatus,
   fetchAdminPdfErrorAlerts,
   fixAdminPdfErrorAlert,
   resolveAdminPdfErrorAlert,
+  runAdminPdfBot,
   syncPublishedLinkedAssets,
+  updateAdminPdfBotSettings,
   uploadAdminAsset,
+  type PdfDoctorBotRunReport,
+  type PdfDoctorBotSettings,
   type PdfErrorAlert,
   type PdfErrorSummary,
 } from '../../services/apiClient.ts';
@@ -90,6 +100,28 @@ export function AdminPdfErrorAlertsManager({
   const [busyId, setBusyId] = useState<string | null>(null);
   const [deleteConfirmId, setDeleteConfirmId] = useState<string | null>(null);
   const [replaceProgress, setReplaceProgress] = useState<Record<string, number>>({});
+  const [botSettings, setBotSettings] = useState<PdfDoctorBotSettings>({
+    autoRunOnUpload: true,
+    autoDeleteUnsolvable: true,
+    autoClassifyModelPapers: true,
+    updatedAt: '',
+  });
+  const [botCanDelete, setBotCanDelete] = useState(true);
+  const [botReport, setBotReport] = useState<PdfDoctorBotRunReport | null>(null);
+  const [botRunning, setBotRunning] = useState<'dry' | 'live' | null>(null);
+  const [savingBotSettings, setSavingBotSettings] = useState(false);
+
+  const loadBotStatus = useCallback(async () => {
+    if (!token) return;
+    try {
+      const res = await fetchAdminPdfBotStatus(token);
+      setBotSettings(res.settings);
+      setBotCanDelete(res.canDelete);
+      if (res.lastRun) setBotReport(res.lastRun);
+    } catch {
+      // Non-blocking
+    }
+  }, [token]);
 
   const loadAlerts = useCallback(
     async (opts?: { scan?: boolean }) => {
@@ -123,7 +155,57 @@ export function AdminPdfErrorAlertsManager({
 
   useEffect(() => {
     void loadAlerts();
-  }, [loadAlerts]);
+    void loadBotStatus();
+  }, [loadAlerts, loadBotStatus]);
+
+  const handleToggleBotSetting = async (
+    key: 'autoRunOnUpload' | 'autoDeleteUnsolvable' | 'autoClassifyModelPapers',
+    value: boolean
+  ) => {
+    if (!token) return;
+    setSavingBotSettings(true);
+    try {
+      const res = await updateAdminPdfBotSettings(token, { [key]: value });
+      setBotSettings(res.settings);
+      setBotCanDelete(res.canDelete);
+      onFeedback('PDF Doctor Bot settings updated.');
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'Bot setting update failed.', true);
+    } finally {
+      setSavingBotSettings(false);
+    }
+  };
+
+  const handleRunBot = async (dryRun: boolean) => {
+    if (!token) return;
+    setBotRunning(dryRun ? 'dry' : 'live');
+    try {
+      const res = await runAdminPdfBot(token, {
+        dryRun,
+        autoDeleteUnsolvable: botSettings.autoDeleteUnsolvable,
+        autoClassify: botSettings.autoClassifyModelPapers,
+      });
+      setBotReport(res.report);
+      setSummary(res.alertsSummary);
+      onCountChange?.(res.alertsSummary.openCount);
+      const s = res.report.summary;
+      if (dryRun) {
+        onFeedback(
+          `Dry-Run Preview: ${s.fixedCount} fix honge, ${s.deletedCount} delete honge, ${s.addedToYearSubjectCount} Model Papers/PYQs Year+Subject mein add honge.`
+        );
+      } else {
+        onFeedback(
+          `Bot Complete: ${s.fixedCount} solved, ${s.deletedCount} unsolvable deleted, ${s.addedToYearSubjectCount} Year+Subject mein add aur ${s.classifiedCount} classified!`
+        );
+        await loadAlerts({ scan: false });
+        await onRefreshAll();
+      }
+    } catch (err: unknown) {
+      onFeedback(err instanceof Error ? err.message : 'PDF Doctor Bot run failed.', true);
+    } finally {
+      setBotRunning(null);
+    }
+  };
 
   const handleBulkSyncDrafts = async () => {
     if (!token) return;
@@ -237,6 +319,183 @@ export function AdminPdfErrorAlertsManager({
 
   return (
     <div className="space-y-4">
+      {/* Automated PDF Doctor & Model Paper Classifier Bot Panel */}
+      <SurfacePanel highContrast={highContrast} className="space-y-4 border-blue-200 dark:border-blue-900/70">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="space-y-1 max-w-2xl">
+            <h2 className="font-display text-lg font-bold text-slate-900 dark:text-slate-50 flex items-center gap-2">
+              <Bot className="w-5 h-5 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+              <span>PDF Auto-Doctor &amp; Model Paper Classifier Bot</span>
+            </h2>
+            <p className="text-xs text-slate-600 dark:text-slate-300 leading-relaxed">
+              Ye smart bot saari PDFs check karke <strong>fix hone wale errors ko turant solve</strong> karta hai, jo bilkul corrupt/404/unsolvable hain unhe <strong>safely delete</strong> karta hai (Cloudinary 401 files ko protect rakhta hai), aur har <strong>Model Paper / PYQ ka Year aur Subject detect karke</strong> apne aap sahi jagah add karta hai.
+            </p>
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Button
+              variant="secondary"
+              disabled={botRunning !== null}
+              onClick={() => void handleRunBot(true)}
+            >
+              <Eye className="w-4 h-4" aria-hidden="true" />
+              <span>{botRunning === 'dry' ? 'Checking...' : 'Preview Bot Plan'}</span>
+            </Button>
+            <Button
+              variant="primary"
+              disabled={botRunning !== null}
+              onClick={() => void handleRunBot(false)}
+            >
+              <Play className={`w-4 h-4 ${botRunning === 'live' ? 'animate-pulse' : ''}`} aria-hidden="true" />
+              <span>{botRunning === 'live' ? 'Bot Running...' : 'Run Bot Now (Solve, Clean & Add)'}</span>
+            </Button>
+          </div>
+        </div>
+
+        {/* Auto-Pilot Toggles */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 pt-1">
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={botSettings.autoRunOnUpload}
+              disabled={savingBotSettings}
+              onChange={(e) => void handleToggleBotSetting('autoRunOnUpload', e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-blue-600"
+            />
+            <span className="text-xs leading-snug">
+              <strong className="block text-slate-900 dark:text-slate-100">Auto-Classify on Upload</strong>
+              <span className="text-slate-600 dark:text-slate-400">Nayi PDF upload hote hi Year &amp; Subject detect karke add kare</span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={botSettings.autoDeleteUnsolvable && botCanDelete}
+              disabled={savingBotSettings || !botCanDelete}
+              onChange={(e) => void handleToggleBotSetting('autoDeleteUnsolvable', e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-red-600"
+            />
+            <span className="text-xs leading-snug">
+              <strong className="block text-slate-900 dark:text-slate-100">Auto-Delete Unsolvable PDFs</strong>
+              <span className="text-slate-600 dark:text-slate-400">
+                {botCanDelete
+                  ? '404 / missing chunks / corrupt PDFs ko clean kare (401 safe rahegi)'
+                  : 'Delete permission sirf Admin / Super Admin ke paas hai'}
+              </span>
+            </span>
+          </label>
+
+          <label className="flex items-start gap-2.5 p-2.5 rounded-lg border border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900/50 cursor-pointer">
+            <input
+              type="checkbox"
+              checked={botSettings.autoClassifyModelPapers}
+              disabled={savingBotSettings}
+              onChange={(e) => void handleToggleBotSetting('autoClassifyModelPapers', e.target.checked)}
+              className="mt-0.5 h-4 w-4 rounded border-slate-300 text-emerald-600"
+            />
+            <span className="text-xs leading-snug">
+              <strong className="block text-slate-900 dark:text-slate-100">Auto-Organize Model Papers</strong>
+              <span className="text-slate-600 dark:text-slate-400">Title/filename se Year, Board, Class aur Subject auto-assign kare</span>
+            </span>
+          </label>
+        </div>
+
+        {/* Last Bot Run Report */}
+        {botReport && (
+          <div className="space-y-3 border-t border-slate-200 dark:border-slate-800 pt-3">
+            <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+              <div className="flex items-center gap-2 font-semibold text-slate-800 dark:text-slate-100">
+                <Sparkles className="w-4 h-4 text-blue-600 dark:text-blue-400" aria-hidden="true" />
+                <span>
+                  {botReport.summary.dryRun ? 'Dry-Run Preview Plan (Abhi kuch badla nahi hai)' : 'Latest Bot Run Report'}
+                </span>
+              </div>
+              <span className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                {new Date(botReport.ranAt).toLocaleString()}
+              </span>
+            </div>
+
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              <div className="rounded-lg border border-emerald-200 dark:border-emerald-900/60 bg-emerald-50/70 dark:bg-emerald-950/30 p-2.5">
+                <p className="text-[11px] text-emerald-800 dark:text-emerald-300">Auto-Fixed</p>
+                <p className="font-display text-lg font-bold tabular-nums text-emerald-950 dark:text-emerald-100">
+                  {botReport.summary.fixedCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-blue-200 dark:border-blue-900/60 bg-blue-50/70 dark:bg-blue-950/30 p-2.5">
+                <p className="text-[11px] text-blue-800 dark:text-blue-300">Year + Subject Added</p>
+                <p className="font-display text-lg font-bold tabular-nums text-blue-950 dark:text-blue-100">
+                  {botReport.summary.addedToYearSubjectCount} / {botReport.summary.classifiedCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-red-200 dark:border-red-900/60 bg-red-50/70 dark:bg-red-950/30 p-2.5">
+                <p className="text-[11px] text-red-800 dark:text-red-300">Unsolvable Deleted</p>
+                <p className="font-display text-lg font-bold tabular-nums text-red-950 dark:text-red-100">
+                  {botReport.summary.deletedCount}
+                </p>
+              </div>
+              <div className="rounded-lg border border-amber-200 dark:border-amber-900/60 bg-amber-50/70 dark:bg-amber-950/30 p-2.5">
+                <p className="text-[11px] text-amber-800 dark:text-amber-300">Protected / Manual</p>
+                <p className="font-display text-lg font-bold tabular-nums text-amber-950 dark:text-amber-100">
+                  {botReport.summary.protectedCount}
+                </p>
+              </div>
+            </div>
+
+            {botReport.actions.length === 0 ? (
+              <p className="text-xs text-slate-600 dark:text-slate-300 flex items-center gap-1.5">
+                <ShieldCheck className="w-4 h-4 text-emerald-600 shrink-0" aria-hidden="true" />
+                <span>Saare {botReport.summary.scannedAssets} PDFs pehle se healthy, published aur sahi Year+Subject mein hain.</span>
+              </p>
+            ) : (
+              <div className="max-h-64 overflow-y-auto divide-y divide-slate-100 dark:divide-slate-800 rounded-lg border border-slate-200 dark:border-slate-800">
+                {botReport.actions.map((item) => (
+                  <div key={item.id} className="p-2.5 text-xs flex flex-wrap items-start justify-between gap-2 bg-white dark:bg-slate-950/40">
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <span
+                          className={`px-1.5 py-0.5 rounded text-[10px] font-bold uppercase ${
+                            item.action === 'deleted_unsolvable'
+                              ? 'bg-red-100 text-red-800 dark:bg-red-950 dark:text-red-300'
+                              : item.action === 'protected_manual'
+                              ? 'bg-amber-100 text-amber-900 dark:bg-amber-950 dark:text-amber-300'
+                              : item.action === 'classified_added_paper' || item.action === 'classified_updated'
+                              ? 'bg-blue-100 text-blue-800 dark:bg-blue-950 dark:text-blue-300'
+                              : 'bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300'
+                          }`}
+                        >
+                          {item.action.replace(/_/g, ' ')}
+                        </span>
+                        {item.detectedYear && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 font-mono text-[10px] font-semibold">
+                            {item.detectedYear}
+                          </span>
+                        )}
+                        {item.detectedSubjectName && (
+                          <span className="px-1.5 py-0.5 rounded bg-slate-100 dark:bg-slate-800 text-[10px] font-semibold">
+                            {item.detectedSubjectName}
+                          </span>
+                        )}
+                        {item.detectedCategory === 'model_paper' && (
+                          <span className="px-1.5 py-0.5 rounded bg-indigo-100 dark:bg-indigo-950 text-indigo-800 dark:text-indigo-300 text-[10px] font-semibold">
+                            Model Paper
+                          </span>
+                        )}
+                      </div>
+                      <p className="font-semibold text-slate-900 dark:text-slate-100 truncate">{item.title}</p>
+                      <p className="text-slate-600 dark:text-slate-400">{item.reason}</p>
+                    </div>
+                    <span className="text-[10px] font-mono text-slate-500 shrink-0">
+                      {item.applied ? 'Applied' : 'Preview'}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </SurfacePanel>
+
       <SurfacePanel highContrast={highContrast} className="space-y-4">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1">

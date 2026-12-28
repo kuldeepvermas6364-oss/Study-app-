@@ -125,13 +125,19 @@ import { registerServerCacheClearer } from '../services/quotaTracker.ts';
 import {
   deletePdfErrorAlert,
   enrichPdfErrorMetadata,
+  getPdfDoctorBotState,
   getPdfErrorAlertById,
   listPdfErrorAlerts,
   markPdfHealthScanCompleted,
   recordPdfErrorAlert,
   resolveAlertsForAsset,
   resolvePdfErrorAlert,
+  updatePdfDoctorBotSettings,
 } from '../services/pdfErrorStore.ts';
+import {
+  autoClassifySingleUploadedPdf,
+  runPdfDoctorBot,
+} from '../services/pdfDoctorBotService.ts';
 import {
   getRichAttemptByIdAsync,
   listRichAttemptsForTestAsync,
@@ -3361,6 +3367,11 @@ adminRouter.post(
       summary: `Uploaded ${kind.toUpperCase()} "${recordData.fileName}" to Cloudinary (${cloudinaryPublicId}).`,
     });
 
+    const botAction =
+      kind === 'pdf'
+        ? await autoClassifySingleUploadedPdf({ assetId, token: ctx.bearerToken }).catch(() => null)
+        : null;
+
     res.status(201).json({
       assetId,
       fileName: recordData.fileName,
@@ -3371,6 +3382,7 @@ adminRouter.post(
       cloudinaryPublicId,
       cloudinarySecureUrl,
       extractedText: '',
+      botAction,
     });
   })
 );
@@ -3618,6 +3630,11 @@ adminRouter.post(
       summary: `Uploaded chunked ${current.kind.toUpperCase()} asset "${current.fileName}" (${current.byteSize} bytes, ${current.chunkCount} chunks).`,
     });
 
+    const botAction =
+      current.kind === 'pdf'
+        ? await autoClassifySingleUploadedPdf({ assetId, token: ctx.bearerToken }).catch(() => null)
+        : null;
+
     res.status(201).json({
       assetId,
       fileName: current.fileName,
@@ -3626,6 +3643,7 @@ adminRouter.post(
       storageProvider: current.storageProvider ?? 'firestore_chunked',
       storagePath: current.storagePath,
       extractedText,
+      botAction,
     });
   })
 );
@@ -3808,6 +3826,11 @@ adminRouter.post(
       summary: `Uploaded safe ${kind.toUpperCase()} asset "${validation.sanitizedFileName}" (${bytes.byteLength} bytes, ${storageProvider}).`,
     });
 
+    const botAction =
+      kind === 'pdf'
+        ? await autoClassifySingleUploadedPdf({ assetId, token: ctx.bearerToken }).catch(() => null)
+        : null;
+
     res.status(201).json({
       assetId,
       fileName: validation.sanitizedFileName,
@@ -3818,6 +3841,7 @@ adminRouter.post(
       cloudinaryPublicId: cloudinaryMeta.cloudinaryPublicId,
       cloudinarySecureUrl: cloudinaryMeta.cloudinarySecureUrl,
       extractedText,
+      botAction,
     });
   })
 );
@@ -6081,5 +6105,93 @@ adminRouter.post(
     res.status(400).json({ error: 'Invalid repair action. Use publish_sync, replace_asset, or delete_record.' });
   })
 );
+
+// ---------------------------------------------------------------------------
+// 21. PDF Auto-Doctor & Model Paper Classifier Bot
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/pdf-bot/status',
+  asyncHandler(async (req, res) => {
+    const state = getPdfDoctorBotState();
+    res.json({
+      settings: state.settings,
+      lastRun: state.lastRun,
+      canDelete: canDeleteRecords(req.adminContext!.role),
+    });
+  })
+);
+
+adminRouter.put(
+  '/pdf-bot/settings',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const patch = {
+      autoRunOnUpload:
+        typeof req.body?.autoRunOnUpload === 'boolean' ? req.body.autoRunOnUpload : undefined,
+      autoDeleteUnsolvable:
+        typeof req.body?.autoDeleteUnsolvable === 'boolean'
+          ? req.body.autoDeleteUnsolvable
+          : undefined,
+      autoClassifyModelPapers:
+        typeof req.body?.autoClassifyModelPapers === 'boolean'
+          ? req.body.autoClassifyModelPapers
+          : undefined,
+    };
+    const updated = updatePdfDoctorBotSettings(patch);
+    await logAdminActivity({
+      req,
+      action: 'UPDATE_PDF_BOT_SETTINGS',
+      resourceType: 'pdf_bot',
+      resourceId: 'settings',
+      summary: `Updated PDF Doctor Bot settings (autoUpload=${updated.autoRunOnUpload}, autoDelete=${updated.autoDeleteUnsolvable}, autoClassify=${updated.autoClassifyModelPapers}).`,
+    });
+    res.json({
+      settings: updated,
+      canDelete: canDeleteRecords(req.adminContext!.role),
+    });
+  })
+);
+
+adminRouter.post(
+  '/pdf-bot/run',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const ctx = req.adminContext!;
+    const dryRun = req.body?.dryRun === true;
+    const autoDeleteUnsolvable =
+      typeof req.body?.autoDeleteUnsolvable === 'boolean'
+        ? req.body.autoDeleteUnsolvable
+        : undefined;
+    const autoClassify =
+      typeof req.body?.autoClassify === 'boolean' ? req.body.autoClassify : undefined;
+
+    const report = await runPdfDoctorBot({
+      token: ctx.bearerToken,
+      adminUid: ctx.uid,
+      canDelete: canDeleteRecords(ctx.role),
+      dryRun,
+      autoDeleteUnsolvable,
+      autoClassify,
+      triggeredBy: 'manual_admin',
+    });
+
+    if (!dryRun) {
+      await logAdminActivity({
+        req,
+        action: 'RUN_PDF_DOCTOR_BOT',
+        resourceType: 'pdf_bot',
+        resourceId: report.runId,
+        summary: `PDF Bot ran: ${report.summary.fixedCount} fixed, ${report.summary.deletedCount} deleted, ${report.summary.addedToYearSubjectCount} added to Year+Subject, ${report.summary.classifiedCount} classified.`,
+      });
+    }
+
+    res.json({
+      report,
+      alertsSummary: listPdfErrorAlerts('open').summary,
+    });
+  })
+);
+
 
 

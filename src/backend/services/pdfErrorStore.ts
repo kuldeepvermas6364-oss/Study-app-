@@ -9,6 +9,8 @@ import os from 'node:os';
 import path from 'node:path';
 import {
   describePdfErrorFixHint,
+  type PdfDoctorBotRunReport,
+  type PdfDoctorBotSettings,
   type PdfErrorAlert,
   type PdfErrorCode,
   type PdfErrorSourceType,
@@ -18,9 +20,18 @@ import {
 const MAX_ALERTS = 200;
 const DEFAULT_STORE_PATH = path.join(os.tmpdir(), 'vidyasetu-pdf-error-alerts-v1.json');
 
+const DEFAULT_BOT_SETTINGS: PdfDoctorBotSettings = {
+  autoRunOnUpload: true,
+  autoDeleteUnsolvable: true,
+  autoClassifyModelPapers: true,
+  updatedAt: new Date(0).toISOString(),
+};
+
 interface StoreState {
   alerts: PdfErrorAlert[];
   lastScanAt: string | null;
+  botSettings: PdfDoctorBotSettings;
+  lastBotRun: PdfDoctorBotRunReport | null;
 }
 
 let customStorePath: string | null = null;
@@ -45,13 +56,30 @@ function readState(): StoreState {
       memoryState = {
         alerts: Array.isArray(parsed.alerts) ? parsed.alerts : [],
         lastScanAt: typeof parsed.lastScanAt === 'string' ? parsed.lastScanAt : null,
+        botSettings: parsed.botSettings
+          ? {
+              autoRunOnUpload: Boolean(parsed.botSettings.autoRunOnUpload),
+              autoDeleteUnsolvable: Boolean(parsed.botSettings.autoDeleteUnsolvable),
+              autoClassifyModelPapers: Boolean(parsed.botSettings.autoClassifyModelPapers),
+              updatedAt:
+                typeof parsed.botSettings.updatedAt === 'string'
+                  ? parsed.botSettings.updatedAt
+                  : DEFAULT_BOT_SETTINGS.updatedAt,
+            }
+          : { ...DEFAULT_BOT_SETTINGS },
+        lastBotRun: parsed.lastBotRun ?? null,
       };
       return memoryState;
     }
   } catch {
     // Ignore corrupt cache file and start clean
   }
-  memoryState = { alerts: [], lastScanAt: null };
+  memoryState = {
+    alerts: [],
+    lastScanAt: null,
+    botSettings: { ...DEFAULT_BOT_SETTINGS },
+    lastBotRun: null,
+  };
   return memoryState;
 }
 
@@ -281,3 +309,49 @@ export function markPdfHealthScanCompleted(): void {
   state.lastScanAt = new Date().toISOString();
   persistState(state);
 }
+
+export function getPdfDoctorBotState(): {
+  settings: PdfDoctorBotSettings;
+  lastRun: PdfDoctorBotRunReport | null;
+} {
+  const state = readState();
+  return {
+    settings: { ...state.botSettings },
+    lastRun: state.lastBotRun,
+  };
+}
+
+export function updatePdfDoctorBotSettings(
+  patch: Partial<Pick<PdfDoctorBotSettings, 'autoRunOnUpload' | 'autoDeleteUnsolvable' | 'autoClassifyModelPapers'>>
+): PdfDoctorBotSettings {
+  const state = readState();
+  state.botSettings = {
+    autoRunOnUpload:
+      typeof patch.autoRunOnUpload === 'boolean'
+        ? patch.autoRunOnUpload
+        : state.botSettings.autoRunOnUpload,
+    autoDeleteUnsolvable:
+      typeof patch.autoDeleteUnsolvable === 'boolean'
+        ? patch.autoDeleteUnsolvable
+        : state.botSettings.autoDeleteUnsolvable,
+    autoClassifyModelPapers:
+      typeof patch.autoClassifyModelPapers === 'boolean'
+        ? patch.autoClassifyModelPapers
+        : state.botSettings.autoClassifyModelPapers,
+    updatedAt: new Date().toISOString(),
+  };
+  persistState(state);
+  return { ...state.botSettings };
+}
+
+export function savePdfDoctorBotRunReport(report: PdfDoctorBotRunReport): PdfDoctorBotRunReport {
+  const state = readState();
+  state.lastBotRun = {
+    ...report,
+    actions: report.actions.slice(0, 150),
+  };
+  state.lastScanAt = report.ranAt;
+  persistState(state);
+  return state.lastBotRun;
+}
+
