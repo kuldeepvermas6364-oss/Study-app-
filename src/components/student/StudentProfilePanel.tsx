@@ -32,6 +32,7 @@ import {
   Save,
   Search,
   Shield,
+  ShieldCheck,
   SlidersHorizontal,
   Square,
   Sun,
@@ -98,6 +99,7 @@ import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
 import { EmptyState } from '../design-system/EmptyState.tsx';
 import { DailyRewardsSection } from './DailyRewardsSection.tsx';
+import { AdminPanel } from '../views/AdminPanel.tsx';
 
 type AuthFormMode = 'login' | 'register' | 'reset';
 
@@ -110,7 +112,8 @@ export type ProfileWorkspaceTab =
   | 'achievements'
   | 'rewards'
   | 'settings'
-  | 'privacy';
+  | 'privacy'
+  | 'admin';
 
 const BOOKMARK_TYPE_LABELS: Record<BookmarkResourceType, string> = {
   note: 'Study Note',
@@ -237,6 +240,8 @@ export function StudentProfilePanel({
   const {
     user,
     authBusy,
+    adminProfile,
+    adminChecked,
     studentProfile,
     studentError,
     signInWithGoogle,
@@ -257,6 +262,12 @@ export function StudentProfilePanel({
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    if (activeTab === 'admin' && adminChecked && !adminProfile) {
+      setActiveTab('dashboard');
+    }
+  }, [activeTab, adminChecked, adminProfile]);
 
   // Auth form states (when unauthenticated)
   const [authTab, setAuthTab] = useState<AuthFormMode>('login');
@@ -870,6 +881,9 @@ export function StudentProfilePanel({
     { id: 'rewards', label: 'कॉइन्स व रिवॉर्ड्स', icon: Coins },
     { id: 'settings', label: 'प्राथमिकताएं व सेटिंग्स', icon: Bell },
     { id: 'privacy', label: 'खाता और सुरक्षा', icon: Shield },
+    ...(adminProfile
+      ? [{ id: 'admin' as const, label: 'Admin Panel', icon: ShieldCheck }]
+      : []),
   ];
 
   return (
@@ -2365,6 +2379,20 @@ export function StudentProfilePanel({
               </Button>
             </div>
           </div>
+        </SurfacePanel>
+      )}
+
+      {/* =====================================================================
+          TAB 10: ADMIN PANEL (Verified Administrators Only)
+          ===================================================================== */}
+      {user && activeTab === 'admin' && adminProfile && (
+        <SurfacePanel highContrast={highContrast} className="p-3.5 sm:p-5 rounded-3xl">
+          <AdminPanel
+            embedded
+            highContrast={highContrast}
+            onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
+            onReturnStudent={() => setActiveTab('dashboard')}
+          />
         </SurfacePanel>
       )}
 

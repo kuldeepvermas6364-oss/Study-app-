@@ -237,6 +237,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
 
 interface AdminPanelProps {
   highContrast: boolean;
+  embedded?: boolean;
   theme?: 'light' | 'dark';
   textScale?: 'standard' | 'large' | 'xlarge';
   onSetTheme?: (nextTheme: 'light' | 'dark') => void;
@@ -253,6 +254,7 @@ interface AdminPanelProps {
 
 export function AdminPanel({
   highContrast,
+  embedded = false,
   theme = 'light',
   textScale = 'standard',
   onSetTheme,
@@ -546,16 +548,28 @@ export function AdminPanel({
   }
 
   return (
-    <div className="max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8 overflow-x-hidden space-y-5">
+    <div
+      className={
+        embedded
+          ? 'space-y-4 overflow-x-hidden'
+          : 'max-w-7xl mx-auto px-3 sm:px-6 lg:px-8 py-4 sm:py-8 pb-24 md:pb-8 overflow-x-hidden space-y-5'
+      }
+    >
       {/* Compact Admin Header (Mobile App-Like Bar) */}
       <div className="flex flex-wrap items-center justify-between gap-3 border-b border-slate-200 dark:border-slate-800 pb-4">
         <div className="min-w-0 space-y-0.5">
           <p className="text-[11px] font-mono text-blue-700 dark:text-blue-400 truncate">
             Admin CMS · {adminProfile.email} ({adminProfile.role})
           </p>
-          <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50 truncate">
-            {activeNav.label}
-          </h1>
+          {embedded ? (
+            <h2 className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-50 truncate">
+              {activeNav.label}
+            </h2>
+          ) : (
+            <h1 className="font-display text-xl sm:text-2xl font-bold text-slate-900 dark:text-slate-50 truncate">
+              {activeNav.label}
+            </h1>
+          )}
         </div>
 
         <div className="flex items-center gap-2 shrink-0">
@@ -569,7 +583,7 @@ export function AdminPanel({
               <span className="hidden sm:inline">Ask VIDYA AI</span>
             </Button>
           )}
-          <PWAInstallButton compact />
+          {!embedded && <PWAInstallButton compact />}
           <button
             type="button"
             onClick={() => setMobileDrawerOpen(true)}
@@ -579,12 +593,48 @@ export function AdminPanel({
             <Menu className="w-4 h-4" aria-hidden="true" />
             <span>Modules</span>
           </button>
-          <Button variant="secondary" onClick={() => void logout()} disabled={authBusy}>
-            <LogOut className="w-4 h-4" aria-hidden="true" />
-            <span className="hidden sm:inline">Sign Out</span>
-          </Button>
+          {!embedded && (
+            <Button variant="secondary" onClick={() => void logout()} disabled={authBusy}>
+              <LogOut className="w-4 h-4" aria-hidden="true" />
+              <span className="hidden sm:inline">Sign Out</span>
+            </Button>
+          )}
         </div>
       </div>
+
+      {/* Inline Mobile Quick-Switch Strip when embedded inside Profile */}
+      {embedded && (
+        <div
+          aria-label="Quick admin modules"
+          className="md:hidden flex items-center gap-1.5 overflow-x-auto pb-1 no-scrollbar"
+        >
+          {visibleNavItems.map((item) => {
+            const Icon = item.icon;
+            const selected = activeModule === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => selectModule(item.id)}
+                aria-current={selected ? 'page' : undefined}
+                className={`inline-flex items-center gap-1.5 min-h-10 px-3 py-1.5 rounded-xl text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
+                  selected
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950'
+                    : 'bg-slate-100 dark:bg-slate-800 text-slate-700 dark:text-slate-200 hover:bg-slate-200 dark:hover:bg-slate-700'
+                }`}
+              >
+                <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                <span>{item.label}</span>
+                {item.id === 'pdf_errors' && openPdfErrors > 0 && (
+                  <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums leading-none">
+                    {openPdfErrors}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      )}
 
       {/* Operation Feedback Banner */}
       {feedback && (
@@ -963,8 +1013,8 @@ export function AdminPanel({
         </section>
       </div>
 
-      {/* Persistent Cross-Screen JARVIS Floating Mini-HUD (active on every module except full console) */}
-      {activeToken && activeModule !== 'personal_ai' && (
+      {/* Persistent Cross-Screen JARVIS Floating Mini-HUD (standalone admin view only) */}
+      {!embedded && activeToken && activeModule !== 'personal_ai' && (
         <JarvisFloatingHud
           token={activeToken}
           activeModuleLabel={activeNav.label}
@@ -987,48 +1037,50 @@ export function AdminPanel({
         />
       )}
 
-      {/* Mobile App-Like Bottom Tab Bar (Compact h-16 <= 15% Viewport Height) */}
-      <nav
-        aria-label="Mobile admin quick navigation"
-        className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
-      >
-        {(
-          [
-            { id: 'overview', label: 'Overview', icon: LayoutDashboard },
-            { id: 'subjects', label: 'Subjects', icon: BookOpen },
-            { id: 'notes', label: 'Notes', icon: ScrollText },
-            { id: 'tests', label: 'Tests', icon: ClipboardCheck },
-          ] as const
-        ).map((tab) => {
-          const Icon = tab.icon;
-          const active = activeModule === tab.id;
-          return (
-            <button
-              key={tab.id}
-              type="button"
-              onClick={() => selectModule(tab.id)}
-              aria-current={active ? 'page' : undefined}
-              className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
-                active
-                  ? 'text-blue-700 dark:text-blue-400 font-semibold'
-                  : 'text-slate-600 dark:text-slate-400'
-              }`}
-            >
-              <Icon className="w-5 h-5" aria-hidden="true" />
-              <span>{tab.label}</span>
-            </button>
-          );
-        })}
-        <button
-          type="button"
-          onClick={() => setMobileDrawerOpen(true)}
-          aria-expanded={mobileDrawerOpen}
-          className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 cursor-pointer"
+      {/* Mobile App-Like Bottom Tab Bar (standalone admin view only) */}
+      {!embedded && (
+        <nav
+          aria-label="Mobile admin quick navigation"
+          className="md:hidden fixed bottom-0 inset-x-0 z-40 h-16 bg-white/95 dark:bg-slate-950/95 backdrop-blur border-t border-slate-200 dark:border-slate-800 grid grid-cols-5"
         >
-          <Menu className="w-5 h-5" aria-hidden="true" />
-          <span>More</span>
-        </button>
-      </nav>
+          {(
+            [
+              { id: 'overview', label: 'Overview', icon: LayoutDashboard },
+              { id: 'subjects', label: 'Subjects', icon: BookOpen },
+              { id: 'notes', label: 'Notes', icon: ScrollText },
+              { id: 'tests', label: 'Tests', icon: ClipboardCheck },
+            ] as const
+          ).map((tab) => {
+            const Icon = tab.icon;
+            const active = activeModule === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => selectModule(tab.id)}
+                aria-current={active ? 'page' : undefined}
+                className={`flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium cursor-pointer ${
+                  active
+                    ? 'text-blue-700 dark:text-blue-400 font-semibold'
+                    : 'text-slate-600 dark:text-slate-400'
+                }`}
+              >
+                <Icon className="w-5 h-5" aria-hidden="true" />
+                <span>{tab.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileDrawerOpen(true)}
+            aria-expanded={mobileDrawerOpen}
+            className="flex flex-col items-center justify-center gap-0.5 text-[11px] font-medium text-slate-600 dark:text-slate-400 cursor-pointer"
+          >
+            <Menu className="w-5 h-5" aria-hidden="true" />
+            <span>More</span>
+          </button>
+        </nav>
+      )}
 
       {/* Mobile Slide-Up All Modules Sheet */}
       {mobileDrawerOpen && (
