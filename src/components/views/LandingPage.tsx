@@ -12,7 +12,7 @@ import {
   Sparkles,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useMemo, useState, type FormEvent, type MouseEvent } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { isPlainLeftClick } from '../../shared/domain/seo.ts';
 import { SEO_LANDING_PAGES } from '../../shared/domain/seoLandingPages.ts';
@@ -92,6 +92,31 @@ export function LandingPage({
 }: LandingPageProps) {
   const { user, studentProfile, getFreshToken } = useAuth();
   const [heroSearchInput, setHeroSearchInput] = useState('');
+  const [heroSearchFocused, setHeroSearchFocused] = useState(false);
+  const heroSearchContainerRef = useRef<HTMLElement | null>(null);
+
+  useEffect(() => {
+    if (!heroSearchFocused) return;
+    const handlePointerDown = (event: PointerEvent) => {
+      if (
+        heroSearchContainerRef.current &&
+        !heroSearchContainerRef.current.contains(event.target as Node)
+      ) {
+        setHeroSearchFocused(false);
+      }
+    };
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') {
+        setHeroSearchFocused(false);
+      }
+    };
+    document.addEventListener('pointerdown', handlePointerDown);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('pointerdown', handlePointerDown);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [heroSearchFocused]);
 
   const navigateSeoPath = useCallback(
     (path: string) => {
@@ -468,48 +493,58 @@ export function LandingPage({
           </div>
         </header>
 
-        {/* 1B. PROMINENT TOP SEARCH BAR (Visible Above The Fold + Trending Non-Brand UP Board Links) */}
+        {/* 1B. COMPACT TOP SEARCH BAR (Trending links appear cleanly only when clicked/focused) */}
         <section
+          ref={heroSearchContainerRef}
           aria-label="Quick search for UP Board PYQs, model papers, and notes"
-          className={`rounded-2xl bg-white dark:bg-slate-900 p-3 sm:p-4 shadow-sm space-y-2.5 ${highContrastCardBorder}`}
+          className={`rounded-2xl bg-white dark:bg-slate-900 p-2 sm:p-3 shadow-sm ${highContrastCardBorder}`}
         >
-          <form onSubmit={handleHeroSearchSubmit} role="search" className="flex flex-col sm:flex-row gap-2">
-            <div className="relative flex-1">
+          <form onSubmit={handleHeroSearchSubmit} role="search" className="flex items-center gap-2">
+            <div className="relative flex-1 min-w-0">
               <Search
-                className="w-5 h-5 text-blue-600 dark:text-blue-400 absolute left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
+                className="w-4 h-4 sm:w-5 sm:h-5 text-blue-600 dark:text-blue-400 absolute left-3 sm:left-3.5 top-1/2 -translate-y-1/2 pointer-events-none"
                 aria-hidden="true"
               />
               <input
                 type="search"
                 value={heroSearchInput}
+                onFocus={() => setHeroSearchFocused(true)}
+                onClick={() => setHeroSearchFocused(true)}
                 onChange={(e) => setHeroSearchInput(e.target.value)}
-                placeholder="Search e.g. PYQ 2025 UP Board Hindi Medium, 12th Physics, Model Paper 2026..."
+                placeholder="Search PYQ 2025, Model Paper 2026, 12th Hindi..."
                 aria-label="Search UP Board PYQ, model papers, and notes"
-                className="w-full min-h-12 pl-11 pr-4 rounded-xl border-2 border-blue-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white dark:focus:bg-slate-900"
+                aria-expanded={heroSearchFocused}
+                className="w-full min-h-11 pl-9 sm:pl-11 pr-3 rounded-xl border border-blue-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-950 text-sm text-slate-900 dark:text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-blue-600 focus:bg-white dark:focus:bg-slate-900"
               />
             </div>
             <button
               type="submit"
-              className="min-h-12 px-5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-slate-950 text-sm font-bold inline-flex items-center justify-center gap-2 shrink-0 cursor-pointer transition-colors"
+              aria-label="Search papers"
+              className="min-h-11 px-3.5 sm:px-5 rounded-xl bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-slate-950 text-xs sm:text-sm font-bold inline-flex items-center justify-center gap-1.5 shrink-0 whitespace-nowrap cursor-pointer transition-colors"
             >
               <Search className="w-4 h-4" aria-hidden="true" />
-              <span>Search Papers</span>
+              <span>Search</span>
             </button>
           </form>
 
-          <div className="flex flex-wrap items-center gap-x-3.5 gap-y-1.5 text-xs">
-            <span className="font-semibold text-slate-500 dark:text-slate-400">Trending:</span>
-            {SEO_LANDING_PAGES.slice(0, 6).map((p) => (
-              <a
-                key={p.path}
-                href={p.path}
-                onClick={(e) => handleSeoAnchorClick(e, p.path)}
-                className="font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
-              >
-                {p.navLabel}
-              </a>
-            ))}
-          </div>
+          {heroSearchFocused && (
+            <div className="mt-2.5 pt-2.5 border-t border-slate-200 dark:border-slate-800 flex flex-wrap items-center gap-x-3.5 gap-y-2 text-xs">
+              <span className="font-semibold text-slate-500 dark:text-slate-400">Trending:</span>
+              {SEO_LANDING_PAGES.slice(0, 6).map((p) => (
+                <a
+                  key={p.path}
+                  href={p.path}
+                  onClick={(e) => {
+                    setHeroSearchFocused(false);
+                    handleSeoAnchorClick(e, p.path);
+                  }}
+                  className="font-medium text-blue-700 dark:text-blue-400 hover:underline whitespace-nowrap"
+                >
+                  {p.navLabel}
+                </a>
+              ))}
+            </div>
+          )}
         </section>
 
         {/* 2. STUDENT WELCOME BANNER */}
