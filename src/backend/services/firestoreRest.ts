@@ -277,7 +277,12 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
 
 export async function firestoreQueryPublished<T = Record<string, unknown>>(
   collectionName: string,
-  options?: { requireVerified?: boolean; bearerToken?: string }
+  options?: {
+    requireVerified?: boolean;
+    bearerToken?: string;
+    extraWhere?: FirestoreWhereFilter | FirestoreWhereFilter[];
+    limit?: number;
+  }
 ): Promise<T[]> {
   const baseUrl = getFirestoreBaseUrl();
   const parentUrl = baseUrl.replace(/\/documents$/, '');
@@ -304,6 +309,18 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
       },
     });
   }
+  if (options?.extraWhere) {
+    const extras = Array.isArray(options.extraWhere) ? options.extraWhere : [options.extraWhere];
+    for (const f of extras) {
+      filters.push({
+        fieldFilter: {
+          field: { fieldPath: f.fieldPath },
+          op: f.op ?? 'EQUAL',
+          value: toFirestoreValue(f.value),
+        },
+      });
+    }
+  }
 
   const where =
     filters.length === 1
@@ -317,7 +334,7 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
       structuredQuery: {
         from: [{ collectionId: collectionName }],
         where,
-        limit: 100,
+        limit: options?.limit ?? 100,
       },
     }),
   });

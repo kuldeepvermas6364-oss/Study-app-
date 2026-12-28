@@ -67,11 +67,12 @@ import {
   isMcqGeminiConfigured,
   shouldUsePersonalGeminiForTeacher,
 } from '../services/personalMcqGeminiService.ts';
+import { getFirebaseConfig } from '../services/firestoreRest.ts';
 import {
-  firestoreListCollection,
-  firestoreQueryPublished,
-  getFirebaseConfig,
-} from '../services/firestoreRest.ts';
+  getPublishedCollectionCached,
+  listStudentBookmarksCached,
+  listStudentProgressCached,
+} from '../services/publishedContentCache.ts';
 import { syncStudentProfileExtensionFromFirestore } from '../services/studentProfileStore.ts';
 
 export const aiRouter = Router();
@@ -447,21 +448,17 @@ aiRouter.post('/assist', async (req: AuthenticatedRequest, res) => {
 
   if (getFirebaseConfig()) {
     const [bRes, sRes, cRes, tRes, nRes, pRes, qRes, progRes, bmkRes] = await Promise.all([
-      firestoreQueryPublished<EducationBoard>('boards').catch(() => [] as EducationBoard[]),
-      firestoreQueryPublished<Subject>('subjects').catch(() => [] as Subject[]),
-      firestoreQueryPublished<Chapter>('chapters').catch(() => [] as Chapter[]),
-      firestoreQueryPublished<Topic>('topics').catch(() => [] as Topic[]),
-      firestoreQueryPublished<StudyNote>('notes').catch(() => [] as StudyNote[]),
-      firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
-      firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }).catch(
+      getPublishedCollectionCached<EducationBoard>('boards').catch(() => [] as EducationBoard[]),
+      getPublishedCollectionCached<Subject>('subjects').catch(() => [] as Subject[]),
+      getPublishedCollectionCached<Chapter>('chapters').catch(() => [] as Chapter[]),
+      getPublishedCollectionCached<Topic>('topics').catch(() => [] as Topic[]),
+      getPublishedCollectionCached<StudyNote>('notes').catch(() => [] as StudyNote[]),
+      getPublishedCollectionCached<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
+      getPublishedCollectionCached<PyqQuestion>('pyqs', { requireVerified: true }).catch(
         () => [] as PyqQuestion[]
       ),
-      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => [] as StudentProgressRecord[]),
-      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => [] as StudentBookmark[]),
+      listStudentProgressCached(id.uid, id.bearerToken).catch(() => [] as StudentProgressRecord[]),
+      listStudentBookmarksCached(id.uid, id.bearerToken).catch(() => [] as StudentBookmark[]),
     ]);
     boards = bRes;
     subjects = sRes;

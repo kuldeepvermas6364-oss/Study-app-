@@ -42,6 +42,7 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from './firestoreRest.ts';
+import { recordCacheHit, runSingleFlight } from './quotaTracker.ts';
 
 interface EphemeralWorkspaceSession {
   accountEmail: string;
@@ -57,8 +58,10 @@ interface PersistedIntegrationStoreData {
 }
 
 const DEFAULT_STORE_PATH = path.join(os.tmpdir(), 'vidyasetu-integration-registry-v1.json');
+const INTEGRATION_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 let activeStorePath = DEFAULT_STORE_PATH;
 let loaded = false;
+let lastSyncedAtMs = 0;
 
 const store: PersistedIntegrationStoreData = {
   configs: {},
@@ -146,6 +149,7 @@ export function __resetIntegrationRegistryForTests(customPath?: string) {
       `vidyasetu-integration-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`
     );
   loaded = true;
+  lastSyncedAtMs = 0;
   store.configs = {};
   store.encryptedSecrets = {};
   store.activityLogs = [];
@@ -210,9 +214,23 @@ export function getIntegrationConfig(id: IntegrationId): IntegrationPersistedCon
   return normalizeIntegrationConfig(id, cfg);
 }
 
-export async function syncIntegrationRegistryFromFirestore(bearerToken?: string): Promise<void> {
+export async function syncIntegrationRegistryFromFirestore(
+  bearerToken?: string,
+  options?: { force?: boolean }
+): Promise<void> {
   if (!bearerToken || !getFirebaseConfig()) return;
   ensureLoaded();
+
+  const now = Date.now();
+  if (!options?.force && lastSyncedAtMs > 0 && now - lastSyncedAtMs < INTEGRATION_SYNC_COOLDOWN_MS) {
+    recordCacheHit('integration_registry', 2);
+    return;
+  }
+
+  return runSingleFlight('integration_registry_sync', async () => {
+    if (!options?.force && lastSyncedAtMs > 0 && Date.now() - lastSyncedAtMs < INTEGRATION_SYNC_COOLDOWN_MS) {
+      return;
+    }
 
   try {
     const remoteConfigs = await firestoreListCollection<IntegrationPersistedConfig>(
@@ -254,7 +272,9 @@ export async function syncIntegrationRegistryFromFirestore(bearerToken?: string)
     // Ignore transient failure
   }
 
-  flushToDisk();
+    flushToDisk();
+    lastSyncedAtMs = Date.now();
+  });
 }
 
 export async function updateIntegrationConfigRecord(params: {

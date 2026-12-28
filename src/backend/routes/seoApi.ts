@@ -39,10 +39,8 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import { requireAdminAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
-import {
-  firestoreQueryPublished,
-  getFirebaseConfig,
-} from '../services/firestoreRest.ts';
+import { getFirebaseConfig } from '../services/firestoreRest.ts';
+import { getPublishedCollectionCached } from '../services/publishedContentCache.ts';
 import {
   recordCacheHit,
   registerServerCacheClearer,
@@ -145,19 +143,36 @@ export async function getPublicSearchCatalogAsync(options?: {
   }
 
   const build = async (): Promise<SearchableStudyItem[]> => {
+    const forceRefresh = Boolean(options?.forceRefresh);
+    const bearerToken = options?.bearerToken;
     const [boards, streams, subjects, chapters, notes, pdfDocs, pyqs, papers, tests, assets, metaMap] =
       await Promise.all([
-        firestoreQueryPublished<EducationBoard>('boards').catch(() => []),
-        firestoreQueryPublished<AcademicStream>('streams').catch(() => []),
-        firestoreQueryPublished<Subject>('subjects').catch(() => []),
-        firestoreQueryPublished<Chapter>('chapters').catch(() => []),
-        firestoreQueryPublished<StudyNote>('notes').catch(() => []),
-        firestoreQueryPublished<PdfDocument>('pdf_documents', { requireVerified: true }).catch(() => []),
-        firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }).catch(() => []),
-        firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }).catch(() => []),
-        firestoreQueryPublished<PracticeTest>('tests').catch(() => []),
-        firestoreQueryPublished<UploadedAssetRecord>('uploaded_assets').catch(() => []),
-        getContentSeoMetaMapAsync({ bearerToken: options?.bearerToken }),
+        getPublishedCollectionCached<EducationBoard>('boards', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<AcademicStream>('streams', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<Subject>('subjects', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<Chapter>('chapters', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<StudyNote>('notes', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<PdfDocument>('pdf_documents', {
+          requireVerified: true,
+          forceRefresh,
+          bearerToken,
+        }).catch(() => []),
+        getPublishedCollectionCached<PyqQuestion>('pyqs', {
+          requireVerified: true,
+          forceRefresh,
+          bearerToken,
+        }).catch(() => []),
+        getPublishedCollectionCached<QuestionPaper>('question_papers', {
+          requireVerified: true,
+          forceRefresh,
+          bearerToken,
+        }).catch(() => []),
+        getPublishedCollectionCached<PracticeTest>('tests', { forceRefresh, bearerToken }).catch(() => []),
+        getPublishedCollectionCached<UploadedAssetRecord>('uploaded_assets', {
+          forceRefresh,
+          bearerToken,
+        }).catch(() => []),
+        getContentSeoMetaMapAsync({ bearerToken }),
       ]);
 
     const boardMap = new Map(boards.map((b) => [b.id, b]));

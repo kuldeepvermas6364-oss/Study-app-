@@ -32,6 +32,7 @@ import {
   firestoreGetDocument,
   getFirebaseConfig,
 } from './firestoreRest.ts';
+import { recordCacheHit, runSingleFlight } from './quotaTracker.ts';
 
 interface StudentRewardWallet {
   uid: string;
@@ -81,11 +82,17 @@ function flushToDisk() {
   }
 }
 
+const REWARD_SYNC_TTL_MS = 2 * 60 * 1000;
+const syncedAtByUid = new Map<string, number>();
+const existsRemoteByUid = new Map<string, boolean>();
+
 export function __resetRewardCoinsStoreForTests(customPath?: string) {
   activeStorePath =
     customPath ?? path.join(os.tmpdir(), `vidyasetu-reward-test-${Date.now()}-${Math.random()}.json`);
   loaded = true;
   state.walletsByUid = {};
+  syncedAtByUid.clear();
+  existsRemoteByUid.clear();
 }
 
 function getOrCreateWallet(uid: string): StudentRewardWallet {
@@ -549,24 +556,38 @@ function normalizeWallet(uid: string, raw?: Partial<StudentRewardWallet> | null)
 
 async function hydrateWalletFromFirestore(
   uid: string,
-  bearerToken?: string
+  bearerToken?: string,
+  options?: { force?: boolean }
 ): Promise<{ wallet: StudentRewardWallet; existsRemote: boolean }> {
   ensureLoaded();
   if (!canUseFirestoreRewards(bearerToken)) {
     return { wallet: getOrCreateWallet(uid), existsRemote: false };
   }
-  try {
-    const remote = await firestoreGetDocument<StudentRewardWallet>('student_rewards', uid, bearerToken);
-    if (remote) {
-      const normalized = normalizeWallet(uid, remote);
-      state.walletsByUid[uid] = normalized;
-      flushToDisk();
-      return { wallet: normalized, existsRemote: true };
-    }
-  } catch {
-    // Fall back to in-memory cache if transient network issue
+  const syncedAt = syncedAtByUid.get(uid) ?? 0;
+  if (!options?.force && syncedAt > 0 && Date.now() - syncedAt < REWARD_SYNC_TTL_MS && existsRemoteByUid.has(uid)) {
+    recordCacheHit('student_rewards', 1);
+    return {
+      wallet: getOrCreateWallet(uid),
+      existsRemote: Boolean(existsRemoteByUid.get(uid)),
+    };
   }
-  return { wallet: getOrCreateWallet(uid), existsRemote: false };
+
+  return runSingleFlight(`rwd:${uid}`, async () => {
+    try {
+      const remote = await firestoreGetDocument<StudentRewardWallet>('student_rewards', uid, bearerToken);
+      syncedAtByUid.set(uid, Date.now());
+      existsRemoteByUid.set(uid, Boolean(remote));
+      if (remote) {
+        const normalized = normalizeWallet(uid, remote);
+        state.walletsByUid[uid] = normalized;
+        flushToDisk();
+        return { wallet: normalized, existsRemote: true };
+      }
+    } catch {
+      // Fall back to in-memory cache if transient network issue
+    }
+    return { wallet: getOrCreateWallet(uid), existsRemote: Boolean(existsRemoteByUid.get(uid)) };
+  });
 }
 
 async function persistWalletToFirestore(
@@ -606,6 +627,8 @@ async function persistWalletToFirestore(
       throw err;
     }
   }
+  existsRemoteByUid.set(wallet.uid, true);
+  syncedAtByUid.set(wallet.uid, Date.now());
 }
 
 export async function getStudentRewardsSummaryAsync(
@@ -676,6 +699,8 @@ export async function deleteStudentRewardsAsync(
 ): Promise<void> {
   ensureLoaded();
   delete state.walletsByUid[uid];
+  syncedAtByUid.delete(uid);
+  existsRemoteByUid.delete(uid);
   flushToDisk();
   if (!canUseFirestoreRewards(bearerToken)) return;
   await firestoreDeleteDocument('student_rewards', uid, bearerToken).catch(() => undefined);

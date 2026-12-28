@@ -20,11 +20,11 @@ import type {
   Topic,
 } from '../../shared/types/academic.ts';
 import { parseClassLevelParam, sanitizeIdParam } from '../middleware/validate.ts';
+import { getFirebaseConfig } from '../services/firestoreRest.ts';
 import {
-  firestoreGetDocument,
-  firestoreQueryPublished,
-  getFirebaseConfig,
-} from '../services/firestoreRest.ts';
+  getGlobalSettingsCached,
+  getPublishedCollectionCached,
+} from '../services/publishedContentCache.ts';
 
 import {
   clampListPageLimit,
@@ -118,15 +118,19 @@ pyqRouter.get('/records', async (req, res) => {
     const raw = await runSingleFlight(`pyq:${cacheKey}`, async () => {
       const [allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc] =
         await Promise.all([
-          firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }),
-          firestoreQueryPublished<QuestionPaper>('question_papers', { requireVerified: true }),
-          firestoreQueryPublished<RepeatedQuestionCluster>('repeated_questions', {
+          getPublishedCollectionCached<PyqQuestion>('pyqs', { requireVerified: true, forceRefresh }),
+          getPublishedCollectionCached<QuestionPaper>('question_papers', {
             requireVerified: true,
+            forceRefresh,
           }),
-          firestoreQueryPublished<Subject>('subjects'),
-          firestoreQueryPublished<Chapter>('chapters'),
-          firestoreQueryPublished<Topic>('topics'),
-          firestoreGetDocument<AppSettingsRecord>('app_settings', 'global').catch(() => null),
+          getPublishedCollectionCached<RepeatedQuestionCluster>('repeated_questions', {
+            requireVerified: true,
+            forceRefresh,
+          }),
+          getPublishedCollectionCached<Subject>('subjects', { forceRefresh }),
+          getPublishedCollectionCached<Chapter>('chapters', { forceRefresh }),
+          getPublishedCollectionCached<Topic>('topics', { forceRefresh }),
+          getGlobalSettingsCached({ forceRefresh }).catch(() => null),
         ]);
       return { allPyqs, allPapers, allClusters, allSubjects, allChapters, allTopics, settingsDoc };
     });

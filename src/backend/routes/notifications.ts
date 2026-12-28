@@ -8,7 +8,7 @@ import type { StudentAccountRecord } from '../../shared/types/academic.ts';
 import type { NotificationCategory } from '../../shared/types/notifications.ts';
 import { ALL_NOTIFICATION_CATEGORIES } from '../../shared/domain/notifications.ts';
 import { requireStudentAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
-import { firestoreGetDocument } from '../services/firestoreRest.ts';
+import { getStudentProfileDocCached } from '../services/publishedContentCache.ts';
 import { syncStudentProfileExtensionFromFirestore } from '../services/studentProfileStore.ts';
 import {
   clearStudentNotificationInbox,
@@ -52,7 +52,7 @@ notificationsRouter.get('/push-config', (_req: Request, res: Response) => {
 async function loadStudentScope(uid: string, bearerToken: string) {
   let profile: StudentAccountRecord | null = null;
   try {
-    profile = await firestoreGetDocument<StudentAccountRecord>('students', uid, bearerToken);
+    profile = await getStudentProfileDocCached(uid, bearerToken);
   } catch {
     profile = null;
   }

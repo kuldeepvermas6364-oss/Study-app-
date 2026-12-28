@@ -18,7 +18,7 @@ interface CacheItem<T> {
 }
 
 const TTL_MS = 24 * 60 * 60 * 1000; // 24 hours max local retention
-const VERSION_CHECK_THROTTLE_MS = 30_000;
+const VERSION_CHECK_THROTTLE_MS = 3 * 60_000;
 
 let lastVersionCheckMs = 0;
 let cachedRemoteVersions: ContentVersionsSnapshot | null = null;

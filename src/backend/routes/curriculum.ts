@@ -27,11 +27,12 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import { parseClassLevelParam, sanitizeIdParam } from '../middleware/validate.ts';
+import { getFirebaseConfig } from '../services/firestoreRest.ts';
 import {
-  firestoreGetDocument,
-  firestoreQueryPublished,
-  getFirebaseConfig,
-} from '../services/firestoreRest.ts';
+  getGlobalSettingsCached,
+  getPublishedCollectionCached,
+  getPublishedDocCached,
+} from '../services/publishedContentCache.ts';
 
 import {
   formatBilingualQuotaMessage,
@@ -78,7 +79,7 @@ curriculumRouter.get('/boards', async (_req, res) => {
   }
 
   try {
-    const publishedBoards = await firestoreQueryPublished<EducationBoard>('boards');
+    const publishedBoards = await getPublishedCollectionCached<EducationBoard>('boards');
     const activeBoards = publishedBoards.filter((b) => b.isActive !== false);
     if (activeBoards.length > 0) {
       res.json({
@@ -121,7 +122,7 @@ curriculumRouter.get('/streams', async (req, res) => {
   const dbReady = Boolean(getFirebaseConfig());
   if (dbReady) {
     try {
-      const publishedStreams = await firestoreQueryPublished<AcademicStream>('streams');
+      const publishedStreams = await getPublishedCollectionCached<AcademicStream>('streams');
       const matched = publishedStreams.filter(
         (s) => s.boardId === boardId && Number(s.classLevel) === classLevel
       );
@@ -206,15 +207,19 @@ curriculumRouter.get('/content', async (req, res) => {
         allTestQuestions,
         allAssets,
       ] = await Promise.all([
-        firestoreQueryPublished<Subject>('subjects'),
-        firestoreQueryPublished<Chapter>('chapters'),
-        firestoreQueryPublished<Topic>('topics'),
-        firestoreQueryPublished<StudyNote>('notes'),
-        firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
-        firestoreQueryPublished<AudioContentItem>('audio_content'),
-        firestoreQueryPublished<PracticeTest>('tests'),
-        firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
-        firestoreQueryPublished<UploadedAssetRecord>('uploaded_assets').catch(
+        getPublishedCollectionCached<Subject>('subjects', { forceRefresh }),
+        getPublishedCollectionCached<Chapter>('chapters', { forceRefresh }),
+        getPublishedCollectionCached<Topic>('topics', { forceRefresh }),
+        getPublishedCollectionCached<StudyNote>('notes', { forceRefresh }),
+        getPublishedCollectionCached<PdfDocument>('pdf_documents', { forceRefresh }).catch(
+          () => [] as PdfDocument[]
+        ),
+        getPublishedCollectionCached<AudioContentItem>('audio_content', { forceRefresh }),
+        getPublishedCollectionCached<PracticeTest>('tests', { forceRefresh }),
+        getPublishedCollectionCached<TestQuestion>('test_questions', { forceRefresh }).catch(
+          () => [] as TestQuestion[]
+        ),
+        getPublishedCollectionCached<UploadedAssetRecord>('uploaded_assets', { forceRefresh }).catch(
           () => [] as UploadedAssetRecord[]
         ),
       ]);
@@ -368,8 +373,8 @@ curriculumRouter.get('/tests', async (req, res) => {
 
   try {
     const [allTests, allTestQuestions] = await Promise.all([
-      firestoreQueryPublished<PracticeTest>('tests'),
-      firestoreQueryPublished<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
+      getPublishedCollectionCached<PracticeTest>('tests'),
+      getPublishedCollectionCached<TestQuestion>('test_questions').catch(() => [] as TestQuestion[]),
     ]);
 
     const qCounts = new Map<string, number>();
@@ -405,13 +410,13 @@ curriculumRouter.get('/tests/:testId/questions', async (req, res) => {
   }
 
   try {
-    const test = await firestoreGetDocument<PracticeTest>('tests', testId);
+    const test = await getPublishedDocCached<PracticeTest>('tests', testId);
     if (!test || test.status !== 'published') {
       res.status(404).json({ error: 'Published test not found.' });
       return;
     }
 
-    const publishedQuestions = await firestoreQueryPublished<TestQuestion>('test_questions');
+    const publishedQuestions = await getPublishedCollectionCached<TestQuestion>('test_questions');
     const questions = publishedQuestions
       .filter((q) => q.testId === testId)
       .sort((a, b) => a.orderIndex - b.orderIndex)
@@ -430,7 +435,7 @@ curriculumRouter.get('/tests/:testId/questions', async (req, res) => {
 
 curriculumRouter.get('/settings', async (_req, res) => {
   try {
-    const doc = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global');
+    const doc = await getGlobalSettingsCached();
     res.json({
       settings: doc ?? {
         id: 'global',
@@ -475,10 +480,10 @@ curriculumRouter.get('/search', async (req, res) => {
 
   try {
     const [subjects, chapters, notes, pdfs] = await Promise.all([
-      firestoreQueryPublished<Subject>('subjects'),
-      firestoreQueryPublished<Chapter>('chapters'),
-      firestoreQueryPublished<StudyNote>('notes'),
-      firestoreQueryPublished<PdfDocument>('pdf_documents'),
+      getPublishedCollectionCached<Subject>('subjects'),
+      getPublishedCollectionCached<Chapter>('chapters'),
+      getPublishedCollectionCached<StudyNote>('notes'),
+      getPublishedCollectionCached<PdfDocument>('pdf_documents'),
     ]);
 
     const results: Array<{

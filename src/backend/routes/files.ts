@@ -24,6 +24,8 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
+import { getPublishedDocCached } from '../services/publishedContentCache.ts';
+import { registerServerCacheClearer } from '../services/quotaTracker.ts';
 import { recordPdfErrorAlert } from '../services/pdfErrorStore.ts';
 import type { PdfErrorCode, PdfErrorSourceType } from '../../shared/types/pdfErrors.ts';
 
@@ -103,6 +105,10 @@ interface CachedBinary {
 }
 
 const assetBinaryCache = new Map<string, CachedBinary>();
+
+registerServerCacheClearer(() => {
+  assetBinaryCache.clear();
+});
 
 function evictServerCache(incomingBytes: number): void {
   let total = 0;
@@ -193,11 +199,13 @@ filesRouter.get('/:assetId', async (req, res) => {
   try {
     let asset: UploadedAssetRecord | null = null;
     try {
-      asset = await firestoreGetDocument<UploadedAssetRecord>(
-        'uploaded_assets',
-        assetId,
-        adminBearer
-      );
+      asset = adminBearer
+        ? await firestoreGetDocument<UploadedAssetRecord>(
+            'uploaded_assets',
+            assetId,
+            adminBearer
+          )
+        : await getPublishedDocCached<UploadedAssetRecord>('uploaded_assets', assetId);
     } catch (lookupErr: unknown) {
       const msg = lookupErr instanceof Error ? lookupErr.message : '';
       if (msg.includes('(403)') || msg.includes('PERMISSION_DENIED')) {
@@ -370,7 +378,10 @@ filesRouter.get('/:assetId', async (req, res) => {
               assetId: string;
               chunkIndex: number;
               dataBase64: string;
-            }>('uploaded_assets_chunks');
+            }>('uploaded_assets_chunks', {
+              extraWhere: { fieldPath: 'assetId', value: assetId },
+              limit: 200,
+            });
 
         assetChunks = chunks
           .filter((c) => c.assetId === assetId)

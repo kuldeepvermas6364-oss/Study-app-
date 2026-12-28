@@ -222,17 +222,57 @@ export interface UploadAssetResponse {
   extractedText: string;
 }
 
+const inFlightGetRequests = new Map<string, Promise<unknown>>();
+
+function extractAuthHeaderKey(headers?: HeadersInit): string {
+  if (!headers) return '';
+  if (headers instanceof Headers) {
+    return headers.get('Authorization') ?? headers.get('authorization') ?? '';
+  }
+  if (Array.isArray(headers)) {
+    const found = headers.find(([k]) => k.toLowerCase() === 'authorization');
+    return found ? found[1] : '';
+  }
+  const rec = headers as Record<string, string>;
+  return rec.Authorization ?? rec.authorization ?? '';
+}
+
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
-  const res = await fetch(url, options);
-  const parsed = await readSafeJsonResponse<Record<string, unknown>>(res, `API (${url})`);
-  if (!parsed.ok) {
-    throw new Error(parsed.errorMessage || `Request failed (${res.status})`);
+  const method = (options?.method ?? 'GET').toUpperCase();
+  const dedupeKey =
+    method === 'GET' ? `${url}::${extractAuthHeaderKey(options?.headers)}` : null;
+
+  if (dedupeKey) {
+    const existing = inFlightGetRequests.get(dedupeKey) as Promise<T> | undefined;
+    if (existing) {
+      return existing;
+    }
   }
-  const body = parsed.data ?? {};
-  if (!res.ok) {
-    throw new Error(extractErrorMessageFromBody(body, `Request failed (${res.status})`));
+
+  const requestPromise = (async () => {
+    const res = await fetch(url, options);
+    const parsed = await readSafeJsonResponse<Record<string, unknown>>(res, `API (${url})`);
+    if (!parsed.ok) {
+      throw new Error(parsed.errorMessage || `Request failed (${res.status})`);
+    }
+    const body = parsed.data ?? {};
+    if (!res.ok) {
+      throw new Error(extractErrorMessageFromBody(body, `Request failed (${res.status})`));
+    }
+    return body as T;
+  })();
+
+  if (dedupeKey) {
+    const tracked = requestPromise.finally(() => {
+      if (inFlightGetRequests.get(dedupeKey) === tracked) {
+        inFlightGetRequests.delete(dedupeKey);
+      }
+    });
+    inFlightGetRequests.set(dedupeKey, tracked);
+    return tracked;
   }
-  return body as T;
+
+  return requestPromise;
 }
 
 function authHeaders(token: string): Record<string, string> {

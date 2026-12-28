@@ -52,9 +52,25 @@ import {
   firestoreCommitDocument,
   firestoreDeleteDocument,
   firestoreGetDocument,
-  firestoreListCollection,
-  firestoreQueryPublished,
 } from '../services/firestoreRest.ts';
+import {
+  clearAllStudentCachesForUid,
+  getPublishedCollectionCached,
+  getPublishedDocCached,
+  getStudentProfileDocCached,
+  invalidateStudentBookmarksCache,
+  invalidateStudentPyqAttemptsCache,
+  invalidateStudentStudyPlansCache,
+  invalidateStudentTestAttemptsCache,
+  listStudentBookmarksCached,
+  listStudentProgressCached,
+  listStudentPyqAttemptsCached,
+  listStudentStudyPlansCached,
+  listStudentTestAttemptsCached,
+  setStudentProfileDocCached,
+  upsertStudentProgressCached,
+} from '../services/publishedContentCache.ts';
+import { recordSkippedWrite } from '../services/quotaTracker.ts';
 import {
   deleteExtendedBookmark,
   deleteStudentProfileDataAsync,
@@ -104,13 +120,22 @@ studentRouter.use(requireStudentAuth);
 studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    let profile = await firestoreGetDocument<StudentAccountRecord>(
-      'students',
-      id.uid,
-      id.bearerToken
-    );
+    let profile = await getStudentProfileDocCached(id.uid, id.bearerToken);
 
     if (!profile) {
+      const nowIso = new Date().toISOString();
+      const created: StudentAccountRecord = {
+        uid: id.uid,
+        fullName: id.fullName,
+        email: id.email,
+        preferredMode: 'normal',
+        boardId: 'board-cbse',
+        classLevel: 12,
+        streamId: 'board-cbse-12-science',
+        accountStatus: 'active',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
       await firestoreCommitDocument({
         collectionName: 'students',
         docId: id.uid,
@@ -119,21 +144,18 @@ studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
         includeUpdatedAtServerTime: true,
         bearerToken: id.bearerToken,
         data: {
-          uid: id.uid,
-          fullName: id.fullName,
-          email: id.email,
-          preferredMode: 'normal',
-          boardId: 'board-cbse',
-          classLevel: 12,
-          streamId: 'board-cbse-12-science',
-          accountStatus: 'active',
+          uid: created.uid,
+          fullName: created.fullName,
+          email: created.email,
+          preferredMode: created.preferredMode,
+          boardId: created.boardId,
+          classLevel: created.classLevel,
+          streamId: created.streamId,
+          accountStatus: created.accountStatus,
         },
       });
-      profile = await firestoreGetDocument<StudentAccountRecord>(
-        'students',
-        id.uid,
-        id.bearerToken
-      );
+      profile = created;
+      setStudentProfileDocCached(id.uid, created);
     }
 
     if (profile?.accountStatus === 'suspended') {
@@ -159,11 +181,7 @@ studentRouter.get('/profile', async (req: AuthenticatedRequest, res) => {
 studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    let current = await firestoreGetDocument<StudentAccountRecord>(
-      'students',
-      id.uid,
-      id.bearerToken
-    );
+    let current = await getStudentProfileDocCached(id.uid, id.bearerToken);
     if (!current) {
       const initClassLevel = isAllowedClassLevel(Number(req.body?.classLevel))
         ? (Number(req.body.classLevel) as 10 | 12)
@@ -184,6 +202,19 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
         typeof req.body?.fullName === 'string' && req.body.fullName.trim()
           ? req.body.fullName.trim().slice(0, 160)
           : id.fullName;
+      const nowIso = new Date().toISOString();
+      const created: StudentAccountRecord = {
+        uid: id.uid,
+        fullName: initName,
+        email: id.email,
+        preferredMode: initMode,
+        boardId: initBoardId,
+        classLevel: initClassLevel,
+        streamId: initStreamId,
+        accountStatus: 'active',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
 
       await firestoreCommitDocument({
         collectionName: 'students',
@@ -193,25 +224,18 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
         includeUpdatedAtServerTime: true,
         bearerToken: id.bearerToken,
         data: {
-          uid: id.uid,
-          fullName: initName,
-          email: id.email,
-          preferredMode: initMode,
-          boardId: initBoardId,
-          classLevel: initClassLevel,
-          streamId: initStreamId,
-          accountStatus: 'active',
+          uid: created.uid,
+          fullName: created.fullName,
+          email: created.email,
+          preferredMode: created.preferredMode,
+          boardId: created.boardId,
+          classLevel: created.classLevel,
+          streamId: created.streamId,
+          accountStatus: created.accountStatus,
         },
       });
-      current = await firestoreGetDocument<StudentAccountRecord>(
-        'students',
-        id.uid,
-        id.bearerToken
-      );
-      if (!current) {
-        res.status(500).json({ error: 'Unable to initialize student profile.' });
-        return;
-      }
+      current = created;
+      setStudentProfileDocCached(id.uid, created);
     }
     if (current.accountStatus === 'suspended') {
       res.status(403).json({ error: 'Suspended accounts cannot update profile.' });
@@ -232,31 +256,55 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
     const rawStreamId =
       typeof req.body?.streamId === 'string' ? req.body.streamId.slice(0, 128) : current.streamId;
     const sanitizedStreamId = sanitizeStreamForClass(classLevel, rawStreamId);
+    const nextFullName =
+      typeof req.body?.fullName === 'string' && req.body.fullName.trim()
+        ? req.body.fullName.trim().slice(0, 160)
+        : current.fullName;
+    const nextBoardId =
+      typeof req.body?.boardId === 'string' && isValidEntityId(req.body.boardId)
+        ? req.body.boardId
+        : current.boardId;
 
-    await firestoreCommitDocument({
-      collectionName: 'students',
-      docId: id.uid,
-      isCreate: false,
-      includeUpdatedAtServerTime: true,
-      bearerToken: id.bearerToken,
-      data: {
-        uid: current.uid,
-        fullName:
-          typeof req.body?.fullName === 'string' && req.body.fullName.trim()
-            ? req.body.fullName.trim().slice(0, 160)
-            : current.fullName,
-        email: current.email,
+    const baseChanged =
+      nextFullName !== current.fullName ||
+      preferredMode !== current.preferredMode ||
+      nextBoardId !== current.boardId ||
+      Number(classLevel) !== Number(current.classLevel) ||
+      sanitizedStreamId !== (current.streamId || '');
+
+    let updatedProfile: StudentAccountRecord = current;
+    if (baseChanged) {
+      await firestoreCommitDocument({
+        collectionName: 'students',
+        docId: id.uid,
+        isCreate: false,
+        includeUpdatedAtServerTime: true,
+        bearerToken: id.bearerToken,
+        data: {
+          uid: current.uid,
+          fullName: nextFullName,
+          email: current.email,
+          preferredMode,
+          boardId: nextBoardId,
+          classLevel,
+          streamId: sanitizedStreamId,
+          accountStatus: current.accountStatus,
+          createdAt: current.createdAt,
+        },
+      });
+      updatedProfile = {
+        ...current,
+        fullName: nextFullName,
         preferredMode,
-        boardId:
-          typeof req.body?.boardId === 'string' && isValidEntityId(req.body.boardId)
-            ? req.body.boardId
-            : current.boardId,
+        boardId: nextBoardId,
         classLevel,
         streamId: sanitizedStreamId,
-        accountStatus: current.accountStatus,
-        createdAt: current.createdAt,
-      },
-    });
+        updatedAt: new Date().toISOString(),
+      };
+      setStudentProfileDocCached(id.uid, updatedProfile);
+    } else {
+      recordSkippedWrite('students', 1);
+    }
 
     await updateStudentExtensionAsync(
       id.uid,
@@ -296,13 +344,8 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
       id.bearerToken
     );
 
-    const updated = await firestoreGetDocument<StudentAccountRecord>(
-      'students',
-      id.uid,
-      id.bearerToken
-    );
     res.json({
-      profile: updated ? mergeStudentProfileWithExtension(updated, id.photoUrl) : null,
+      profile: mergeStudentProfileWithExtension(updatedProfile, id.photoUrl),
     });
   } catch (err: unknown) {
     res.status(500).json({
@@ -315,7 +358,7 @@ studentRouter.put('/profile', async (req: AuthenticatedRequest, res) => {
 studentRouter.post('/deactivate', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const current = await firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken);
+    const current = await getStudentProfileDocCached(id.uid, id.bearerToken);
     if (!current) {
       res.status(404).json({ error: 'Student profile not found.' });
       return;
@@ -338,6 +381,7 @@ studentRouter.post('/deactivate', async (req: AuthenticatedRequest, res) => {
         createdAt: current.createdAt,
       },
     });
+    setStudentProfileDocCached(id.uid, null);
     res.json({ success: true, message: 'Account deactivated successfully.' });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to deactivate account.' });
@@ -348,7 +392,7 @@ studentRouter.post('/deactivate', async (req: AuthenticatedRequest, res) => {
 studentRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const current = await firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken);
+    const current = await getStudentProfileDocCached(id.uid, id.bearerToken);
     if (!current) {
       res.status(404).json({ error: 'Student profile not found.' });
       return;
@@ -358,6 +402,7 @@ studentRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
       deleteStudentProfileDataAsync(id.uid, id.bearerToken),
       deleteStudentRewardsAsync(id.uid, id.bearerToken),
     ]);
+    clearAllStudentCachesForUid(id.uid);
     res.json({ success: true, message: 'Student account record deleted.' });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete account.' });
@@ -368,13 +413,22 @@ studentRouter.delete('/account', async (req: AuthenticatedRequest, res) => {
 studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    let baseProfile = await firestoreGetDocument<StudentAccountRecord>(
-      'students',
-      id.uid,
-      id.bearerToken
-    );
+    let baseProfile = await getStudentProfileDocCached(id.uid, id.bearerToken);
 
     if (!baseProfile) {
+      const nowIso = new Date().toISOString();
+      const created: StudentAccountRecord = {
+        uid: id.uid,
+        fullName: id.fullName,
+        email: id.email,
+        preferredMode: 'normal',
+        boardId: 'board-cbse',
+        classLevel: 12,
+        streamId: 'board-cbse-12-science',
+        accountStatus: 'active',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
       await firestoreCommitDocument({
         collectionName: 'students',
         docId: id.uid,
@@ -383,21 +437,18 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
         includeUpdatedAtServerTime: true,
         bearerToken: id.bearerToken,
         data: {
-          uid: id.uid,
-          fullName: id.fullName,
-          email: id.email,
-          preferredMode: 'normal',
-          boardId: 'board-cbse',
-          classLevel: 12,
-          streamId: 'board-cbse-12-science',
-          accountStatus: 'active',
+          uid: created.uid,
+          fullName: created.fullName,
+          email: created.email,
+          preferredMode: created.preferredMode,
+          boardId: created.boardId,
+          classLevel: created.classLevel,
+          streamId: created.streamId,
+          accountStatus: created.accountStatus,
         },
       });
-      baseProfile = await firestoreGetDocument<StudentAccountRecord>(
-        'students',
-        id.uid,
-        id.bearerToken
-      );
+      baseProfile = created;
+      setStudentProfileDocCached(id.uid, created);
     }
 
     if (baseProfile?.accountStatus === 'suspended') {
@@ -418,19 +469,13 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
       history,
       richAttempts,
     ] = await Promise.all([
-      firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => [] as StudentProgressRecord[]),
-      firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => [] as StudentBookmark[]),
-      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }).catch(() => [] as TestAttempt[]),
-      firestoreQueryPublished<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
+      listStudentProgressCached(id.uid, id.bearerToken).catch(() => [] as StudentProgressRecord[]),
+      listStudentBookmarksCached(id.uid, id.bearerToken).catch(() => [] as StudentBookmark[]),
+      listStudentTestAttemptsCached(id.uid, id.bearerToken).catch(() => [] as TestAttempt[]),
+      getPublishedCollectionCached<Subject>('subjects', { bearerToken: id.bearerToken }).catch(
         () => [] as Subject[]
       ),
-      firestoreQueryPublished<Chapter>('chapters', { bearerToken: id.bearerToken }).catch(
+      getPublishedCollectionCached<Chapter>('chapters', { bearerToken: id.bearerToken }).catch(
         () => [] as Chapter[]
       ),
       syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken),
@@ -502,6 +547,7 @@ studentRouter.get('/dashboard', async (req: AuthenticatedRequest, res) => {
       achievements,
       history,
       bookmarks: unifiedBookmarks,
+      attempts,
     });
   } catch (err: unknown) {
     res.status(500).json({
@@ -690,19 +736,11 @@ studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
   try {
     const [baseProfile, progressAll, bookmarksAll, plansAll, attemptsAll, , learningHistory, richAttempts] =
       await Promise.all([
-        firestoreGetDocument<StudentAccountRecord>('students', id.uid, id.bearerToken).catch(() => null),
-        firestoreListCollection<StudentProgressRecord>('student_progress', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => []),
-        firestoreListCollection<StudentBookmark>('bookmarks', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => []),
-        firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => []),
-        firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-          where: { fieldPath: 'studentId', value: id.uid },
-        }).catch(() => []),
+        getStudentProfileDocCached(id.uid, id.bearerToken).catch(() => null),
+        listStudentProgressCached(id.uid, id.bearerToken).catch(() => []),
+        listStudentBookmarksCached(id.uid, id.bearerToken).catch(() => []),
+        listStudentStudyPlansCached(id.uid, id.bearerToken).catch(() => []),
+        listStudentTestAttemptsCached(id.uid, id.bearerToken).catch(() => []),
         syncStudentProfileExtensionFromFirestore(id.uid, id.bearerToken),
         listStudentHistoryEventsAsync(id.uid, id.bearerToken),
         listRichAttemptsForStudentAsync(id.uid, id.bearerToken),
@@ -748,11 +786,7 @@ studentRouter.get('/export', async (req: AuthenticatedRequest, res) => {
 studentRouter.get('/progress', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<StudentProgressRecord>(
-      'student_progress',
-      id.bearerToken,
-      { where: { fieldPath: 'studentId', value: id.uid } }
-    );
+    const all = await listStudentProgressCached(id.uid, id.bearerToken);
     res.json({ progress: all.filter((p) => p.studentId === id.uid) });
   } catch (err: unknown) {
     res.status(500).json({
@@ -772,11 +806,35 @@ studentRouter.post('/progress', async (req: AuthenticatedRequest, res) => {
     const completedPyqCount = Math.max(0, Math.min(50000, Math.round(Number(req.body?.completedPyqCount) || 0)));
 
     const progressId = createSafeId('prog', `${id.uid.slice(0, 16)}-${chapterId}`);
-    const existing = await firestoreGetDocument<StudentProgressRecord>(
-      'student_progress',
-      progressId,
-      id.bearerToken
-    );
+    const existingList = await listStudentProgressCached(id.uid, id.bearerToken).catch(() => []);
+    const existing = existingList.find((p) => p.id === progressId) ?? null;
+
+    if (
+      existing &&
+      existing.subjectId === subjectId &&
+      existing.chapterId === chapterId &&
+      existing.lastModeUsed === lastModeUsed &&
+      Number(existing.audioPositionSeconds ?? 0) === audioPositionSeconds &&
+      Number(existing.completedNotesCount ?? 0) === completedNotesCount &&
+      Number(existing.completedPyqCount ?? 0) === completedPyqCount
+    ) {
+      recordSkippedWrite('student_progress', 1);
+      res.status(200).json({ ok: true, id: progressId, skipped: true });
+      return;
+    }
+
+    const nextRecord: StudentProgressRecord = {
+      id: progressId,
+      studentId: id.uid,
+      subjectId,
+      chapterId,
+      topicId: existing?.topicId ?? null,
+      lastModeUsed,
+      audioPositionSeconds,
+      completedNotesCount,
+      completedPyqCount,
+      updatedAt: new Date().toISOString(),
+    };
 
     await firestoreCommitDocument({
       collectionName: 'student_progress',
@@ -795,6 +853,7 @@ studentRouter.post('/progress', async (req: AuthenticatedRequest, res) => {
         completedPyqCount,
       },
     });
+    upsertStudentProgressCached(id.uid, nextRecord);
     res.status(existing ? 200 : 201).json({ ok: true, id: progressId });
   } catch (err: unknown) {
     res.status(500).json({
@@ -807,11 +866,9 @@ studentRouter.post('/progress', async (req: AuthenticatedRequest, res) => {
 studentRouter.get('/bookmarks', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const firestoreAll = await firestoreListCollection<StudentBookmark>(
-      'bookmarks',
-      id.bearerToken,
-      { where: { fieldPath: 'studentId', value: id.uid } }
-    ).catch(() => [] as StudentBookmark[]);
+    const firestoreAll = await listStudentBookmarksCached(id.uid, id.bearerToken).catch(
+      () => [] as StudentBookmark[]
+    );
 
     const combined: RichStudentBookmark[] = [
       ...firestoreAll
@@ -884,11 +941,8 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
           pageNumber ? `-p${pageNumber}` : ''
         }`
       );
-      const existingFs = await firestoreGetDocument<StudentBookmark>(
-        'bookmarks',
-        bookmarkId,
-        id.bearerToken
-      );
+      const cachedList = await listStudentBookmarksCached(id.uid, id.bearerToken).catch(() => []);
+      const existingFs = cachedList.find((b) => b.id === bookmarkId) ?? null;
       if (existingFs && existingFs.studentId === id.uid) {
         res.status(200).json({ bookmark: existingFs, duplicatePrevented: true });
         return;
@@ -930,11 +984,11 @@ studentRouter.post('/bookmarks', async (req: AuthenticatedRequest, res) => {
         bearerToken: id.bearerToken,
         data: firestoreBookmarkData,
       });
-      const saved = await firestoreGetDocument<StudentBookmark>(
-        'bookmarks',
-        bookmarkId,
-        id.bearerToken
-      );
+      invalidateStudentBookmarksCache(id.uid);
+      const saved: StudentBookmark = {
+        ...(firestoreBookmarkData as unknown as StudentBookmark),
+        createdAt: new Date().toISOString(),
+      };
       res.status(201).json({ bookmark: saved, duplicatePrevented: false });
       return;
     }
@@ -968,11 +1022,12 @@ studentRouter.delete('/bookmarks/:id', async (req: AuthenticatedRequest, res) =>
   }
   try {
     const removedExtended = deleteExtendedBookmark(id.uid, bookmarkId);
-    const existingFs = await firestoreGetDocument<StudentBookmark>(
-      'bookmarks',
-      bookmarkId,
-      id.bearerToken
-    ).catch(() => null);
+    const cachedBookmarks = await listStudentBookmarksCached(id.uid, id.bearerToken).catch(() => []);
+    const existingFs =
+      cachedBookmarks.find((b) => b.id === bookmarkId) ??
+      (await firestoreGetDocument<StudentBookmark>('bookmarks', bookmarkId, id.bearerToken).catch(
+        () => null
+      ));
 
     if (existingFs) {
       if (existingFs.studentId !== id.uid) {
@@ -980,6 +1035,7 @@ studentRouter.delete('/bookmarks/:id', async (req: AuthenticatedRequest, res) =>
         return;
       }
       await firestoreDeleteDocument('bookmarks', bookmarkId, id.bearerToken);
+      invalidateStudentBookmarksCache(id.uid);
       res.json({ deleted: true, id: bookmarkId });
       return;
     }
@@ -999,9 +1055,7 @@ studentRouter.delete('/bookmarks/:id', async (req: AuthenticatedRequest, res) =>
 studentRouter.get('/study-plans', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<StudyPlanItem>('study_plans', id.bearerToken, {
-      where: { fieldPath: 'studentId', value: id.uid },
-    });
+    const all = await listStudentStudyPlansCached(id.uid, id.bearerToken);
     res.json({ plans: all.filter((p) => p.studentId === id.uid) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to load study plans.' });
@@ -1022,6 +1076,16 @@ studentRouter.post('/study-plans', async (req: AuthenticatedRequest, res) => {
 
   try {
     const planId = createSafeId('plan', id.uid.slice(0, 12));
+    const nowIso = new Date().toISOString();
+    const planData = {
+      id: planId,
+      studentId: id.uid,
+      title: title.slice(0, 240),
+      subjectId: subjectId.slice(0, 128),
+      targetDate: targetDate.slice(0, 32),
+      preferredMode,
+      completed: false,
+    } as const;
     await firestoreCommitDocument({
       collectionName: 'study_plans',
       docId: planId,
@@ -1029,17 +1093,16 @@ studentRouter.post('/study-plans', async (req: AuthenticatedRequest, res) => {
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: id.bearerToken,
-      data: {
-        id: planId,
-        studentId: id.uid,
-        title: title.slice(0, 240),
-        subjectId: subjectId.slice(0, 128),
-        targetDate: targetDate.slice(0, 32),
-        preferredMode,
-        completed: false,
+      data: { ...planData },
+    });
+    invalidateStudentStudyPlansCache(id.uid);
+    res.status(201).json({
+      plan: {
+        ...planData,
+        createdAt: nowIso,
+        updatedAt: nowIso,
       },
     });
-    res.status(201).json({ plan: await firestoreGetDocument<StudyPlanItem>('study_plans', planId, id.bearerToken) });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to create study plan.' });
   }
@@ -1053,11 +1116,16 @@ studentRouter.patch('/study-plans/:id', async (req: AuthenticatedRequest, res) =
     return;
   }
   try {
-    const current = await firestoreGetDocument<StudyPlanItem>('study_plans', planId, id.bearerToken);
+    const cachedPlans = await listStudentStudyPlansCached(id.uid, id.bearerToken).catch(() => []);
+    const current =
+      cachedPlans.find((p) => p.id === planId) ??
+      (await firestoreGetDocument<StudyPlanItem>('study_plans', planId, id.bearerToken));
     if (!current || current.studentId !== id.uid) {
       res.status(404).json({ error: 'Study plan item not found.' });
       return;
     }
+    const nextCompleted =
+      typeof req.body?.completed === 'boolean' ? req.body.completed : !current.completed;
     await firestoreCommitDocument({
       collectionName: 'study_plans',
       docId: planId,
@@ -1066,10 +1134,17 @@ studentRouter.patch('/study-plans/:id', async (req: AuthenticatedRequest, res) =
       bearerToken: id.bearerToken,
       data: {
         ...current,
-        completed: typeof req.body?.completed === 'boolean' ? req.body.completed : !current.completed,
+        completed: nextCompleted,
       },
     });
-    res.json({ plan: await firestoreGetDocument<StudyPlanItem>('study_plans', planId, id.bearerToken) });
+    invalidateStudentStudyPlansCache(id.uid);
+    res.json({
+      plan: {
+        ...current,
+        completed: nextCompleted,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to update study plan.' });
   }
@@ -1084,6 +1159,7 @@ studentRouter.delete('/study-plans/:id', async (req: AuthenticatedRequest, res) 
   }
   try {
     await firestoreDeleteDocument('study_plans', planId, id.bearerToken);
+    invalidateStudentStudyPlansCache(id.uid);
     res.json({ deleted: true, id: planId });
   } catch (err: unknown) {
     res.status(500).json({ error: err instanceof Error ? err.message : 'Unable to delete study plan.' });
@@ -1095,9 +1171,7 @@ studentRouter.get('/attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
     const [all, richAttempts] = await Promise.all([
-      firestoreListCollection<TestAttempt>('test_attempts', id.bearerToken, {
-        where: { fieldPath: 'studentId', value: id.uid },
-      }),
+      listStudentTestAttemptsCached(id.uid, id.bearerToken),
       listRichAttemptsForStudentAsync(id.uid, id.bearerToken),
     ]);
     const richMap = new Map(richAttempts.map((r) => [r.attemptId, r]));
@@ -1147,7 +1221,9 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
       : 'English';
 
   try {
-    const test = await firestoreGetDocument<PracticeTest>('tests', testId, id.bearerToken);
+    const test = await getPublishedDocCached<PracticeTest>('tests', testId, {
+      bearerToken: id.bearerToken,
+    });
     if (!test || test.status !== 'published') {
       res.status(404).json({ error: 'Published test not found.' });
       return;
@@ -1160,7 +1236,7 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
       return;
     }
 
-    const publishedQuestions = await firestoreQueryPublished<TestQuestion>('test_questions', {
+    const publishedQuestions = await getPublishedCollectionCached<TestQuestion>('test_questions', {
       bearerToken: id.bearerToken,
     });
     const rawQuestions = publishedQuestions
@@ -1173,11 +1249,7 @@ studentRouter.post('/tests/:testId/start', async (req: AuthenticatedRequest, res
     }
 
     if (testMeta.allowMultipleAttempts === false) {
-      const priorAttempts = await firestoreListCollection<TestAttempt>(
-        'test_attempts',
-        id.bearerToken,
-        { where: { fieldPath: 'studentId', value: id.uid } }
-      );
+      const priorAttempts = await listStudentTestAttemptsCached(id.uid, id.bearerToken);
       if (priorAttempts.some((a) => a.studentId === id.uid && a.testId === testId)) {
         res.status(409).json({
           error: 'Multiple attempts are disabled for this test, and you have already submitted an attempt.',
@@ -1307,11 +1379,16 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
     if (sessionId) {
       const existingRich = await getSubmittedAttemptForSessionAsync(sessionId, id.bearerToken);
       if (existingRich && existingRich.studentId === id.uid && existingRich.testId === testId) {
-        const existingAttempt = await firestoreGetDocument<TestAttempt>(
-          'test_attempts',
-          existingRich.attemptId,
-          id.bearerToken
+        const cachedAttempts = await listStudentTestAttemptsCached(id.uid, id.bearerToken).catch(
+          () => [] as TestAttempt[]
         );
+        const existingAttempt =
+          cachedAttempts.find((a) => a.id === existingRich.attemptId) ??
+          (await firestoreGetDocument<TestAttempt>(
+            'test_attempts',
+            existingRich.attemptId,
+            id.bearerToken
+          ));
         res.status(200).json({
           duplicatePrevented: true,
           attempt: existingAttempt
@@ -1349,14 +1426,16 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
       }
     }
 
-    const test = await firestoreGetDocument<PracticeTest>('tests', testId, id.bearerToken);
+    const test = await getPublishedDocCached<PracticeTest>('tests', testId, {
+      bearerToken: id.bearerToken,
+    });
     if (!test || test.status !== 'published') {
       res.status(404).json({ error: 'Published test not found.' });
       return;
     }
 
     const { testMeta } = parseTestDescriptionAndMeta(test.description, test.chapterId);
-    const publishedQuestions = await firestoreQueryPublished<TestQuestion>('test_questions', {
+    const publishedQuestions = await getPublishedCollectionCached<TestQuestion>('test_questions', {
       bearerToken: id.bearerToken,
     });
     const rawQuestionsAll = publishedQuestions
@@ -1415,6 +1494,19 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
         )
       : Math.max(0, Math.min(maxSeconds, Math.round(Number(req.body?.timeTakenSeconds) || 0)));
 
+    const attemptPayload: TestAttempt = {
+      id: attemptId,
+      testId,
+      testTitle: test.title,
+      studentId: id.uid,
+      score: graded.scoreIntForFirestore,
+      totalMarks: graded.totalMarks,
+      percentage: graded.percentage,
+      answers: graded.canonicalIntegerAnswers,
+      modeUsed,
+      submittedAt: submittedAtIso,
+    };
+
     await firestoreCommitDocument({
       collectionName: 'test_attempts',
       docId: attemptId,
@@ -1422,23 +1514,18 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
       includeSubmittedAtServerTime: true,
       bearerToken: id.bearerToken,
       data: {
-        id: attemptId,
-        testId,
-        testTitle: test.title,
-        studentId: id.uid,
-        score: graded.scoreIntForFirestore,
-        totalMarks: graded.totalMarks,
-        percentage: graded.percentage,
-        answers: graded.canonicalIntegerAnswers,
-        modeUsed,
+        id: attemptPayload.id,
+        testId: attemptPayload.testId,
+        testTitle: attemptPayload.testTitle,
+        studentId: attemptPayload.studentId,
+        score: attemptPayload.score,
+        totalMarks: attemptPayload.totalMarks,
+        percentage: attemptPayload.percentage,
+        answers: attemptPayload.answers,
+        modeUsed: attemptPayload.modeUsed,
       },
     });
-
-    const firestoreAttempt = await firestoreGetDocument<TestAttempt>(
-      'test_attempts',
-      attemptId,
-      id.bearerToken
-    );
+    invalidateStudentTestAttemptsCache(id.uid);
 
     const richAttempt: RichTestAttemptRecord = {
       attemptId,
@@ -1453,7 +1540,7 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
       modeUsed,
       languageSelected,
       startedAt: validSession?.startedAt,
-      submittedAt: firestoreAttempt?.submittedAt || submittedAtIso,
+      submittedAt: submittedAtIso,
       timeTakenSeconds: computedElapsed,
       score: graded.scoreIntForFirestore,
       obtainedMarksExact: graded.obtainedMarksExact,
@@ -1511,21 +1598,10 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
     };
 
     res.status(201).json({
-      attempt: firestoreAttempt
-        ? { ...firestoreAttempt, richAttempt }
-        : {
-            id: attemptId,
-            testId,
-            testTitle: test.title,
-            studentId: id.uid,
-            score: graded.scoreIntForFirestore,
-            totalMarks: graded.totalMarks,
-            percentage: graded.percentage,
-            answers: graded.canonicalIntegerAnswers,
-            modeUsed,
-            submittedAt: submittedAtIso,
-            richAttempt,
-          },
+      attempt: {
+        ...attemptPayload,
+        richAttempt,
+      },
       grading: legacyCompatibleGrading,
       graded: legacyCompatibleGrading,
       richAttempt,
@@ -1538,9 +1614,7 @@ studentRouter.post('/tests/:testId/attempt', async (req: AuthenticatedRequest, r
 studentRouter.get('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
   const id = req.verifiedIdentity!;
   try {
-    const all = await firestoreListCollection<PyqAttemptRecord>('pyq_attempts', id.bearerToken, {
-      where: { fieldPath: 'studentId', value: id.uid },
-    });
+    const all = await listStudentPyqAttemptsCached(id.uid, id.bearerToken);
     const mine = all
       .filter((a) => a.studentId === id.uid)
       .sort((a, b) => (b.submittedAt || '').localeCompare(a.submittedAt || ''));
@@ -1561,7 +1635,9 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
   }
 
   try {
-    const question = await firestoreGetDocument<PyqQuestion>('pyqs', pyqId, id.bearerToken);
+    const question = await getPublishedDocCached<PyqQuestion>('pyqs', pyqId, {
+      bearerToken: id.bearerToken,
+    });
     if (!question) {
       res.status(404).json({ error: 'PYQ question not found.' });
       return;
@@ -1587,6 +1663,7 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
     });
 
     const attemptId = createSafeId('pyqatt', `${id.uid.slice(0, 8)}-${pyqId.slice(0, 12)}`);
+    const submittedAtIso = new Date().toISOString();
     await firestoreCommitDocument({
       collectionName: 'pyq_attempts',
       docId: attemptId,
@@ -1611,12 +1688,7 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
         modeUsed,
       },
     });
-
-    const saved = await firestoreGetDocument<PyqAttemptRecord>(
-      'pyq_attempts',
-      attemptId,
-      id.bearerToken
-    );
+    invalidateStudentPyqAttemptsCache(id.uid);
 
     await recordStudentHistoryEventAsync(
       id.uid,
@@ -1634,7 +1706,7 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
     );
 
     res.status(201).json({
-      attempt: saved ?? {
+      attempt: {
         id: attemptId,
         studentId: id.uid,
         pyqId: question.id,
@@ -1650,7 +1722,7 @@ studentRouter.post('/pyq-attempts', async (req: AuthenticatedRequest, res) => {
         markedForRevision,
         completed,
         modeUsed,
-        submittedAt: new Date().toISOString(),
+        submittedAt: submittedAtIso,
       },
       evaluation,
     });

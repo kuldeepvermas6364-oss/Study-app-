@@ -94,6 +94,47 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const NON_ADMIN_HINT_PREFIX = 'vidyasetu_nonadmin_';
+const ADMIN_HINT_PREFIX = 'vidyasetu_admin_hint_';
+const NON_ADMIN_HINT_TTL_MS = 12 * 60 * 60 * 1000;
+const BOOTSTRAP_ADMIN_EMAIL = 'did78994@gmail.com';
+
+function readNonAdminHintFresh(uid: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(`${NON_ADMIN_HINT_PREFIX}${uid}`);
+    if (!raw) return false;
+    const ts = Number(raw);
+    return Number.isFinite(ts) && Date.now() - ts < NON_ADMIN_HINT_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function readAdminHint(uid: string): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    return window.localStorage.getItem(`${ADMIN_HINT_PREFIX}${uid}`) === '1';
+  } catch {
+    return false;
+  }
+}
+
+function writeAdminRoleHint(uid: string, isAdmin: boolean): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (isAdmin) {
+      window.localStorage.setItem(`${ADMIN_HINT_PREFIX}${uid}`, '1');
+      window.localStorage.removeItem(`${NON_ADMIN_HINT_PREFIX}${uid}`);
+    } else {
+      window.localStorage.removeItem(`${ADMIN_HINT_PREFIX}${uid}`);
+      window.localStorage.setItem(`${NON_ADMIN_HINT_PREFIX}${uid}`, String(Date.now()));
+    }
+  } catch {
+    // Ignore storage errors
+  }
+}
+
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
   const [authReady, setAuthReady] = useState(false);
@@ -105,22 +146,49 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [studentProfile, setStudentProfile] = useState<ExtendedStudentProfile | null>(null);
   const [studentError, setStudentError] = useState<string | null>(null);
 
-  const checkAdminRole = useCallback(async (token: string) => {
-    try {
-      const res = await fetchAdminSession(token);
-      setAdminProfile(res.admin);
-      setAdminError(null);
-    } catch (err: unknown) {
-      setAdminProfile(null);
-      setAdminError(
-        err instanceof Error
-          ? err.message
-          : 'This account is not authorized as an administrator.'
-      );
-    } finally {
-      setAdminChecked(true);
-    }
-  }, []);
+  const checkAdminRole = useCallback(
+    async (
+      token: string,
+      options?: { uid?: string; email?: string | null; force?: boolean }
+    ) => {
+      const uid = options?.uid;
+      const email = options?.email?.toLowerCase() ?? '';
+      const isBootstrapAdmin = email === BOOTSTRAP_ADMIN_EMAIL;
+      const shouldSkipPassiveCheck =
+        !options?.force &&
+        !isBootstrapAdmin &&
+        uid &&
+        !readAdminHint(uid) &&
+        readNonAdminHintFresh(uid);
+
+      if (shouldSkipPassiveCheck) {
+        setAdminProfile(null);
+        setAdminError(null);
+        setAdminChecked(true);
+        return;
+      }
+
+      try {
+        const res = await fetchAdminSession(token);
+        setAdminProfile(res.admin);
+        setAdminError(null);
+        if (uid) writeAdminRoleHint(uid, true);
+      } catch (err: unknown) {
+        setAdminProfile(null);
+        const msg =
+          err instanceof Error
+            ? err.message
+            : 'This account is not authorized as an administrator.';
+        setAdminError(msg);
+        if (uid && !msg.toLowerCase().includes('network') && !msg.toLowerCase().includes('failed to fetch')) {
+          writeAdminRoleHint(uid, false);
+        }
+      } finally {
+        setAdminChecked(true);
+      }
+    },
+    []
+  );
 
   const loadStudentProfile = useCallback(async (token: string) => {
     try {
@@ -153,7 +221,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const token = await nextUser.getIdToken();
         setIdToken(token);
         setAuthReady(true);
-        await Promise.all([checkAdminRole(token), loadStudentProfile(token)]);
+        await Promise.all([
+          checkAdminRole(token, { uid: nextUser.uid, email: nextUser.email }),
+          loadStudentProfile(token),
+        ]);
       } catch {
         setIdToken(null);
         setAuthReady(true);
@@ -177,7 +248,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       setAdminChecked(true);
       return;
     }
-    await checkAdminRole(token);
+    await checkAdminRole(token, {
+      uid: auth.currentUser?.uid,
+      email: auth.currentUser?.email,
+      force: true,
+    });
   }, [checkAdminRole, getFreshToken]);
 
   const refreshStudentProfile = useCallback(async () => {
@@ -197,7 +272,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const token = await cred.user.getIdToken();
         setIdToken(token);
         if (intent === 'admin') {
-          await checkAdminRole(token);
+          await checkAdminRole(token, {
+            uid: cred.user.uid,
+            email: cred.user.email,
+            force: true,
+          });
         } else {
           await loadStudentProfile(token);
         }
@@ -218,7 +297,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         const token = await cred.user.getIdToken();
         setIdToken(token);
         if (intent === 'admin') {
-          await checkAdminRole(token);
+          await checkAdminRole(token, {
+            uid: cred.user.uid,
+            email: cred.user.email,
+            force: true,
+          });
         } else {
           await loadStudentProfile(token);
         }

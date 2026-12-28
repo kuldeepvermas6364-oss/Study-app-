@@ -9,6 +9,11 @@ import { normalizeAdminRole } from '../../shared/domain/rbac.ts';
 import type { AdminRole, AdminUserProfile } from '../../shared/types/academic.ts';
 import type { UserProfile } from '../../shared/types/auth.ts';
 import { firestoreGetDocument, getFirebaseConfig } from '../services/firestoreRest.ts';
+import {
+  recordCacheHit,
+  registerServerCacheClearer,
+  runSingleFlight,
+} from '../services/quotaTracker.ts';
 
 export const BOOTSTRAPPED_ADMIN_EMAIL = 'did78994@gmail.com';
 
@@ -24,6 +29,36 @@ export function setFirebaseJwksResolverForTests(
   jwks: Parameters<typeof jwtVerify>[1] | null
 ): void {
   jwksResolverForTests = jwks;
+}
+
+const ADMIN_ROLE_CACHE_TTL_MS = 5 * 60 * 1000;
+const adminRoleCache = new Map<
+  string,
+  { role: AdminRole | null; profile: AdminUserProfile | null; cachedAt: number }
+>();
+
+registerServerCacheClearer(() => {
+  adminRoleCache.clear();
+});
+
+export function getCachedAdminProfileRecord(uid: string): AdminUserProfile | null | undefined {
+  const entry = adminRoleCache.get(uid);
+  if (!entry || Date.now() - entry.cachedAt >= ADMIN_ROLE_CACHE_TTL_MS) return undefined;
+  return entry.profile;
+}
+
+export function setCachedAdminProfileRecord(uid: string, profile: AdminUserProfile | null): void {
+  const role =
+    profile && profile.status === 'active' ? normalizeAdminRole(profile.role) : null;
+  adminRoleCache.set(uid, { role, profile, cachedAt: Date.now() });
+}
+
+export function invalidateAdminRoleCache(uid?: string): void {
+  if (uid) {
+    adminRoleCache.delete(uid);
+  } else {
+    adminRoleCache.clear();
+  }
 }
 
 export interface VerifiedTokenIdentity {
@@ -94,20 +129,36 @@ export async function resolveAdminRole(
     return 'super_admin';
   }
 
-  try {
-    const record = await firestoreGetDocument<AdminUserProfile>(
-      'admins',
-      identity.uid,
-      identity.bearerToken
-    );
-    if (record && record.status === 'active') {
-      return normalizeAdminRole(record.role);
-    }
-  } catch {
-    return null;
+  const now = Date.now();
+  const cached = adminRoleCache.get(identity.uid);
+  if (cached && now - cached.cachedAt < ADMIN_ROLE_CACHE_TTL_MS) {
+    recordCacheHit('admins', 1);
+    return cached.role;
   }
 
-  return null;
+  return runSingleFlight(`adminrole:${identity.uid}`, async () => {
+    const inside = adminRoleCache.get(identity.uid);
+    if (inside && Date.now() - inside.cachedAt < ADMIN_ROLE_CACHE_TTL_MS) {
+      return inside.role;
+    }
+    try {
+      const record = await firestoreGetDocument<AdminUserProfile>(
+        'admins',
+        identity.uid,
+        identity.bearerToken
+      );
+      const role =
+        record && record.status === 'active' ? normalizeAdminRole(record.role) : null;
+      adminRoleCache.set(identity.uid, {
+        role,
+        profile: record ?? null,
+        cachedAt: Date.now(),
+      });
+      return role;
+    } catch {
+      return null;
+    }
+  });
 }
 
 export async function requireStudentAuth(

@@ -8,6 +8,7 @@ import type {
   LearningMode,
   StudentAccountRecord,
   StudentBookmark,
+  TestAttempt,
 } from './academic.ts';
 
 export type StudentPrivacyVisibility = 'private' | 'admins_only';
@@ -152,6 +153,7 @@ export interface StudentDashboardPayload {
   achievements: StudentAchievement[];
   history: LearningActivityEvent[];
   bookmarks: RichStudentBookmark[];
+  attempts?: TestAttempt[];
 }
 
 export interface AdminAggregateStudentReport {

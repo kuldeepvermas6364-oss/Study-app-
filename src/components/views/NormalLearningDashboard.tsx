@@ -402,7 +402,7 @@ export function NormalLearningDashboard({
     enqueueCoalescedWrite({
       key: `history:${params.activityType}:${params.resourceId}`,
       payload,
-      debounceMs: 10_000,
+      debounceMs: 25_000,
       execute: async () => {
         const tok = await getFreshToken();
         if (!tok) return;

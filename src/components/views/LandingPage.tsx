@@ -26,7 +26,6 @@ import {
   fetchStudentDashboard,
   fetchStudentNotificationsBundle,
   fetchStudentStudyPlans,
-  fetchStudentTestAttempts,
   updateStudentStudyPlan,
   type CurriculumContentResponse,
 } from '../../services/apiClient.ts';
@@ -226,15 +225,16 @@ export function LandingPage({
     if (!token) return;
     setLoadingStudentData(true);
     try {
-      const [dash, plansRes, attemptsRes, notifRes] = await Promise.all([
+      const [dash, plansRes, notifRes] = await Promise.all([
         fetchStudentDashboard(token).catch(() => null),
         fetchStudentStudyPlans(token).catch(() => ({ plans: [] as StudyPlanItem[] })),
-        fetchStudentTestAttempts(token).catch(() => ({ attempts: [] })),
         fetchStudentNotificationsBundle(token).catch(() => null),
       ]);
-      if (dash) setMetrics(dash.metrics);
+      if (dash) {
+        setMetrics(dash.metrics);
+        setTestsFallbackCount(dash.attempts?.length ?? dash.metrics.testsCompleted ?? 0);
+      }
       setStudyPlans(plansRes.plans);
-      setTestsFallbackCount(attemptsRes.attempts.length);
       if (notifRes) {
         setUnreadNotificationsCount(notifRes.unreadCount);
         setPublicExamAlerts(notifRes.examAlerts);

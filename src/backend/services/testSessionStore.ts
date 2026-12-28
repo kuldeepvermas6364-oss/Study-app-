@@ -24,6 +24,11 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from './firestoreRest.ts';
+import {
+  recordCacheHit,
+  recordSkippedWrite,
+  runSingleFlight,
+} from './quotaTracker.ts';
 
 interface PersistedTestStore {
   sessions: Record<string, ActiveTestSession>;
@@ -40,6 +45,22 @@ const state: PersistedTestStore = {
 };
 
 let loaded = false;
+const TEST_SYNC_TTL_MS = 90 * 1000;
+const sessionListSyncedAtByUid = new Map<string, number>();
+const richStudentSyncedAtByUid = new Map<string, number>();
+const richTestSyncedAtByTestId = new Map<string, number>();
+const sessionDocSyncedAtById = new Map<string, number>();
+
+export function __resetTestSessionStoreForTests(): void {
+  state.sessions = {};
+  state.richAttempts = {};
+  state.submittedSessionToAttemptId = {};
+  sessionListSyncedAtByUid.clear();
+  richStudentSyncedAtByUid.clear();
+  richTestSyncedAtByTestId.clear();
+  sessionDocSyncedAtById.clear();
+  loaded = true;
+}
 
 function ensureLoaded() {
   if (loaded) return;
@@ -197,31 +218,104 @@ function cleanRecord(obj: Record<string, unknown>): Record<string, unknown> {
   return out;
 }
 
+function stripResponseTimestamps(r: StudentQuestionResponse | undefined): Record<string, unknown> | null {
+  if (!r) return null;
+  const { savedAt: _ignored, ...rest } = r;
+  return rest;
+}
+
+function hasSessionProgressChanged(
+  existing: ActiveTestSession,
+  params: Parameters<typeof updateSessionProgress>[0]
+): boolean {
+  if (
+    typeof params.currentQuestionIndex === 'number' &&
+    params.currentQuestionIndex >= 0 &&
+    params.currentQuestionIndex !== existing.currentQuestionIndex
+  ) {
+    return true;
+  }
+  if (params.languageSelected && params.languageSelected !== existing.languageSelected) {
+    return true;
+  }
+  for (const r of params.responses) {
+    if (!r || typeof r.questionId !== 'string') continue;
+    const prev = existing.responsesByQuestionId[r.questionId];
+    if (JSON.stringify(stripResponseTimestamps(prev)) !== JSON.stringify(stripResponseTimestamps(r))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export async function getSessionByIdAsync(
   sessionId: string,
   bearerToken?: string
 ): Promise<ActiveTestSession | null> {
   ensureLoaded();
   if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remote = await firestoreGetDocument<ActiveTestSession>(
-        'test_sessions',
-        sessionId,
-        bearerToken
-      );
-      if (remote) {
-        state.sessions[sessionId] = remote;
-        if (remote.submittedAttemptId) {
-          state.submittedSessionToAttemptId[sessionId] = remote.submittedAttemptId;
-        }
-        flushToDisk();
-        return remote;
-      }
-    } catch {
-      // Fallback to local cache
+    const syncedAt = sessionDocSyncedAtById.get(sessionId) ?? 0;
+    if (syncedAt > 0 && Date.now() - syncedAt < TEST_SYNC_TTL_MS && state.sessions[sessionId]) {
+      recordCacheHit('test_sessions', 1);
+      return getSessionById(sessionId);
     }
+    return runSingleFlight(`tses:doc:${sessionId}`, async () => {
+      try {
+        const remote = await firestoreGetDocument<ActiveTestSession>(
+          'test_sessions',
+          sessionId,
+          bearerToken
+        );
+        sessionDocSyncedAtById.set(sessionId, Date.now());
+        if (remote) {
+          state.sessions[sessionId] = remote;
+          if (remote.submittedAttemptId) {
+            state.submittedSessionToAttemptId[sessionId] = remote.submittedAttemptId;
+          }
+          flushToDisk();
+          return remote;
+        }
+      } catch {
+        // Fallback to local cache
+      }
+      return getSessionById(sessionId);
+    });
   }
   return getSessionById(sessionId);
+}
+
+async function syncStudentSessionsFromFirestore(
+  studentId: string,
+  bearerToken: string
+): Promise<void> {
+  const syncedAt = sessionListSyncedAtByUid.get(studentId) ?? 0;
+  if (syncedAt > 0 && Date.now() - syncedAt < TEST_SYNC_TTL_MS) {
+    recordCacheHit('test_sessions', 1);
+    return;
+  }
+  await runSingleFlight(`tses:list:${studentId}`, async () => {
+    try {
+      const remoteList = await firestoreListCollection<ActiveTestSession>(
+        'test_sessions',
+        bearerToken,
+        { where: { fieldPath: 'studentId', value: studentId }, limit: 100 }
+      );
+      const now = Date.now();
+      for (const s of remoteList) {
+        if (s?.sessionId) {
+          state.sessions[s.sessionId] = s;
+          sessionDocSyncedAtById.set(s.sessionId, now);
+          if (s.submittedAttemptId) {
+            state.submittedSessionToAttemptId[s.sessionId] = s.submittedAttemptId;
+          }
+        }
+      }
+      sessionListSyncedAtByUid.set(studentId, now);
+      flushToDisk();
+    } catch {
+      // Keep local cache
+    }
+  });
 }
 
 export async function getActiveSessionForStudentTestAsync(
@@ -231,21 +325,7 @@ export async function getActiveSessionForStudentTestAsync(
 ): Promise<ActiveTestSession | null> {
   ensureLoaded();
   if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remoteList = await firestoreListCollection<ActiveTestSession>(
-        'test_sessions',
-        bearerToken,
-        { where: { fieldPath: 'studentId', value: studentId }, limit: 100 }
-      );
-      for (const s of remoteList) {
-        if (s?.sessionId) {
-          state.sessions[s.sessionId] = s;
-        }
-      }
-      flushToDisk();
-    } catch {
-      // Keep local cache
-    }
+    await syncStudentSessionsFromFirestore(studentId, bearerToken);
   }
   return getActiveSessionForStudentTest(studentId, testId);
 }
@@ -256,21 +336,7 @@ export async function listIncompleteSessionsForStudentAsync(
 ): Promise<ActiveTestSession[]> {
   ensureLoaded();
   if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remoteList = await firestoreListCollection<ActiveTestSession>(
-        'test_sessions',
-        bearerToken,
-        { where: { fieldPath: 'studentId', value: studentId }, limit: 100 }
-      );
-      for (const s of remoteList) {
-        if (s?.sessionId) {
-          state.sessions[s.sessionId] = s;
-        }
-      }
-      flushToDisk();
-    } catch {
-      // Keep local cache
-    }
+    await syncStudentSessionsFromFirestore(studentId, bearerToken);
   }
   return listIncompleteSessionsForStudent(studentId);
 }
@@ -289,6 +355,9 @@ export async function saveTestSessionAsync(
       bearerToken,
       data: cleanRecord(saved as unknown as Record<string, unknown>),
     });
+    const now = Date.now();
+    sessionDocSyncedAtById.set(saved.sessionId, now);
+    sessionListSyncedAtByUid.set(saved.studentId, now);
   }
   return saved;
 }
@@ -297,9 +366,21 @@ export async function updateSessionProgressAsync(
   params: Parameters<typeof updateSessionProgress>[0],
   bearerToken?: string
 ): Promise<ActiveTestSession | null> {
+  ensureLoaded();
   if (!state.sessions[params.sessionId] && canUseFirestoreTests(bearerToken)) {
     await getSessionByIdAsync(params.sessionId, bearerToken);
   }
+  const existing = state.sessions[params.sessionId];
+  if (
+    existing &&
+    existing.studentId === params.studentId &&
+    existing.status === 'in_progress' &&
+    !hasSessionProgressChanged(existing, params)
+  ) {
+    recordSkippedWrite('test_sessions', 1);
+    return existing;
+  }
+
   const updated = updateSessionProgress(params);
   if (updated && canUseFirestoreTests(bearerToken)) {
     await firestoreCommitDocument({
@@ -310,6 +391,7 @@ export async function updateSessionProgressAsync(
       bearerToken,
       data: cleanRecord(updated as unknown as Record<string, unknown>),
     });
+    sessionDocSyncedAtById.set(updated.sessionId, Date.now());
   }
   return updated;
 }
@@ -357,8 +439,11 @@ export async function markSessionSubmittedAndSaveRichAttemptAsync(
         bearerToken,
         data: cleanRecord(updatedSession as unknown as Record<string, unknown>),
       }).catch(() => undefined);
+      sessionDocSyncedAtById.set(updatedSession.sessionId, Date.now());
     }
   }
+  richStudentSyncedAtByUid.set(params.richAttempt.studentId, Date.now());
+  richTestSyncedAtByTestId.delete(params.richAttempt.testId);
 }
 
 export async function getRichAttemptByIdAsync(
@@ -366,23 +451,33 @@ export async function getRichAttemptByIdAsync(
   bearerToken?: string
 ): Promise<RichTestAttemptRecord | null> {
   ensureLoaded();
-  if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remote = await firestoreGetDocument<RichTestAttemptRecord>(
-        'rich_test_attempts',
-        attemptId,
-        bearerToken
-      );
-      if (remote) {
-        state.richAttempts[attemptId] = remote;
-        flushToDisk();
-        return remote;
-      }
-    } catch {
-      // Fallback to cache
+  const cached = getRichAttemptById(attemptId);
+  if (cached) {
+    if (canUseFirestoreTests(bearerToken)) {
+      recordCacheHit('rich_test_attempts', 1);
     }
+    return cached;
   }
-  return getRichAttemptById(attemptId);
+  if (canUseFirestoreTests(bearerToken)) {
+    return runSingleFlight(`rich:doc:${attemptId}`, async () => {
+      try {
+        const remote = await firestoreGetDocument<RichTestAttemptRecord>(
+          'rich_test_attempts',
+          attemptId,
+          bearerToken
+        );
+        if (remote) {
+          state.richAttempts[attemptId] = remote;
+          flushToDisk();
+          return remote;
+        }
+      } catch {
+        // Fallback to cache
+      }
+      return getRichAttemptById(attemptId);
+    });
+  }
+  return null;
 }
 
 export async function listRichAttemptsForStudentAsync(
@@ -391,21 +486,30 @@ export async function listRichAttemptsForStudentAsync(
 ): Promise<RichTestAttemptRecord[]> {
   ensureLoaded();
   if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remote = await firestoreListCollection<RichTestAttemptRecord>(
-        'rich_test_attempts',
-        bearerToken,
-        { where: { fieldPath: 'studentId', value: studentId }, limit: 200 }
-      );
-      for (const att of remote) {
-        if (att?.attemptId) {
-          state.richAttempts[att.attemptId] = att;
-        }
-      }
-      flushToDisk();
-    } catch {
-      // Keep local cache
+    const syncedAt = richStudentSyncedAtByUid.get(studentId) ?? 0;
+    if (syncedAt > 0 && Date.now() - syncedAt < TEST_SYNC_TTL_MS) {
+      const cached = listRichAttemptsForStudent(studentId);
+      recordCacheHit('rich_test_attempts', Math.max(1, cached.length));
+      return cached;
     }
+    await runSingleFlight(`rich:stu:${studentId}`, async () => {
+      try {
+        const remote = await firestoreListCollection<RichTestAttemptRecord>(
+          'rich_test_attempts',
+          bearerToken,
+          { where: { fieldPath: 'studentId', value: studentId }, limit: 200 }
+        );
+        for (const att of remote) {
+          if (att?.attemptId) {
+            state.richAttempts[att.attemptId] = att;
+          }
+        }
+        richStudentSyncedAtByUid.set(studentId, Date.now());
+        flushToDisk();
+      } catch {
+        // Keep local cache
+      }
+    });
   }
   return listRichAttemptsForStudent(studentId);
 }
@@ -416,21 +520,30 @@ export async function listRichAttemptsForTestAsync(
 ): Promise<RichTestAttemptRecord[]> {
   ensureLoaded();
   if (canUseFirestoreTests(bearerToken)) {
-    try {
-      const remote = await firestoreListCollection<RichTestAttemptRecord>(
-        'rich_test_attempts',
-        bearerToken,
-        { where: { fieldPath: 'testId', value: testId }, limit: 300 }
-      );
-      for (const att of remote) {
-        if (att?.attemptId) {
-          state.richAttempts[att.attemptId] = att;
-        }
-      }
-      flushToDisk();
-    } catch {
-      // Keep local cache
+    const syncedAt = richTestSyncedAtByTestId.get(testId) ?? 0;
+    if (syncedAt > 0 && Date.now() - syncedAt < TEST_SYNC_TTL_MS) {
+      const cached = listRichAttemptsForTest(testId);
+      recordCacheHit('rich_test_attempts', Math.max(1, cached.length));
+      return cached;
     }
+    await runSingleFlight(`rich:test:${testId}`, async () => {
+      try {
+        const remote = await firestoreListCollection<RichTestAttemptRecord>(
+          'rich_test_attempts',
+          bearerToken,
+          { where: { fieldPath: 'testId', value: testId }, limit: 300 }
+        );
+        for (const att of remote) {
+          if (att?.attemptId) {
+            state.richAttempts[att.attemptId] = att;
+          }
+        }
+        richTestSyncedAtByTestId.set(testId, Date.now());
+        flushToDisk();
+      } catch {
+        // Keep local cache
+      }
+    });
   }
   return listRichAttemptsForTest(testId);
 }
@@ -449,4 +562,6 @@ export async function saveRichAttemptEvaluationAsync(
     bearerToken,
     data: cleanRecord(richAttempt as unknown as Record<string, unknown>),
   });
+  richTestSyncedAtByTestId.delete(richAttempt.testId);
+  richStudentSyncedAtByUid.delete(richAttempt.studentId);
 }

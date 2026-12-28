@@ -42,7 +42,8 @@ import {
   isAnyAiConfigured,
 } from '../services/aiTeacherService.ts';
 import { getGroqStatus } from '../services/groqAiService.ts';
-import { firestoreQueryPublished, getFirebaseConfig } from '../services/firestoreRest.ts';
+import { getFirebaseConfig } from '../services/firestoreRest.ts';
+import { getPublishedCollectionCached } from '../services/publishedContentCache.ts';
 import {
   extractAndDescribeScanPage,
   solveScanQuestionWithGemini,
@@ -266,13 +267,13 @@ scannerRouter.post('/solve', async (req: AuthenticatedRequest, res) => {
   let groundingTextBlock = '';
   if (getFirebaseConfig()) {
     const [boards, subjects, chapters, topics, notes, pdfDocuments, pyqs] = await Promise.all([
-      firestoreQueryPublished<EducationBoard>('boards').catch(() => [] as EducationBoard[]),
-      firestoreQueryPublished<Subject>('subjects').catch(() => [] as Subject[]),
-      firestoreQueryPublished<Chapter>('chapters').catch(() => [] as Chapter[]),
-      firestoreQueryPublished<Topic>('topics').catch(() => [] as Topic[]),
-      firestoreQueryPublished<StudyNote>('notes').catch(() => [] as StudyNote[]),
-      firestoreQueryPublished<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
-      firestoreQueryPublished<PyqQuestion>('pyqs', { requireVerified: true }).catch(
+      getPublishedCollectionCached<EducationBoard>('boards').catch(() => [] as EducationBoard[]),
+      getPublishedCollectionCached<Subject>('subjects').catch(() => [] as Subject[]),
+      getPublishedCollectionCached<Chapter>('chapters').catch(() => [] as Chapter[]),
+      getPublishedCollectionCached<Topic>('topics').catch(() => [] as Topic[]),
+      getPublishedCollectionCached<StudyNote>('notes').catch(() => [] as StudyNote[]),
+      getPublishedCollectionCached<PdfDocument>('pdf_documents').catch(() => [] as PdfDocument[]),
+      getPublishedCollectionCached<PyqQuestion>('pyqs', { requireVerified: true }).catch(
         () => [] as PyqQuestion[]
       ),
     ]);

@@ -47,7 +47,12 @@ export function createApiApp() {
       req.method === 'PATCH' ||
       req.method === 'DELETE';
     const isReadOnlyPost =
-      req.path.startsWith('/quota/') || req.path === '/seo/suggest-tags';
+      req.path.startsWith('/quota/') ||
+      req.path === '/seo/suggest-tags' ||
+      req.path === '/ai-manager/tts' ||
+      req.path === '/ai-manager/stt' ||
+      req.path === '/adsterra/test' ||
+      req.path === '/integrations/workspace/verify';
     if (isMutation && !isReadOnlyPost) {
       res.on('finish', () => {
         if (res.statusCode >= 200 && res.statusCode < 400) {

@@ -39,6 +39,11 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from './firestoreRest.ts';
+import {
+  recordCacheHit,
+  recordSkippedWrite,
+  runSingleFlight,
+} from './quotaTracker.ts';
 
 export interface StudentProfileExtensionRecord {
   uid: string;
@@ -107,12 +112,20 @@ function flushToDisk() {
   }
 }
 
+const STUDENT_SYNC_TTL_MS = 2 * 60 * 1000;
+const extSyncedAtByUid = new Map<string, number>();
+const extExistsRemoteByUid = new Map<string, boolean>();
+const historySyncedAtByUid = new Map<string, number>();
+
 export function __resetStudentProfileStoreForTests(customPath?: string) {
   activeStorePath = customPath ?? path.join(os.tmpdir(), `vidyasetu-student-test-${Date.now()}.json`);
   loaded = true;
   state.extensionsByUid = {};
   state.historyByUid = {};
   state.extendedBookmarksByUid = {};
+  extSyncedAtByUid.clear();
+  extExistsRemoteByUid.clear();
+  historySyncedAtByUid.clear();
 }
 
 function normalizeExtensionRecord(
@@ -575,61 +588,8 @@ function canUseFirestore(bearerToken?: string): bearerToken is string {
   return Boolean(bearerToken && getFirebaseConfig());
 }
 
-export async function syncStudentProfileExtensionFromFirestore(
-  uid: string,
-  bearerToken?: string
-): Promise<StudentProfileExtensionRecord> {
-  ensureLoaded();
-  if (!canUseFirestore(bearerToken)) {
-    return getStudentExtension(uid);
-  }
-  try {
-    const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
-      'student_extensions',
-      uid,
-      bearerToken
-    );
-    if (remote) {
-      const normalized = normalizeExtensionRecord(uid, remote);
-      state.extensionsByUid[uid] = normalized;
-      flushToDisk();
-      return normalized;
-    }
-  } catch {
-    // Fall back to local cache if Firestore read fails transiently
-  }
-  return getStudentExtension(uid);
-}
-
-export async function updateStudentExtensionAsync(
-  uid: string,
-  patch: Parameters<typeof updateStudentExtension>[1],
-  bearerToken?: string
-): Promise<StudentProfileExtensionRecord> {
-  ensureLoaded();
-  let existsRemote = false;
-  if (canUseFirestore(bearerToken)) {
-    try {
-      const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
-        'student_extensions',
-        uid,
-        bearerToken
-      );
-      if (remote) {
-        existsRemote = true;
-        state.extensionsByUid[uid] = normalizeExtensionRecord(uid, remote);
-      }
-    } catch {
-      // Keep local cache if read fails
-    }
-  }
-
-  const updated = updateStudentExtension(uid, patch);
-  if (!canUseFirestore(bearerToken)) {
-    return updated;
-  }
-
-  const commitPayload: Record<string, unknown> = {
+function buildExtensionCommitPayload(updated: StudentProfileExtensionRecord): Record<string, unknown> {
+  return {
     uid: updated.uid,
     photoUrl: updated.photoUrl ?? null,
     photoRemoved: Boolean(updated.photoRemoved),
@@ -644,6 +604,89 @@ export async function updateStudentExtensionAsync(
     privacySettings: updated.privacySettings,
     notificationPreferences: updated.notificationPreferences,
   };
+}
+
+export async function syncStudentProfileExtensionFromFirestore(
+  uid: string,
+  bearerToken?: string,
+  options?: { force?: boolean }
+): Promise<StudentProfileExtensionRecord> {
+  ensureLoaded();
+  if (!canUseFirestore(bearerToken)) {
+    return getStudentExtension(uid);
+  }
+  const syncedAt = extSyncedAtByUid.get(uid) ?? 0;
+  if (!options?.force && syncedAt > 0 && Date.now() - syncedAt < STUDENT_SYNC_TTL_MS) {
+    recordCacheHit('student_extensions', 1);
+    return getStudentExtension(uid);
+  }
+
+  return runSingleFlight(`stu_ext:${uid}`, async () => {
+    try {
+      const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
+        'student_extensions',
+        uid,
+        bearerToken
+      );
+      extSyncedAtByUid.set(uid, Date.now());
+      extExistsRemoteByUid.set(uid, Boolean(remote));
+      if (remote) {
+        const normalized = normalizeExtensionRecord(uid, remote);
+        state.extensionsByUid[uid] = normalized;
+        flushToDisk();
+        return normalized;
+      }
+    } catch {
+      // Fall back to local cache if Firestore read fails transiently
+    }
+    return getStudentExtension(uid);
+  });
+}
+
+export async function updateStudentExtensionAsync(
+  uid: string,
+  patch: Parameters<typeof updateStudentExtension>[1],
+  bearerToken?: string
+): Promise<StudentProfileExtensionRecord> {
+  ensureLoaded();
+  let existsRemote = extExistsRemoteByUid.get(uid) ?? false;
+  if (canUseFirestore(bearerToken)) {
+    const syncedAt = extSyncedAtByUid.get(uid) ?? 0;
+    const isSyncFresh = syncedAt > 0 && Date.now() - syncedAt < STUDENT_SYNC_TTL_MS && extExistsRemoteByUid.has(uid);
+    if (!isSyncFresh) {
+      try {
+        const remote = await firestoreGetDocument<StudentProfileExtensionRecord>(
+          'student_extensions',
+          uid,
+          bearerToken
+        );
+        extSyncedAtByUid.set(uid, Date.now());
+        existsRemote = Boolean(remote);
+        extExistsRemoteByUid.set(uid, existsRemote);
+        if (remote) {
+          state.extensionsByUid[uid] = normalizeExtensionRecord(uid, remote);
+        }
+      } catch {
+        // Keep local cache if read fails
+      }
+    }
+  }
+
+  const prevPayloadJson =
+    existsRemote && state.extensionsByUid[uid]
+      ? JSON.stringify(buildExtensionCommitPayload(normalizeExtensionRecord(uid, state.extensionsByUid[uid])))
+      : null;
+
+  const updated = updateStudentExtension(uid, patch);
+  if (!canUseFirestore(bearerToken)) {
+    return updated;
+  }
+
+  const commitPayload = buildExtensionCommitPayload(updated);
+  if (prevPayloadJson !== null && JSON.stringify(commitPayload) === prevPayloadJson) {
+    recordSkippedWrite('student_extensions', 1);
+    return updated;
+  }
 
   try {
     await firestoreCommitDocument({
@@ -670,44 +713,56 @@ export async function updateStudentExtensionAsync(
     }
   }
 
+  extExistsRemoteByUid.set(uid, true);
+  extSyncedAtByUid.set(uid, Date.now());
   return updated;
 }
 
 export async function listStudentHistoryEventsAsync(
   uid: string,
-  bearerToken?: string
+  bearerToken?: string,
+  options?: { force?: boolean }
 ): Promise<LearningActivityEvent[]> {
   ensureLoaded();
   if (!canUseFirestore(bearerToken)) {
     return listStudentHistoryEvents(uid);
   }
-  try {
-    const remote = await firestoreListCollection<PersistedLearningEvent>(
-      'learning_history',
-      bearerToken,
-      { where: { fieldPath: 'studentId', value: uid }, limit: 300 }
-    );
-    const byId = new Map<string, PersistedLearningEvent>();
-    for (const ev of state.historyByUid[uid] ?? []) {
-      byId.set(ev.id, ev);
-    }
-    for (const ev of remote) {
-      if (ev && ev.id && ev.studentId === uid) {
-        const existing = byId.get(ev.id);
-        if (!existing || (ev.timestamp || '') >= (existing.timestamp || '')) {
-          byId.set(ev.id, ev);
-        }
-      }
-    }
-    const merged = Array.from(byId.values())
-      .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
-      .slice(0, 300);
-    state.historyByUid[uid] = merged;
-    flushToDisk();
-    return merged;
-  } catch {
+  const syncedAt = historySyncedAtByUid.get(uid) ?? 0;
+  if (!options?.force && syncedAt > 0 && Date.now() - syncedAt < STUDENT_SYNC_TTL_MS) {
+    recordCacheHit('learning_history', Math.max(1, (state.historyByUid[uid] ?? []).length));
     return listStudentHistoryEvents(uid);
   }
+
+  return runSingleFlight(`stu_hist:${uid}`, async () => {
+    try {
+      const remote = await firestoreListCollection<PersistedLearningEvent>(
+        'learning_history',
+        bearerToken,
+        { where: { fieldPath: 'studentId', value: uid }, limit: 300 }
+      );
+      const byId = new Map<string, PersistedLearningEvent>();
+      for (const ev of state.historyByUid[uid] ?? []) {
+        byId.set(ev.id, ev);
+      }
+      for (const ev of remote) {
+        if (ev && ev.id && ev.studentId === uid) {
+          const existing = byId.get(ev.id);
+          if (!existing || (ev.timestamp || '') >= (existing.timestamp || '')) {
+            byId.set(ev.id, ev);
+          }
+        }
+      }
+      const merged = Array.from(byId.values())
+        .sort((a, b) => (b.timestamp || '').localeCompare(a.timestamp || ''))
+        .slice(0, 300);
+      state.historyByUid[uid] = merged;
+      historySyncedAtByUid.set(uid, Date.now());
+      flushToDisk();
+      return merged;
+    } catch {
+      return listStudentHistoryEvents(uid);
+    }
+  });
 }
 
 export async function recordStudentHistoryEventAsync(
@@ -716,34 +771,56 @@ export async function recordStudentHistoryEventAsync(
   bearerToken?: string
 ): Promise<LearningActivityEvent> {
   ensureLoaded();
-  if (canUseFirestore(bearerToken) && (!state.historyByUid[uid] || state.historyByUid[uid].length === 0)) {
+  if (
+    canUseFirestore(bearerToken) &&
+    !historySyncedAtByUid.has(uid) &&
+    (!state.historyByUid[uid] || state.historyByUid[uid].length === 0)
+  ) {
     await listStudentHistoryEventsAsync(uid, bearerToken);
   }
 
-  const prevIds = new Set((state.historyByUid[uid] ?? []).map((e) => e.id));
+  const prevList = state.historyByUid[uid] ?? [];
+  const prevIds = new Set(prevList.map((e) => e.id));
+  const nowIso =
+    input.timestamp && !Number.isNaN(Date.parse(input.timestamp))
+      ? input.timestamp
+      : new Date().toISOString();
+  const normalizedResourceId = input.resourceId.trim().slice(0, 160);
+  const existingMatch = prevList.find(
+    (item) =>
+      item.resourceId === normalizedResourceId &&
+      item.activityType === input.activityType &&
+      item.mode === input.mode &&
+      Math.abs(Date.parse(nowIso) - Date.parse(item.timestamp)) < 10 * 60 * 1000
+  );
+
+  // Skip Firestore writes for rapid no-op heartbeat checkpoints (< 45s with no new progress)
+  const isRapidNoOpHeartbeat = Boolean(
+    existingMatch &&
+      Math.abs(Date.parse(nowIso) - Date.parse(existingMatch.timestamp)) < 45_000 &&
+      (input.durationDeltaSeconds == null || input.durationDeltaSeconds <= 0) &&
+      (input.durationSeconds == null || input.durationSeconds <= (existingMatch.durationSeconds ?? 0)) &&
+      (input.progressPercent == null ||
+        Math.max(0, Math.min(100, Math.round(input.progressPercent))) === existingMatch.progressPercent) &&
+      (typeof input.audioPositionSeconds !== 'number' ||
+        Math.max(0, Math.round(input.audioPositionSeconds)) === existingMatch.audioPositionSeconds) &&
+      (typeof input.pageNumber !== 'number' ||
+        Math.max(1, Math.round(input.pageNumber)) === existingMatch.pageNumber) &&
+      Boolean(input.completed || existingMatch.completed) === Boolean(existingMatch.completed)
+  );
+
   const event = recordStudentHistoryEvent(uid, input) as PersistedLearningEvent;
   if (!canUseFirestore(bearerToken)) {
     return event;
   }
 
-  let isCreate = !prevIds.has(event.id);
-  let existingCreatedAt = event.createdAt;
-  if (!isCreate && !existingCreatedAt) {
-    try {
-      const existingRemote = await firestoreGetDocument<PersistedLearningEvent>(
-        'learning_history',
-        event.id,
-        bearerToken
-      );
-      if (existingRemote) {
-        existingCreatedAt = existingRemote.createdAt ?? existingRemote.timestamp;
-      } else {
-        isCreate = true;
-      }
-    } catch {
-      // Keep best effort
-    }
+  if (isRapidNoOpHeartbeat) {
+    recordSkippedWrite('learning_history', 1);
+    return event;
   }
+
+  const isCreate = !prevIds.has(event.id);
+  const existingCreatedAt = event.createdAt ?? existingMatch?.timestamp;
 
   const data: Record<string, unknown> = {
     id: event.id,
@@ -767,15 +844,33 @@ export async function recordStudentHistoryEventAsync(
     data.createdAt = existingCreatedAt;
   }
 
-  await firestoreCommitDocument({
-    collectionName: 'learning_history',
-    docId: event.id,
-    isCreate,
-    includeCreatedAtServerTime: isCreate,
-    includeUpdatedAtServerTime: true,
-    bearerToken,
-    data,
-  });
+  try {
+    await firestoreCommitDocument({
+      collectionName: 'learning_history',
+      docId: event.id,
+      isCreate,
+      includeCreatedAtServerTime: isCreate,
+      includeUpdatedAtServerTime: true,
+      bearerToken,
+      data,
+    });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : '';
+    if (!isCreate && (msg.includes('404') || msg.includes('NOT_FOUND'))) {
+      delete data.createdAt;
+      await firestoreCommitDocument({
+        collectionName: 'learning_history',
+        docId: event.id,
+        isCreate: true,
+        includeCreatedAtServerTime: true,
+        includeUpdatedAtServerTime: true,
+        bearerToken,
+        data,
+      });
+    } else {
+      throw err;
+    }
+  }
 
   if (isCreate && !event.createdAt) {
     event.createdAt = event.timestamp;
@@ -794,6 +889,9 @@ export async function deleteStudentProfileDataAsync(
   const historyList = state.historyByUid[uid] ?? [];
   delete state.historyByUid[uid];
   delete state.extendedBookmarksByUid[uid];
+  extSyncedAtByUid.delete(uid);
+  extExistsRemoteByUid.delete(uid);
+  historySyncedAtByUid.delete(uid);
   flushToDisk();
 
   if (!canUseFirestore(bearerToken)) return;

@@ -35,6 +35,7 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from './firestoreRest.ts';
+import { recordCacheHit, runSingleFlight } from './quotaTracker.ts';
 
 interface PersistedAiAdminStore {
   config: AiAdminConfig;
@@ -47,8 +48,10 @@ interface PersistedAiAdminStore {
 }
 
 const DEFAULT_STORE_PATH = path.join(os.tmpdir(), 'vidyasetu-ai-admin-store-v1.json');
+const AI_ADMIN_SYNC_COOLDOWN_MS = 5 * 60 * 1000;
 let activeStorePath = DEFAULT_STORE_PATH;
 let loaded = false;
+let lastSyncedAtMs = 0;
 
 const state: PersistedAiAdminStore = {
   config: createDefaultAiAdminConfig(),
@@ -102,6 +105,7 @@ export function __resetAiAdminStoreForTests(customPath?: string) {
     customPath ??
     path.join(os.tmpdir(), `vidyasetu-ai-admin-test-${Date.now()}-${Math.random().toString(36).slice(2)}.json`);
   loaded = true;
+  lastSyncedAtMs = 0;
   state.config = createDefaultAiAdminConfig();
   state.tasks = [];
   state.auditLogs = [];
@@ -251,9 +255,23 @@ export function getAiAdminConfig(): AiAdminConfig {
   return normalizeAiAdminConfig(state.config);
 }
 
-export async function syncAiAdminStateFromFirestore(bearerToken?: string): Promise<void> {
+export async function syncAiAdminStateFromFirestore(
+  bearerToken?: string,
+  options?: { force?: boolean }
+): Promise<void> {
   if (!bearerToken || !getFirebaseConfig()) return;
   ensureLoaded();
+
+  const now = Date.now();
+  if (!options?.force && lastSyncedAtMs > 0 && now - lastSyncedAtMs < AI_ADMIN_SYNC_COOLDOWN_MS) {
+    recordCacheHit('ai_admin_config', 4);
+    return;
+  }
+
+  return runSingleFlight('ai_admin_firestore_sync', async () => {
+    if (!options?.force && lastSyncedAtMs > 0 && Date.now() - lastSyncedAtMs < AI_ADMIN_SYNC_COOLDOWN_MS) {
+      return;
+    }
 
   try {
     const remoteCfg = await firestoreGetDocument<AiAdminConfig>('ai_admin_config', 'global', bearerToken);
@@ -335,7 +353,9 @@ export async function syncAiAdminStateFromFirestore(bearerToken?: string): Promi
     // Ignore transient failure
   }
 
-  flushToDisk();
+    flushToDisk();
+    lastSyncedAtMs = Date.now();
+  });
 }
 
 export async function updateAiAdminConfig(

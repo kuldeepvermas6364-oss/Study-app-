@@ -375,7 +375,7 @@ function PdfReaderModalInner({
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       pendingStudySecondsRef.current += 1;
-      if (pendingStudySecondsRef.current >= 15) flushStudyProgress();
+      if (pendingStudySecondsRef.current >= 60) flushStudyProgress();
     }, 1000);
     return () => {
       window.clearInterval(id);

@@ -22,7 +22,7 @@ import {
 
 const SYNC_META_COLLECTION = 'sync_meta';
 const VERSIONS_DOC_ID = 'versions';
-const VERSIONS_CACHE_TTL_MS = 30_000;
+const VERSIONS_CACHE_TTL_MS = 5 * 60_000;
 
 let cachedVersions: ContentVersionsSnapshot | null = null;
 let cachedAtMs = 0;

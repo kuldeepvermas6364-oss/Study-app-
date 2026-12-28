@@ -110,8 +110,11 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import {
+  getCachedAdminProfileRecord,
+  invalidateAdminRoleCache,
   requireAdminAuth,
   requireAdminPermission,
+  setCachedAdminProfileRecord,
   type AuthenticatedRequest,
 } from '../middleware/auth.ts';
 import {
@@ -121,7 +124,11 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
-import { registerServerCacheClearer } from '../services/quotaTracker.ts';
+import {
+  recordCacheHit,
+  registerServerCacheClearer,
+  runSingleFlight,
+} from '../services/quotaTracker.ts';
 import {
   deletePdfErrorAlert,
   enrichPdfErrorMetadata,
@@ -223,9 +230,69 @@ const DEFAULT_APP_SETTINGS: Omit<AppSettingsRecord, 'updatedByUid' | 'updatedAt'
   allowStudentSelfRegistration: true,
 };
 
+const ADMIN_LIST_CACHE_TTL_MS = 2 * 60 * 1000;
+const adminListCache = new Map<string, { rows: unknown[]; cachedAt: number }>();
+const adminDocCache = new Map<string, { doc: unknown | null; cachedAt: number }>();
+
+registerServerCacheClearer(() => {
+  adminListCache.clear();
+  adminDocCache.clear();
+});
+
+async function cachedAdminListCollection<T>(
+  collectionName: string,
+  token: string,
+  options?: { limit?: number; forceRefresh?: boolean }
+): Promise<T[]> {
+  const cacheKey = `${collectionName}:${options?.limit ?? 'default'}`;
+  const now = Date.now();
+  const cached = adminListCache.get(cacheKey);
+  if (!options?.forceRefresh && cached && now - cached.cachedAt < ADMIN_LIST_CACHE_TTL_MS) {
+    recordCacheHit(`admin:${collectionName}`, Math.max(1, cached.rows.length));
+    return cached.rows as T[];
+  }
+  return runSingleFlight(`adminlist:${cacheKey}`, async () => {
+    const inside = adminListCache.get(cacheKey);
+    if (!options?.forceRefresh && inside && Date.now() - inside.cachedAt < ADMIN_LIST_CACHE_TTL_MS) {
+      return inside.rows as T[];
+    }
+    const rows = await firestoreListCollection<T>(collectionName, token, {
+      limit: options?.limit,
+    });
+    adminListCache.set(cacheKey, { rows: rows as unknown[], cachedAt: Date.now() });
+    return rows;
+  });
+}
+
+async function cachedAdminGetDoc<T extends { id?: string }>(
+  collectionName: string,
+  docId: string,
+  token: string
+): Promise<T | null> {
+  const listCached = adminListCache.get(`${collectionName}:default`);
+  if (listCached && Date.now() - listCached.cachedAt < ADMIN_LIST_CACHE_TTL_MS) {
+    const found = (listCached.rows as T[]).find((row) => row?.id === docId);
+    if (found) {
+      recordCacheHit(`admin:${collectionName}`, 1);
+      return found;
+    }
+  }
+  const docKey = `${collectionName}/${docId}`;
+  const cachedDoc = adminDocCache.get(docKey);
+  if (cachedDoc && Date.now() - cachedDoc.cachedAt < ADMIN_LIST_CACHE_TTL_MS) {
+    recordCacheHit(`admin:${collectionName}`, 1);
+    return cachedDoc.doc as T | null;
+  }
+  return runSingleFlight(`admindoc:${docKey}`, async () => {
+    const doc = await firestoreGetDocument<T>(collectionName, docId, token);
+    adminDocCache.set(docKey, { doc, cachedAt: Date.now() });
+    return doc;
+  });
+}
+
 async function resolveAdminMaxUploadMegabytes(bearerToken: string): Promise<number> {
   try {
-    const doc = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', bearerToken);
+    const doc = await cachedAdminGetDoc<AppSettingsRecord>('app_settings', 'global', bearerToken);
     if (doc && typeof doc.maxUploadMegabytes === 'number' && Number.isFinite(doc.maxUploadMegabytes)) {
       return normalizeConfiguredMaxMegabytes(doc.maxUploadMegabytes);
     }
@@ -422,13 +489,27 @@ adminRouter.get(
   '/session',
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
-    let existing = await firestoreGetDocument<AdminUserProfile>(
-      'admins',
-      ctx.uid,
-      ctx.bearerToken
-    );
+    let existing = getCachedAdminProfileRecord(ctx.uid);
+    if (existing === undefined) {
+      existing = await firestoreGetDocument<AdminUserProfile>(
+        'admins',
+        ctx.uid,
+        ctx.bearerToken
+      );
+      setCachedAdminProfileRecord(ctx.uid, existing ?? null);
+    }
 
     if (!existing) {
+      const nowIso = new Date().toISOString();
+      const bootstrapRecord: AdminUserProfile = {
+        uid: ctx.uid,
+        email: ctx.email,
+        fullName: ctx.fullName,
+        role: ctx.role,
+        status: 'active',
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
       await firestoreCommitDocument({
         collectionName: 'admins',
         docId: ctx.uid,
@@ -444,22 +525,13 @@ adminRouter.get(
           status: 'active',
         },
       });
-      existing = await firestoreGetDocument<AdminUserProfile>(
-        'admins',
-        ctx.uid,
-        ctx.bearerToken
-      );
+      setCachedAdminProfileRecord(ctx.uid, bootstrapRecord);
+      existing = bootstrapRecord;
     }
 
     res.json({
       authenticated: true,
-      admin: existing ?? {
-        uid: ctx.uid,
-        email: ctx.email,
-        fullName: ctx.fullName,
-        role: ctx.role,
-        status: 'active',
-      },
+      admin: existing,
     });
   })
 );
@@ -486,16 +558,16 @@ adminRouter.get(
     const token = req.adminContext!.bearerToken;
     const [boards, streams, subjects, chapters, notes, pyqs, papers, students, tests, logs] =
       await Promise.all([
-        firestoreListCollection<EducationBoard>('boards', token, { limit: 50 }),
-        firestoreListCollection<AcademicStream>('streams', token, { limit: 100 }),
-        firestoreListCollection<Subject>('subjects', token, { limit: 100 }),
-        firestoreListCollection<Chapter>('chapters', token, { limit: 150 }),
-        firestoreListCollection<StudyNote>('notes', token, { limit: 150 }),
-        firestoreListCollection<PyqQuestion>('pyqs', token, { limit: 150 }),
-        firestoreListCollection<QuestionPaper>('question_papers', token, { limit: 100 }),
-        firestoreListCollection<StudentAccountRecord>('students', token, { limit: 100 }),
-        firestoreListCollection<PracticeTest>('tests', token, { limit: 100 }),
-        firestoreListCollection<AdminActivityLog>('admin_activity_logs', token, { limit: 25 }),
+        cachedAdminListCollection<EducationBoard>('boards', token, { forceRefresh }),
+        cachedAdminListCollection<AcademicStream>('streams', token, { forceRefresh }),
+        cachedAdminListCollection<Subject>('subjects', token, { forceRefresh }),
+        cachedAdminListCollection<Chapter>('chapters', token, { forceRefresh }),
+        cachedAdminListCollection<StudyNote>('notes', token, { forceRefresh }),
+        cachedAdminListCollection<PyqQuestion>('pyqs', token, { forceRefresh }),
+        cachedAdminListCollection<QuestionPaper>('question_papers', token, { forceRefresh }),
+        cachedAdminListCollection<StudentAccountRecord>('students', token, { forceRefresh }),
+        cachedAdminListCollection<PracticeTest>('tests', token, { forceRefresh }),
+        cachedAdminListCollection<AdminActivityLog>('admin_activity_logs', token, { forceRefresh }),
       ]);
 
     const sortedLogs = [...logs]
@@ -528,10 +600,11 @@ adminRouter.get(
   '/boards',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [boards, streams, subjects] = await Promise.all([
-      firestoreListCollection<EducationBoard>('boards', token),
-      firestoreListCollection<AcademicStream>('streams', token),
-      firestoreListCollection<Subject>('subjects', token),
+      cachedAdminListCollection<EducationBoard>('boards', token, { forceRefresh }),
+      cachedAdminListCollection<AcademicStream>('streams', token, { forceRefresh }),
+      cachedAdminListCollection<Subject>('subjects', token, { forceRefresh }),
     ]);
 
     const enriched = boards.map((b) => ({
@@ -694,8 +767,15 @@ adminRouter.post(
       summary: `Created board ${result.value.code} (${result.value.name}).`,
     });
 
-    const created = await firestoreGetDocument<EducationBoard>('boards', id, token);
-    res.status(201).json({ board: created });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({
+      board: {
+        id,
+        ...result.value,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      },
+    });
   })
 );
 
@@ -743,8 +823,14 @@ adminRouter.put(
       summary: `Updated board ${result.value.code} (status: ${result.value.status}, active: ${result.value.isActive}).`,
     });
 
-    const updated = await firestoreGetDocument<EducationBoard>('boards', id, token);
-    res.json({ board: updated });
+    res.json({
+      board: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -801,7 +887,8 @@ adminRouter.get(
   '/classes',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const classes = await firestoreListCollection<{
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const classes = await cachedAdminListCollection<{
       id: string;
       boardId: string;
       classLevel: number;
@@ -811,7 +898,7 @@ adminRouter.get(
       status: PublishStatus;
       createdAt: string;
       updatedAt: string;
-    }>('classes', token);
+    }>('classes', token, { forceRefresh });
     res.json({
       allowedClasses: [10, 12],
       classes: classes.filter((c) => isAllowedClassLevel(c.classLevel)),
@@ -843,6 +930,19 @@ adminRouter.post(
       return;
     }
 
+    const classPayload = {
+      id: classId,
+      boardId,
+      classLevel: lvl,
+      label: lvl === 10 ? 'Class 10' : 'Class 12',
+      description:
+        typeof req.body?.description === 'string'
+          ? req.body.description.trim().slice(0, 600)
+          : `Class ${lvl} configuration`,
+      isActive: req.body?.isActive !== false,
+      status: isPublishStatus(req.body?.status) ? req.body.status : 'published',
+    };
+
     await firestoreCommitDocument({
       collectionName: 'classes',
       docId: classId,
@@ -850,18 +950,7 @@ adminRouter.post(
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id: classId,
-        boardId,
-        classLevel: lvl,
-        label: lvl === 10 ? 'Class 10' : 'Class 12',
-        description:
-          typeof req.body?.description === 'string'
-            ? req.body.description.trim().slice(0, 600)
-            : `Class ${lvl} configuration`,
-        isActive: req.body?.isActive !== false,
-        status: isPublishStatus(req.body?.status) ? req.body.status : 'published',
-      },
+      data: classPayload,
     });
 
     await logAdminActivity({
@@ -872,7 +961,8 @@ adminRouter.post(
       summary: `Configured Class ${lvl} for board ${boardId}.`,
     });
 
-    res.status(201).json({ classConfig: await firestoreGetDocument('classes', classId, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ classConfig: { ...classPayload, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -912,22 +1002,24 @@ adminRouter.put(
         ? req.body.description.trim().slice(0, 600)
         : current.description;
 
+    const updatedClassPayload = {
+      id: current.id,
+      boardId: current.boardId,
+      classLevel: current.classLevel,
+      label: current.label,
+      description: nextDesc,
+      isActive: nextActive,
+      status: nextStatus,
+      createdAt: current.createdAt,
+    };
+
     await firestoreCommitDocument({
       collectionName: 'classes',
       docId: id,
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id: current.id,
-        boardId: current.boardId,
-        classLevel: current.classLevel,
-        label: current.label,
-        description: nextDesc,
-        isActive: nextActive,
-        status: nextStatus,
-        createdAt: current.createdAt,
-      },
+      data: updatedClassPayload,
     });
 
     await logAdminActivity({
@@ -938,7 +1030,7 @@ adminRouter.put(
       summary: `Updated ${current.label} (${current.boardId}) status to ${nextStatus}.`,
     });
 
-    res.json({ classConfig: await firestoreGetDocument('classes', id, token) });
+    res.json({ classConfig: { ...updatedClassPayload, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -950,7 +1042,10 @@ adminRouter.get(
   '/streams',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const streams = await firestoreListCollection<AcademicStream>('streams', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const streams = await cachedAdminListCollection<AcademicStream>('streams', token, {
+      forceRefresh,
+    });
     res.json({ streams });
   })
 );
@@ -960,7 +1055,7 @@ adminRouter.post(
   requireContentWrite,
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<AcademicStream>('streams', token);
+    const existing = await cachedAdminListCollection<AcademicStream>('streams', token);
     const result = validateStreamInput(req.body ?? {}, existing);
     if (!result.ok || !result.value) {
       res.status(400).json({ error: result.errors.join(' ') });
@@ -986,7 +1081,8 @@ adminRouter.post(
       summary: `Created stream ${result.value.name} for Class ${result.value.classLevel}.`,
     });
 
-    res.status(201).json({ stream: await firestoreGetDocument('streams', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ stream: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1030,7 +1126,14 @@ adminRouter.put(
       summary: `Updated stream ${result.value.name}.`,
     });
 
-    res.json({ stream: await firestoreGetDocument('streams', id, token) });
+    res.json({
+      stream: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -1075,9 +1178,10 @@ adminRouter.get(
   '/subjects',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [subjects, chapters] = await Promise.all([
-      firestoreListCollection<Subject>('subjects', token),
-      firestoreListCollection<Chapter>('chapters', token),
+      cachedAdminListCollection<Subject>('subjects', token, { forceRefresh }),
+      cachedAdminListCollection<Chapter>('chapters', token, { forceRefresh }),
     ]);
     const enriched = subjects.map((s) => ({
       ...s,
@@ -1092,7 +1196,7 @@ adminRouter.post(
   requireContentWrite,
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Subject>('subjects', token);
+    const existing = await cachedAdminListCollection<Subject>('subjects', token);
     const result = validateSubjectInput(req.body ?? {}, existing);
     if (!result.ok || !result.value) {
       res.status(400).json({ error: result.errors.join(' ') });
@@ -1118,7 +1222,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Created subject ${result.value.code} — ${result.value.name} (Class ${result.value.classLevel}).`,
     });
-    res.status(201).json({ subject: await firestoreGetDocument('subjects', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ subject: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1132,7 +1237,7 @@ adminRouter.put(
       return;
     }
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Subject>('subjects', token);
+    const existing = await cachedAdminListCollection<Subject>('subjects', token);
     const current = existing.find((s) => s.id === id);
     if (!current) {
       res.status(404).json({ error: 'Subject not found.' });
@@ -1161,7 +1266,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated subject ${result.value.name}.`,
     });
-    res.json({ subject: await firestoreGetDocument('subjects', id, token) });
+    res.json({
+      subject: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -1210,7 +1322,8 @@ adminRouter.get(
   '/chapters',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const chapters = await firestoreListCollection<Chapter>('chapters', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const chapters = await cachedAdminListCollection<Chapter>('chapters', token, { forceRefresh });
     const sorted = [...chapters].sort((a, b) => a.chapterNumber - b.chapterNumber);
     res.json({ chapters: sorted });
   })
@@ -1221,7 +1334,7 @@ adminRouter.post(
   requireContentWrite,
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Chapter>('chapters', token);
+    const existing = await cachedAdminListCollection<Chapter>('chapters', token);
     const result = validateChapterInput(req.body ?? {}, existing);
     if (!result.ok || !result.value) {
       res.status(400).json({ error: result.errors.join(' ') });
@@ -1244,7 +1357,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Added Chapter ${result.value.chapterNumber}: ${result.value.title}.`,
     });
-    res.status(201).json({ chapter: await firestoreGetDocument('chapters', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ chapter: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1258,7 +1372,7 @@ adminRouter.put(
       return;
     }
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Chapter>('chapters', token);
+    const existing = await cachedAdminListCollection<Chapter>('chapters', token);
     const current = existing.find((c) => c.id === id);
     if (!current) {
       res.status(404).json({ error: 'Chapter not found.' });
@@ -1284,7 +1398,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated Chapter ${result.value.chapterNumber}: ${result.value.title}.`,
     });
-    res.json({ chapter: await firestoreGetDocument('chapters', id, token) });
+    res.json({
+      chapter: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -1387,11 +1508,12 @@ adminRouter.get(
   '/topics',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [topics, notes, pyqs, audio] = await Promise.all([
-      firestoreListCollection<Topic>('topics', token),
-      firestoreListCollection<StudyNote>('notes', token),
-      firestoreListCollection<PyqQuestion>('pyqs', token),
-      firestoreListCollection<AudioContentItem>('audio_content', token),
+      cachedAdminListCollection<Topic>('topics', token, { forceRefresh }),
+      cachedAdminListCollection<StudyNote>('notes', token, { forceRefresh }),
+      cachedAdminListCollection<PyqQuestion>('pyqs', token, { forceRefresh }),
+      cachedAdminListCollection<AudioContentItem>('audio_content', token, { forceRefresh }),
     ]);
     const enriched = [...topics]
       .sort((a, b) => a.orderIndex - b.orderIndex)
@@ -1410,7 +1532,7 @@ adminRouter.post(
   requireContentWrite,
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Topic>('topics', token);
+    const existing = await cachedAdminListCollection<Topic>('topics', token);
     const result = validateTopicInput(req.body ?? {}, existing);
     if (!result.ok || !result.value) {
       res.status(400).json({ error: result.errors.join(' ') });
@@ -1433,7 +1555,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Created topic #${result.value.orderIndex}: ${result.value.title}.`,
     });
-    res.status(201).json({ topic: await firestoreGetDocument('topics', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ topic: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1447,7 +1570,7 @@ adminRouter.put(
       return;
     }
     const token = req.adminContext!.bearerToken;
-    const existing = await firestoreListCollection<Topic>('topics', token);
+    const existing = await cachedAdminListCollection<Topic>('topics', token);
     const current = existing.find((t) => t.id === id);
     if (!current) {
       res.status(404).json({ error: 'Topic not found.' });
@@ -1473,7 +1596,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated topic ${result.value.title}.`,
     });
-    res.json({ topic: await firestoreGetDocument('topics', id, token) });
+    res.json({
+      topic: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -1524,7 +1654,8 @@ adminRouter.get(
   '/notes',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const notes = await firestoreListCollection<StudyNote>('notes', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const notes = await cachedAdminListCollection<StudyNote>('notes', token, { forceRefresh });
     res.json({ notes });
   })
 );
@@ -1572,7 +1703,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Created ${result.value.contentType} note "${result.value.title}" (${result.value.status}).`,
     });
-    res.status(201).json({ note: await firestoreGetDocument('notes', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ note: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1627,7 +1759,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated note "${result.value.title}" (${result.value.status}).`,
     });
-    res.json({ note: await firestoreGetDocument('notes', id, token) });
+    res.json({
+      note: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -1691,7 +1830,10 @@ adminRouter.get(
   '/pdf-documents',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const pdfs = await firestoreListCollection<PdfDocument>('pdf_documents', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const pdfs = await cachedAdminListCollection<PdfDocument>('pdf_documents', token, {
+      forceRefresh,
+    });
     res.json({ pdfDocuments: pdfs });
   })
 );
@@ -1707,6 +1849,13 @@ adminRouter.post(
       return;
     }
     const id = createSafeId('pdfdoc', result.value.title);
+    const pdfDocPayload = {
+      id,
+      ...result.value,
+      pageCount: Number(req.body.pageCount) || 1,
+      extractedText: typeof req.body.extractedText === 'string' ? req.body.extractedText : '',
+      ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : [],
+    };
     await firestoreCommitDocument({
       collectionName: 'pdf_documents',
       docId: id,
@@ -1714,13 +1863,7 @@ adminRouter.post(
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id,
-        ...result.value,
-        pageCount: Number(req.body.pageCount) || 1,
-        extractedText: typeof req.body.extractedText === 'string' ? req.body.extractedText : '',
-        ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : [],
-      },
+      data: pdfDocPayload,
     });
     if (result.value.status === 'published') {
       if (result.value.pdfAssetId) {
@@ -1745,7 +1888,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Created PDF study document "${result.value.title}" (${result.value.status}).`,
     });
-    res.status(201).json({ pdfDocument: await firestoreGetDocument('pdf_documents', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ pdfDocument: { ...pdfDocPayload, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -1769,23 +1913,24 @@ adminRouter.put(
       res.status(400).json({ error: result.errors.join(' ') });
       return;
     }
+    const pdfUpdatedPayload = {
+      id,
+      ...result.value,
+      pageCount: Number(req.body.pageCount) || current.pageCount || 1,
+      extractedText:
+        typeof req.body.extractedText === 'string'
+          ? req.body.extractedText
+          : current.extractedText || '',
+      ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : current.ocrPages || [],
+      createdAt: current.createdAt,
+    };
     await firestoreCommitDocument({
       collectionName: 'pdf_documents',
       docId: id,
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id,
-        ...result.value,
-        pageCount: Number(req.body.pageCount) || current.pageCount || 1,
-        extractedText:
-          typeof req.body.extractedText === 'string'
-            ? req.body.extractedText
-            : current.extractedText || '',
-        ocrPages: Array.isArray(req.body.ocrPages) ? req.body.ocrPages : current.ocrPages || [],
-        createdAt: current.createdAt,
-      },
+      data: pdfUpdatedPayload,
     });
     if (result.value.pdfAssetId) {
       await syncLinkedAssetStatus(result.value.pdfAssetId, result.value.status, token);
@@ -1810,7 +1955,7 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated PDF study document "${result.value.title}" (${result.value.status}).`,
     });
-    res.json({ pdfDocument: await firestoreGetDocument('pdf_documents', id, token) });
+    res.json({ pdfDocument: { ...pdfUpdatedPayload, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -1845,7 +1990,8 @@ adminRouter.get(
   '/pyqs',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const pyqs = await firestoreListCollection<PyqQuestion>('pyqs', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const pyqs = await cachedAdminListCollection<PyqQuestion>('pyqs', token, { forceRefresh });
     res.json({ pyqs });
   })
 );
@@ -1854,13 +2000,14 @@ adminRouter.get(
   '/pyqs/analytics',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [boards, subjects, chapters, pyqs, papers, clusters] = await Promise.all([
-      firestoreListCollection<EducationBoard>('boards', token),
-      firestoreListCollection<Subject>('subjects', token),
-      firestoreListCollection<Chapter>('chapters', token),
-      firestoreListCollection<PyqQuestion>('pyqs', token),
-      firestoreListCollection<QuestionPaper>('question_papers', token),
-      firestoreListCollection<RepeatedQuestionCluster>('repeated_questions', token),
+      cachedAdminListCollection<EducationBoard>('boards', token, { forceRefresh }),
+      cachedAdminListCollection<Subject>('subjects', token, { forceRefresh }),
+      cachedAdminListCollection<Chapter>('chapters', token, { forceRefresh }),
+      cachedAdminListCollection<PyqQuestion>('pyqs', token, { forceRefresh }),
+      cachedAdminListCollection<QuestionPaper>('question_papers', token, { forceRefresh }),
+      cachedAdminListCollection<RepeatedQuestionCluster>('repeated_questions', token, { forceRefresh }),
     ]);
 
     const boardIdFilter =
@@ -1958,7 +2105,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Added ${result.value.examYear} PYQ (${result.value.verificationStatus}).`,
     });
-    res.status(201).json({ pyq: await firestoreGetDocument('pyqs', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ pyq: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -2304,7 +2452,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated PYQ (${result.value.verificationStatus} / ${result.value.status}).`,
     });
-    res.json({ pyq: await firestoreGetDocument('pyqs', id, token) });
+    res.json({
+      pyq: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -2338,7 +2493,10 @@ adminRouter.get(
   '/question-papers',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const papers = await firestoreListCollection<QuestionPaper>('question_papers', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const papers = await cachedAdminListCollection<QuestionPaper>('question_papers', token, {
+      forceRefresh,
+    });
     res.json({ papers });
   })
 );
@@ -2383,7 +2541,8 @@ adminRouter.post(
       resourceId: id,
       summary: `Uploaded question paper "${result.value.title}" (${result.value.examYear}).`,
     });
-    res.status(201).json({ paper: await firestoreGetDocument('question_papers', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ paper: { id, ...result.value, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -2438,7 +2597,14 @@ adminRouter.put(
       resourceId: id,
       summary: `Updated paper "${result.value.title}" (${result.value.verificationStatus} / ${result.value.status}).`,
     });
-    res.json({ paper: await firestoreGetDocument('question_papers', id, token) });
+    res.json({
+      paper: {
+        id,
+        ...result.value,
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -2472,9 +2638,11 @@ adminRouter.get(
   '/repeated-questions',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const clusters = await firestoreListCollection<RepeatedQuestionCluster>(
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const clusters = await cachedAdminListCollection<RepeatedQuestionCluster>(
       'repeated_questions',
-      token
+      token,
+      { forceRefresh }
     );
     res.json({ clusters });
   })
@@ -2594,7 +2762,10 @@ adminRouter.post(
       summary: `Created ${result.value.category} cluster (${result.value.appearanceCount} verified appearances).`,
     });
 
-    res.status(201).json({ cluster: await firestoreGetDocument('repeated_questions', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({
+      cluster: { id, ...result.value, aiSuggested, createdAt: nowIso, updatedAt: nowIso },
+    });
   })
 );
 
@@ -2681,7 +2852,18 @@ adminRouter.put(
       summary: `Updated cluster "${result.value.canonicalConceptTitle}" (${result.value.verificationStatus}).`,
     });
 
-    res.json({ cluster: await firestoreGetDocument('repeated_questions', id, token) });
+    res.json({
+      cluster: {
+        id,
+        ...result.value,
+        aiSuggested:
+          typeof req.body?.aiSuggested === 'boolean'
+            ? req.body.aiSuggested
+            : Boolean(current.aiSuggested),
+        createdAt: current.createdAt,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -2715,7 +2897,10 @@ adminRouter.get(
   '/audio',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const audioLessons = await firestoreListCollection<AudioContentItem>('audio_content', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const audioLessons = await cachedAdminListCollection<AudioContentItem>('audio_content', token, {
+      forceRefresh,
+    });
     res.json({ audioLessons });
   })
 );
@@ -2757,6 +2942,22 @@ adminRouter.post(
     }
 
     const id = createSafeId('aud', title);
+    const audioPayload = {
+      id,
+      boardId,
+      classLevel,
+      streamId,
+      subjectId,
+      chapterId,
+      topicId: topicId.slice(0, 128),
+      title: title.slice(0, 240),
+      description: description.slice(0, 1200),
+      languageCode: languageCode.slice(0, 32),
+      audioAssetId: audioAssetId.slice(0, 128),
+      durationSeconds,
+      transcriptText: transcriptText.slice(0, 40000),
+      status,
+    };
     await firestoreCommitDocument({
       collectionName: 'audio_content',
       docId: id,
@@ -2764,22 +2965,7 @@ adminRouter.post(
       includeCreatedAtServerTime: true,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id,
-        boardId,
-        classLevel,
-        streamId,
-        subjectId,
-        chapterId,
-        topicId: topicId.slice(0, 128),
-        title: title.slice(0, 240),
-        description: description.slice(0, 1200),
-        languageCode: languageCode.slice(0, 32),
-        audioAssetId: audioAssetId.slice(0, 128),
-        durationSeconds,
-        transcriptText: transcriptText.slice(0, 40000),
-        status,
-      },
+      data: audioPayload,
     });
     if (status === 'published') {
       if (audioAssetId) {
@@ -2806,7 +2992,8 @@ adminRouter.post(
       summary: `Created audio lesson "${title}" (${languageCode}).`,
     });
 
-    res.status(201).json({ audio: await firestoreGetDocument('audio_content', id, token) });
+    const nowIso = new Date().toISOString();
+    res.status(201).json({ audio: { ...audioPayload, createdAt: nowIso, updatedAt: nowIso } });
   })
 );
 
@@ -2834,41 +3021,43 @@ adminRouter.put(
     const nextAudioAssetId =
       typeof req.body?.audioAssetId === 'string' ? req.body.audioAssetId.trim() : current.audioAssetId ?? '';
 
+    const updatedAudioPayload = {
+      id,
+      boardId: typeof req.body?.boardId === 'string' ? req.body.boardId : current.boardId ?? '',
+      classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
+        ? Number(req.body.classLevel)
+        : current.classLevel ?? 12,
+      streamId: typeof req.body?.streamId === 'string' ? req.body.streamId : current.streamId ?? '',
+      subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : current.subjectId ?? '',
+      chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : current.chapterId ?? '',
+      topicId: typeof req.body?.topicId === 'string' ? req.body.topicId : current.topicId ?? '',
+      title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
+      description:
+        typeof req.body?.description === 'string'
+          ? req.body.description.trim().slice(0, 1200)
+          : current.description ?? '',
+      languageCode:
+        typeof req.body?.languageCode === 'string' ? req.body.languageCode : current.languageCode,
+      audioAssetId: nextAudioAssetId,
+      durationSeconds: Math.max(
+        0,
+        Math.min(36000, Math.round(Number(req.body?.durationSeconds ?? current.durationSeconds) || 0))
+      ),
+      transcriptText:
+        typeof req.body?.transcriptText === 'string'
+          ? req.body.transcriptText.slice(0, 40000)
+          : current.transcriptText,
+      status: nextStatus,
+      createdAt: current.createdAt,
+    };
+
     await firestoreCommitDocument({
       collectionName: 'audio_content',
       docId: id,
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id,
-        boardId: typeof req.body?.boardId === 'string' ? req.body.boardId : current.boardId ?? '',
-        classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
-          ? Number(req.body.classLevel)
-          : current.classLevel ?? 12,
-        streamId: typeof req.body?.streamId === 'string' ? req.body.streamId : current.streamId ?? '',
-        subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId : current.subjectId ?? '',
-        chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId : current.chapterId ?? '',
-        topicId: typeof req.body?.topicId === 'string' ? req.body.topicId : current.topicId ?? '',
-        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
-        description:
-          typeof req.body?.description === 'string'
-            ? req.body.description.trim().slice(0, 1200)
-            : current.description ?? '',
-        languageCode:
-          typeof req.body?.languageCode === 'string' ? req.body.languageCode : current.languageCode,
-        audioAssetId: nextAudioAssetId,
-        durationSeconds: Math.max(
-          0,
-          Math.min(36000, Math.round(Number(req.body?.durationSeconds ?? current.durationSeconds) || 0))
-        ),
-        transcriptText:
-          typeof req.body?.transcriptText === 'string'
-            ? req.body.transcriptText.slice(0, 40000)
-            : current.transcriptText,
-        status: nextStatus,
-        createdAt: current.createdAt,
-      },
+      data: updatedAudioPayload,
     });
     if (nextAudioAssetId) {
       await syncLinkedAssetStatus(nextAudioAssetId, nextStatus, token);
@@ -2882,7 +3071,7 @@ adminRouter.put(
       summary: `Updated audio lesson ${id} (${nextStatus}).`,
     });
 
-    res.json({ audio: await firestoreGetDocument('audio_content', id, token) });
+    res.json({ audio: { ...updatedAudioPayload, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -3034,7 +3223,7 @@ adminRouter.post(
       }.`,
     });
 
-    res.json({ record: await firestoreGetDocument(resourceType, id, token) });
+    res.json({ record: { ...updatedData, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -3046,9 +3235,10 @@ adminRouter.get(
   '/students',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [students, progress] = await Promise.all([
-      firestoreListCollection<StudentAccountRecord>('students', token),
-      firestoreListCollection<StudentProgressRecord>('student_progress', token),
+      cachedAdminListCollection<StudentAccountRecord>('students', token, { forceRefresh }),
+      cachedAdminListCollection<StudentProgressRecord>('student_progress', token, { forceRefresh }),
     ]);
 
     const enriched = students.map((st) => {
@@ -3080,14 +3270,15 @@ adminRouter.get(
   '/students/aggregate-progress',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [students, progress, attempts] = await Promise.all([
-      firestoreListCollection<StudentAccountRecord>('students', token).catch(
+      cachedAdminListCollection<StudentAccountRecord>('students', token, { forceRefresh }).catch(
         () => [] as StudentAccountRecord[]
       ),
-      firestoreListCollection<StudentProgressRecord>('student_progress', token).catch(
-        () => [] as StudentProgressRecord[]
-      ),
-      firestoreListCollection<TestAttempt>('test_attempts', token).catch(
+      cachedAdminListCollection<StudentProgressRecord>('student_progress', token, {
+        forceRefresh,
+      }).catch(() => [] as StudentProgressRecord[]),
+      cachedAdminListCollection<TestAttempt>('test_attempts', token, { forceRefresh }).catch(
         () => [] as TestAttempt[]
       ),
     ]);
@@ -3141,7 +3332,13 @@ adminRouter.patch(
       summary: `Set student ${current.email} status to ${accountStatus}.`,
     });
 
-    res.json({ student: await firestoreGetDocument('students', uid, token) });
+    res.json({
+      student: {
+        ...current,
+        accountStatus,
+        updatedAt: new Date().toISOString(),
+      },
+    });
   })
 );
 
@@ -3202,7 +3399,10 @@ adminRouter.get(
   '/assets',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const assets = await firestoreListCollection<UploadedAssetRecord>('uploaded_assets', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const assets = await cachedAdminListCollection<UploadedAssetRecord>('uploaded_assets', token, {
+      forceRefresh,
+    });
     const sorted = [...assets].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     res.json({ assets: sorted });
   })
@@ -3905,7 +4105,7 @@ adminRouter.patch(
       summary: `Updated asset "${current.fileName}" (${nextStatus}).`,
     });
 
-    res.json({ asset: await firestoreGetDocument('uploaded_assets', assetId, ctx.bearerToken) });
+    res.json({ asset: { ...nextDoc, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -4014,24 +4214,26 @@ adminRouter.put(
       storageProvider = storedInGcs ? 'firebase_storage' : 'firestore_chunked';
     }
 
+    const replacementPayload = {
+      ...current,
+      kind,
+      fileName: validation.sanitizedFileName!,
+      mimeType: mimeType || 'application/octet-stream',
+      byteSize: bytes.byteLength,
+      chunkCount: storageProvider === 'firestore_chunked' ? chunks.length : 0,
+      storageProvider,
+      storagePath,
+      ...cloudinaryMeta,
+      createdAt: current.createdAt,
+    };
+
     await firestoreCommitDocument({
       collectionName: 'uploaded_assets',
       docId: assetId,
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: ctx.bearerToken,
-      data: {
-        ...current,
-        kind,
-        fileName: validation.sanitizedFileName!,
-        mimeType: mimeType || 'application/octet-stream',
-        byteSize: bytes.byteLength,
-        chunkCount: storageProvider === 'firestore_chunked' ? chunks.length : 0,
-        storageProvider,
-        storagePath,
-        ...cloudinaryMeta,
-        createdAt: current.createdAt,
-      },
+      data: replacementPayload,
     });
 
     if (storageProvider === 'firestore_chunked') {
@@ -4051,7 +4253,7 @@ adminRouter.put(
       summary: `Replaced asset ${assetId} with "${validation.sanitizedFileName}" (${storageProvider}).`,
     });
 
-    res.json({ asset: await firestoreGetDocument('uploaded_assets', assetId, ctx.bearerToken) });
+    res.json({ asset: { ...replacementPayload, updatedAt: new Date().toISOString() } });
   })
 );
 
@@ -4147,7 +4349,10 @@ adminRouter.get(
   '/logs',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const logs = await firestoreListCollection<AdminActivityLog>('admin_activity_logs', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const logs = await cachedAdminListCollection<AdminActivityLog>('admin_activity_logs', token, {
+      forceRefresh,
+    });
     const sorted = [...logs].sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
     res.json({ logs: sorted.slice(0, 100) });
   })
@@ -4184,9 +4389,10 @@ adminRouter.get(
   '/tests',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [tests, questions] = await Promise.all([
-      firestoreListCollection<PracticeTest>('tests', token),
-      firestoreListCollection<TestQuestion>('test_questions', token),
+      cachedAdminListCollection<PracticeTest>('tests', token, { forceRefresh }),
+      cachedAdminListCollection<TestQuestion>('test_questions', token, { forceRefresh }),
     ]);
     const nowMs = Date.now();
     const enriched = tests.map((t) =>
@@ -4275,8 +4481,23 @@ adminRouter.post(
       summary: `Created test "${title}" (${durationMinutes} min).`,
     });
 
-    const created = await firestoreGetDocument<PracticeTest>('tests', id, token);
-    res.status(201).json({ test: created ? enrichTestRecord(created, 0) : null });
+    const nowIso = new Date().toISOString();
+    const createdTest: PracticeTest = {
+      id,
+      boardId,
+      classLevel: classLevel as 10 | 12,
+      streamId,
+      subjectId,
+      chapterId: chapterId.slice(0, 128),
+      title: title.slice(0, 240),
+      description: encodedDescription,
+      durationMinutes,
+      totalMarks: 0,
+      status,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    };
+    res.status(201).json({ test: enrichTestRecord(createdTest, 0) });
   })
 );
 
@@ -4310,31 +4531,33 @@ adminRouter.put(
       nextDescription = req.body.description.trim().slice(0, 1000);
     }
 
+    const updatedTestPayload = {
+      id,
+      boardId: typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : current.boardId,
+      classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
+        ? Number(req.body.classLevel)
+        : current.classLevel,
+      streamId: typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : current.streamId,
+      subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : current.subjectId,
+      chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim().slice(0, 128) : current.chapterId,
+      title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
+      description: nextDescription,
+      durationMinutes: Math.max(
+        1,
+        Math.min(300, Math.round(Number(req.body?.durationMinutes ?? current.durationMinutes) || 20))
+      ),
+      totalMarks: current.totalMarks ?? 0,
+      status: nextStatus,
+      createdAt: current.createdAt,
+    };
+
     await firestoreCommitDocument({
       collectionName: 'tests',
       docId: id,
       isCreate: false,
       includeUpdatedAtServerTime: true,
       bearerToken: token,
-      data: {
-        id,
-        boardId: typeof req.body?.boardId === 'string' ? req.body.boardId.trim() : current.boardId,
-        classLevel: isAllowedClassLevel(Number(req.body?.classLevel))
-          ? Number(req.body.classLevel)
-          : current.classLevel,
-        streamId: typeof req.body?.streamId === 'string' ? req.body.streamId.trim() : current.streamId,
-        subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim() : current.subjectId,
-        chapterId: typeof req.body?.chapterId === 'string' ? req.body.chapterId.trim().slice(0, 128) : current.chapterId,
-        title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : current.title,
-        description: nextDescription,
-        durationMinutes: Math.max(
-          1,
-          Math.min(300, Math.round(Number(req.body?.durationMinutes ?? current.durationMinutes) || 20))
-        ),
-        totalMarks: current.totalMarks ?? 0,
-        status: nextStatus,
-        createdAt: current.createdAt,
-      },
+      data: updatedTestPayload,
     });
 
     await logAdminActivity({
@@ -4345,8 +4568,11 @@ adminRouter.put(
       summary: `Updated test "${id}" (${nextStatus}).`,
     });
 
-    const updated = await firestoreGetDocument<PracticeTest>('tests', id, token);
-    res.json({ test: updated ? enrichTestRecord(updated) : null });
+    const updatedTest: PracticeTest = {
+      ...(updatedTestPayload as PracticeTest),
+      updatedAt: new Date().toISOString(),
+    };
+    res.json({ test: enrichTestRecord(updatedTest) });
   })
 );
 
@@ -4490,7 +4716,10 @@ adminRouter.get(
       return;
     }
     const token = req.adminContext!.bearerToken;
-    const questions = await firestoreListCollection<TestQuestion>('test_questions', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const questions = await cachedAdminListCollection<TestQuestion>('test_questions', token, {
+      forceRefresh,
+    });
     const filtered = questions
       .filter((q) => q.testId === testId)
       .sort((a, b) => a.orderIndex - b.orderIndex)
@@ -4545,8 +4774,15 @@ adminRouter.post(
       summary: `Added question #${built.data.orderIndex} to test ${testId}.`,
     });
 
-    const created = await firestoreGetDocument<TestQuestion>('test_questions', id, token);
-    res.status(201).json({ question: created ? enrichAdminQuestion(created) : null });
+    const nowIso = new Date().toISOString();
+    const created: TestQuestion = {
+      id,
+      testId,
+      ...built.data,
+      createdAt: nowIso,
+      updatedAt: nowIso,
+    } as TestQuestion;
+    res.status(201).json({ question: enrichAdminQuestion(created) });
   })
 );
 
@@ -4595,8 +4831,14 @@ adminRouter.put(
       summary: `Updated question ${questionId} in test ${testId}.`,
     });
 
-    const updated = await firestoreGetDocument<TestQuestion>('test_questions', questionId, token);
-    res.json({ question: updated ? enrichAdminQuestion(updated) : null });
+    const updated: TestQuestion = {
+      id: questionId,
+      testId,
+      ...built.data,
+      createdAt: current.createdAt,
+      updatedAt: new Date().toISOString(),
+    } as TestQuestion;
+    res.json({ question: enrichAdminQuestion(updated) });
   })
 );
 
@@ -4802,9 +5044,12 @@ adminRouter.get(
       return;
     }
     const token = req.adminContext!.bearerToken;
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
     const [allAttempts, students, richList] = await Promise.all([
-      firestoreListCollection<TestAttempt>('test_attempts', token),
-      firestoreListCollection<StudentAccountRecord>('students', token).catch(() => [] as StudentAccountRecord[]),
+      cachedAdminListCollection<TestAttempt>('test_attempts', token, { forceRefresh }),
+      cachedAdminListCollection<StudentAccountRecord>('students', token, { forceRefresh }).catch(
+        () => [] as StudentAccountRecord[]
+      ),
       listRichAttemptsForTestAsync(testId, token),
     ]);
     const studentMap = new Map(students.map((s) => [s.uid, s]));
@@ -4965,7 +5210,10 @@ adminRouter.get(
   requireSuperAdminOnly,
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const admins = await firestoreListCollection<AdminUserProfile>('admins', token);
+    const forceRefresh = req.query.refresh === '1' || req.query.refresh === 'true';
+    const admins = await cachedAdminListCollection<AdminUserProfile>('admins', token, {
+      forceRefresh,
+    });
     res.json({ admins });
   })
 );
@@ -4988,6 +5236,16 @@ adminRouter.post(
 
     const token = req.adminContext!.bearerToken;
     const existing = await firestoreGetDocument<AdminUserProfile>('admins', uid, token);
+    const nowIso = new Date().toISOString();
+    const savedProfile: AdminUserProfile = {
+      uid,
+      email: email.slice(0, 254),
+      fullName: fullName.slice(0, 160),
+      role,
+      status: 'active',
+      createdAt: existing?.createdAt ?? nowIso,
+      updatedAt: nowIso,
+    };
     await firestoreCommitDocument({
       collectionName: 'admins',
       docId: uid,
@@ -4996,14 +5254,15 @@ adminRouter.post(
       includeUpdatedAtServerTime: true,
       bearerToken: token,
       data: {
-        uid,
-        email: email.slice(0, 254),
-        fullName: fullName.slice(0, 160),
-        role,
-        status: 'active',
+        uid: savedProfile.uid,
+        email: savedProfile.email,
+        fullName: savedProfile.fullName,
+        role: savedProfile.role,
+        status: savedProfile.status,
         ...(existing?.createdAt ? { createdAt: existing.createdAt } : {}),
       },
     });
+    setCachedAdminProfileRecord(uid, savedProfile);
 
     await logAdminActivity({
       req,
@@ -5014,7 +5273,7 @@ adminRouter.post(
     });
 
     res.status(existing ? 200 : 201).json({
-      admin: await firestoreGetDocument<AdminUserProfile>('admins', uid, token),
+      admin: savedProfile,
     });
   })
 );
@@ -5038,6 +5297,15 @@ adminRouter.patch(
     const nextRole: AdminRole = normalizeAdminRole(req.body?.role) ?? current.role;
     const nextStatus: 'active' | 'suspended' =
       req.body?.status === 'suspended' ? 'suspended' : req.body?.status === 'active' ? 'active' : (current.status === 'suspended' ? 'suspended' : 'active');
+    const updatedProfile: AdminUserProfile = {
+      uid: current.uid,
+      email: current.email,
+      fullName: current.fullName,
+      role: nextRole,
+      status: nextStatus,
+      createdAt: current.createdAt,
+      updatedAt: new Date().toISOString(),
+    };
 
     await firestoreCommitDocument({
       collectionName: 'admins',
@@ -5054,6 +5322,7 @@ adminRouter.patch(
         createdAt: current.createdAt,
       },
     });
+    setCachedAdminProfileRecord(uid, updatedProfile);
 
     await logAdminActivity({
       req,
@@ -5063,7 +5332,7 @@ adminRouter.patch(
       summary: `Updated admin ${current.email} -> role=${nextRole}, status=${nextStatus}.`,
     });
 
-    res.json({ admin: await firestoreGetDocument<AdminUserProfile>('admins', uid, token) });
+    res.json({ admin: updatedProfile });
   })
 );
 
@@ -5082,6 +5351,7 @@ adminRouter.delete(
     }
     const token = req.adminContext!.bearerToken;
     await firestoreDeleteDocument('admins', uid, token);
+    invalidateAdminRoleCache(uid);
     await logAdminActivity({
       req,
       action: 'REVOKE_ADMIN_ACCESS',
@@ -5101,7 +5371,7 @@ adminRouter.get(
   '/settings',
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
-    const doc = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', token);
+    const doc = await cachedAdminGetDoc<AppSettingsRecord>('app_settings', 'global', token);
     res.json({
       settings: doc ?? {
         ...DEFAULT_APP_SETTINGS,
@@ -5117,7 +5387,7 @@ adminRouter.put(
   requireSettingsManage,
   asyncHandler(async (req, res) => {
     const ctx = req.adminContext!;
-    const existing = await firestoreGetDocument<AppSettingsRecord>('app_settings', 'global', ctx.bearerToken);
+    const existing = await cachedAdminGetDoc<AppSettingsRecord>('app_settings', 'global', ctx.bearerToken);
 
     const platformBanner =
       typeof req.body?.platformBanner === 'string'
@@ -5141,6 +5411,16 @@ adminRouter.put(
         ? req.body.allowStudentSelfRegistration
         : existing?.allowStudentSelfRegistration ?? true;
 
+    const savedSettings: AppSettingsRecord = {
+      id: 'global',
+      platformBanner,
+      pyqLookbackYears,
+      maxUploadMegabytes,
+      allowStudentSelfRegistration,
+      updatedByUid: ctx.uid,
+      updatedAt: new Date().toISOString(),
+    };
+
     await firestoreCommitDocument({
       collectionName: 'app_settings',
       docId: 'global',
@@ -5148,12 +5428,12 @@ adminRouter.put(
       includeUpdatedAtServerTime: true,
       bearerToken: ctx.bearerToken,
       data: {
-        id: 'global',
-        platformBanner,
-        pyqLookbackYears,
-        maxUploadMegabytes,
-        allowStudentSelfRegistration,
-        updatedByUid: ctx.uid,
+        id: savedSettings.id,
+        platformBanner: savedSettings.platformBanner,
+        pyqLookbackYears: savedSettings.pyqLookbackYears,
+        maxUploadMegabytes: savedSettings.maxUploadMegabytes,
+        allowStudentSelfRegistration: savedSettings.allowStudentSelfRegistration,
+        updatedByUid: savedSettings.updatedByUid,
       },
     });
 
@@ -5165,7 +5445,7 @@ adminRouter.put(
       summary: `Updated platform settings (PYQ lookback: ${pyqLookbackYears}y, self-reg: ${allowStudentSelfRegistration}).`,
     });
 
-    res.json({ settings: await firestoreGetDocument('app_settings', 'global', ctx.bearerToken) });
+    res.json({ settings: savedSettings });
   })
 );
 
@@ -5621,10 +5901,10 @@ adminRouter.get(
 
     if (shouldScan) {
       const [assets, pdfDocs, papers, notes] = await Promise.all([
-        firestoreListCollection<UploadedAssetRecord>('uploaded_assets', token).catch(() => []),
-        firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
-        firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
-        firestoreListCollection<StudyNote>('notes', token).catch(() => []),
+        cachedAdminListCollection<UploadedAssetRecord>('uploaded_assets', token, { forceRefresh: true }).catch(() => []),
+        cachedAdminListCollection<PdfDocument>('pdf_documents', token, { forceRefresh: true }).catch(() => []),
+        cachedAdminListCollection<QuestionPaper>('question_papers', token, { forceRefresh: true }).catch(() => []),
+        cachedAdminListCollection<StudyNote>('notes', token, { forceRefresh: true }).catch(() => []),
       ]);
 
       const assetMap = new Map<string, UploadedAssetRecord>();

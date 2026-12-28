@@ -51,6 +51,7 @@ import {
   type CurriculumContentResponse,
   type PyqRecordsResponse,
 } from '../../services/apiClient.ts';
+import { enqueueCoalescedWrite } from '../../services/writeBatcher.ts';
 import {
   getAudioResumePosition,
   listCachedOfflineStudyTexts,
@@ -657,29 +658,32 @@ export function AudioLearningDashboard({
       if (!user) return;
       const subName = subjects.find((s) => s.id === params.subjectId)?.name;
       const ch = chapters.find((c) => c.id === params.chapterId);
-      getFreshToken()
-        .then((tok) =>
-          tok
-            ? recordStudentHistoryEvent(tok, {
-                mode: 'audio',
-                activityType: params.activityType,
-                resourceId: params.resourceId,
-                title: params.title,
-                subjectId: params.subjectId ?? '',
-                subjectName: subName,
-                chapterId: params.chapterId ?? '',
-                chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
-                durationSeconds: params.durationSeconds,
-                durationDeltaSeconds: params.durationDeltaSeconds,
-                pageNumber: params.pageNumber,
-                completed: params.completed,
-                progressPercent: params.progressPercent,
-              }).then((r) => {
-                setHistoryEvents((prev) => [r.event, ...prev.filter((e) => e.id !== r.event.id)]);
-              })
-            : null
-        )
-        .catch(() => {});
+      const payload = {
+        mode: 'audio' as const,
+        activityType: params.activityType,
+        resourceId: params.resourceId,
+        title: params.title,
+        subjectId: params.subjectId ?? '',
+        subjectName: subName,
+        chapterId: params.chapterId ?? '',
+        chapterTitle: ch ? `Ch ${ch.chapterNumber}: ${ch.title}` : undefined,
+        durationSeconds: params.durationSeconds,
+        durationDeltaSeconds: params.durationDeltaSeconds,
+        pageNumber: params.pageNumber,
+        completed: params.completed,
+        progressPercent: params.progressPercent,
+      };
+      enqueueCoalescedWrite({
+        key: `audio-history:${params.activityType}:${params.resourceId}`,
+        payload,
+        debounceMs: 30_000,
+        execute: async () => {
+          const tok = await getFreshToken().catch(() => null);
+          if (!tok) return;
+          const r = await recordStudentHistoryEvent(tok, payload);
+          setHistoryEvents((prev) => [r.event, ...prev.filter((e) => e.id !== r.event.id)]);
+        },
+      });
     },
     [user, getFreshToken, subjects, chapters]
   );

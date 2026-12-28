@@ -87,6 +87,9 @@ export function handleFirestoreError(
   throw new Error(JSON.stringify(errInfo));
 }
 
+const FS_CONN_CHECK_KEY = 'vidyasetu_fs_conn_checked_v1';
+const FS_CONN_CHECK_TTL_MS = 24 * 60 * 60 * 1000;
+
 export async function testFirestoreConnection(): Promise<void> {
   try {
     await getDocFromServer(doc(db, 'test', 'connection'));
@@ -97,4 +100,14 @@ export async function testFirestoreConnection(): Promise<void> {
   }
 }
 
-void testFirestoreConnection();
+if (typeof window !== 'undefined') {
+  try {
+    const lastChecked = Number(window.localStorage.getItem(FS_CONN_CHECK_KEY) || 0);
+    if (!lastChecked || Date.now() - lastChecked >= FS_CONN_CHECK_TTL_MS) {
+      window.localStorage.setItem(FS_CONN_CHECK_KEY, String(Date.now()));
+      void testFirestoreConnection();
+    }
+  } catch {
+    void testFirestoreConnection();
+  }
+}

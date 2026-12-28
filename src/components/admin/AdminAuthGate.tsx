@@ -1,5 +1,5 @@
 import { Lock, LogIn, LogOut, Mail, ShieldAlert, ShieldCheck } from 'lucide-react';
-import { useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useAuth } from '../../context/AuthContext.tsx';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
@@ -13,11 +13,28 @@ export function AdminAuthGate({
   onReturnStudent?: () => void;
   onAuthorizedAdmin?: () => void;
 }) {
-  const { user, adminProfile, authReady, authBusy, adminError, signInWithGoogle, loginWithEmail, logout } =
-    useAuth();
+  const {
+    user,
+    adminProfile,
+    authReady,
+    authBusy,
+    adminError,
+    refreshAdminSession,
+    signInWithGoogle,
+    loginWithEmail,
+    logout,
+  } = useAuth();
   const [authError, setAuthError] = useState<string | null>(null);
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const forcedCheckUidRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    if (!authReady || !user || adminProfile) return;
+    if (forcedCheckUidRef.current === user.uid) return;
+    forcedCheckUidRef.current = user.uid;
+    void refreshAdminSession();
+  }, [authReady, user, adminProfile, refreshAdminSession]);
 
   const handleGoogleSignIn = async () => {
     setAuthError(null);

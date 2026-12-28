@@ -256,12 +256,19 @@ export function StudentProfilePanel({
 
   // Active workspace tab
   const [activeTab, setActiveTab] = useState<ProfileWorkspaceTab>(initialTab ?? 'dashboard');
+  const [adminTabInitialized, setAdminTabInitialized] = useState(initialTab === 'admin');
 
   useEffect(() => {
     if (initialTab) {
       setActiveTab(initialTab);
     }
   }, [initialTab]);
+
+  useEffect(() => {
+    if (activeTab === 'admin') {
+      setAdminTabInitialized(true);
+    }
+  }, [activeTab]);
 
   useEffect(() => {
     if (activeTab === 'admin' && adminChecked && !adminProfile) {
@@ -408,11 +415,15 @@ export function StudentProfilePanel({
     if (!token) return;
     setLoadingDashboard(true);
     try {
-      const [dash, plansRes, attemptsRes] = await Promise.all([
+      const [dash, plansRes] = await Promise.all([
         fetchStudentDashboard(token),
         fetchStudentStudyPlans(token).catch(() => ({ plans: [] as StudyPlanItem[] })),
-        fetchStudentTestAttempts(token).catch(() => ({ attempts: [] as TestAttempt[] })),
       ]);
+      const resolvedAttempts = Array.isArray(dash.attempts)
+        ? dash.attempts
+        : await fetchStudentTestAttempts(token)
+            .then((r) => r.attempts)
+            .catch(() => [] as TestAttempt[]);
       setStudentProfile(dash.profile);
       hydrateEditorFromProfile(dash.profile);
       setMetrics(dash.metrics);
@@ -420,7 +431,7 @@ export function StudentProfilePanel({
       setHistory(dash.history);
       setBookmarks(dash.bookmarks);
       setStudyPlans(plansRes.plans);
-      setAttempts(attemptsRes.attempts);
+      setAttempts(resolvedAttempts);
     } catch (err: unknown) {
       setErrorMessage(err instanceof Error ? err.message : 'Unable to load student dashboard.');
     } finally {
@@ -2383,17 +2394,19 @@ export function StudentProfilePanel({
       )}
 
       {/* =====================================================================
-          TAB 10: ADMIN PANEL (Verified Administrators Only)
+          TAB 10: ADMIN PANEL (Verified Administrators Only — stays mounted after first open)
           ===================================================================== */}
-      {user && activeTab === 'admin' && adminProfile && (
-        <SurfacePanel highContrast={highContrast} className="p-3.5 sm:p-5 rounded-3xl">
-          <AdminPanel
-            embedded
-            highContrast={highContrast}
-            onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
-            onReturnStudent={() => setActiveTab('dashboard')}
-          />
-        </SurfacePanel>
+      {user && adminProfile && (adminTabInitialized || activeTab === 'admin') && (
+        <div className={activeTab === 'admin' ? '' : 'hidden'}>
+          <SurfacePanel highContrast={highContrast} className="p-3.5 sm:p-5 rounded-3xl">
+            <AdminPanel
+              embedded
+              highContrast={highContrast}
+              onAnnounce={(msg) => onAnnounce(msg, 'navigation')}
+              onReturnStudent={() => setActiveTab('dashboard')}
+            />
+          </SurfacePanel>
+        </div>
       )}
 
       {/* =====================================================================

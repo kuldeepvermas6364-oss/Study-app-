@@ -181,6 +181,7 @@ export function OnlineTestRunner({
   const warnedOneMinRef = useRef(false);
   const autoSubmittedRef = useRef(false);
   const submitLockRef = useRef(false);
+  const lastSyncedFingerprintRef = useRef<string>('');
 
   useEffect(() => {
     onExamRunningChange?.(phase === 'running');
@@ -343,20 +344,31 @@ export function OnlineTestRunner({
     return () => window.clearInterval(id);
   }, [phase, session, onAnnounce, performSubmit]);
 
-  // Periodic server draft sync every 15s + on reconnect
+  // Periodic server draft sync every 30s + on reconnect (skips unchanged ticks)
   const syncProgressToServer = useCallback(
     async (explicitFeedback = false) => {
       if (!session || phase !== 'running') return;
+      const responsesList = Object.values(responsesMap);
+      const fingerprint = JSON.stringify({
+        sessionId: session.sessionId,
+        currentIdx,
+        selectedLanguage,
+        responses: responsesList,
+      });
+      if (!explicitFeedback && fingerprint === lastSyncedFingerprintRef.current) {
+        return;
+      }
       const token = await getFreshToken().catch(() => null);
       if (!token) return;
       if (explicitFeedback) setSavingDraft(true);
       try {
         const res = await saveStudentTestProgress(token, test.id, {
           sessionId: session.sessionId,
-          responses: Object.values(responsesMap),
+          responses: responsesList,
           currentQuestionIndex: currentIdx,
           languageSelected: selectedLanguage,
         });
+        lastSyncedFingerprintRef.current = fingerprint;
         setRemainingSeconds(res.remainingSeconds);
         setDraftSyncNote(`Saved at ${new Date().toLocaleTimeString()}`);
       } catch {
@@ -372,7 +384,7 @@ export function OnlineTestRunner({
     if (phase !== 'running' || !session) return;
     const interval = window.setInterval(() => {
       void syncProgressToServer(false);
-    }, 15000);
+    }, 30000);
     const onOnline = () => void syncProgressToServer(false);
     window.addEventListener('online', onOnline);
     return () => {
