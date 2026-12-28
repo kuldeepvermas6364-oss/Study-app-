@@ -45,6 +45,7 @@ import {
   type TouchEvent as ReactTouchEvent,
 } from 'react';
 import { useOptionalAuth } from '../../context/AuthContext.tsx';
+import { reportPdfOpenError, type PdfErrorCode } from '../../services/apiClient.ts';
 import {
   fetchPdfBytesFast,
   invalidateCachedPdf,
@@ -574,14 +575,32 @@ function PdfReaderModalInner({
         if (maybeResp) {
           const parsed = await readSafeJsonResponse<Record<string, unknown>>(maybeResp, 'PDF file');
           const code = typeof parsed.data?.code === 'string' ? parsed.data.code : null;
+          const formatted = formatPdfLoadErrorMessage(maybeResp.status, parsed.data, parsed.isHtml);
           setErrorCode(code);
-          setError(formatPdfLoadErrorMessage(maybeResp.status, parsed.data, parsed.isHtml));
+          setError(formatted);
+          void reportPdfOpenError({
+            assetId,
+            code: (code as PdfErrorCode) || (maybeResp.status === 404 ? 'ASSET_NOT_FOUND' : maybeResp.status === 403 ? 'DRAFT_OR_RESTRICTED' : 'UPSTREAM_STORAGE_ERROR'),
+            message: formatted,
+            httpStatus: maybeResp.status,
+            title,
+            subjectId,
+          });
         } else {
-          setError(
+          const fallbackMsg =
             err instanceof Error
               ? err.message
-              : 'Unable to render this PDF file. It may be corrupted or unsupported.'
-          );
+              : 'Unable to render this PDF file. It may be corrupted or unsupported.';
+          setError(fallbackMsg);
+          void reportPdfOpenError({
+            assetId,
+            code: /fetch|network|load failed/i.test(fallbackMsg)
+              ? 'NETWORK_ERROR'
+              : 'RENDER_OR_CORRUPT_ERROR',
+            message: fallbackMsg,
+            title,
+            subjectId,
+          });
         }
         setLoading(false);
       }
@@ -1664,6 +1683,9 @@ function PdfReaderModalInner({
               >
                 <p className="font-bold">PDF open nahi ho payi</p>
                 <p className="text-xs leading-relaxed">{error}</p>
+                <p className="text-[11px] opacity-80">
+                  Is error ki soochna Admin Panel (PDF Error Alerts) ko bhej di gayi hai.
+                </p>
                 {errorCode === 'CLOUDINARY_PDF_BLOCKED' && (
                   <div className="rounded-lg border border-amber-300 dark:border-amber-700 bg-amber-50 dark:bg-amber-950/60 p-3 text-xs text-amber-950 dark:text-amber-100 space-y-1">
                     <p className="font-semibold">Quick 10-second fix (Admin):</p>

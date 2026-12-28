@@ -264,7 +264,7 @@ curriculumRouter.get('/content', async (req, res) => {
       (doc) =>
         doc.boardId === boardId &&
         Number(doc.classLevel) === classLevel &&
-        (!streamId || doc.streamId === streamId)
+        (!streamId || !doc.streamId || doc.streamId === streamId || doc.streamId === 'all')
     );
     const audioLessons = allAudio.filter((a) => a.chapterId && chapterIds.has(a.chapterId));
     const qCounts = new Map<string, number>();

@@ -73,13 +73,37 @@ const PYQ_KEYWORDS = [
   'previous year',
   'previous_papers',
   'previous paper',
+  'old paper',
   'board exam',
+  'board paper',
   'question paper',
   'sample paper',
   'model paper',
+  'guess paper',
+  'pre board',
+  'pre-board',
+  'half yearly',
   'annual exam',
+  'final exam',
+  'upmsp',
   'compartment',
+  'solved paper',
+  'unsolved paper',
+  'paper',
+  'प्रश्न पत्र',
+  'पुराने प्रश्न',
+  'पुराना पेपर',
+  'मॉडल पेपर',
+  'सैंपल पेपर',
+  'प्री बोर्ड',
+  'अर्धवार्षिक',
+  'वार्षिक परीक्षा',
+  'हल सहित',
+  'पेपर',
 ];
+
+const UP_BOARD_EXAM_NAME_RE =
+  /\b(up[\s_-]*board|cbse|bihar[\s_-]*board|mp[\s_-]*board|class[\s_-]*(10|12)|10th|12th)\b/i;
 
 const SUBJECT_ALIAS_GROUPS: ReadonlyArray<readonly string[]> = [
   ['mathematics', 'maths', 'math', 'ganit', 'गणित'],
@@ -207,7 +231,14 @@ export function isPyqTaggedEntity(params: {
     return true;
   }
   const combined = `${params.title || ''} ${params.fileName || ''} ${params.description || ''}`.toLowerCase();
-  return PYQ_KEYWORDS.some((kw) => combined.includes(kw));
+  if (PYQ_KEYWORDS.some((kw) => combined.includes(kw))) {
+    return true;
+  }
+  // Also recognize board/class + 4-digit exam year titles like "UP Board Class 12 Hindi 2025 301 HA"
+  if (YEAR_REGEX.test(combined) && UP_BOARD_EXAM_NAME_RE.test(combined)) {
+    return true;
+  }
+  return false;
 }
 
 /**

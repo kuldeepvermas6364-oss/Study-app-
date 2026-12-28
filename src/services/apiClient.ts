@@ -3531,3 +3531,99 @@ export async function updateAdminAdControls(
     body: JSON.stringify(payload),
   });
 }
+
+// ---------------------------------------------------------------------------
+// PDF Error Alerts & Admin Repair Notifications
+// ---------------------------------------------------------------------------
+
+import type {
+  PdfErrorAlert,
+  PdfErrorCode,
+  PdfErrorSourceType,
+  PdfErrorSummary,
+} from '../shared/types/pdfErrors.ts';
+
+export type { PdfErrorAlert, PdfErrorCode, PdfErrorSourceType, PdfErrorSummary };
+
+export async function reportPdfOpenError(payload: {
+  assetId: string;
+  code: PdfErrorCode;
+  message: string;
+  httpStatus?: number;
+  sourceType?: PdfErrorSourceType;
+  recordId?: string;
+  title?: string;
+  fileName?: string;
+  subjectId?: string;
+}): Promise<void> {
+  try {
+    await fetch('/api/files/report-error', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      keepalive: true,
+    });
+  } catch {
+    // Non-blocking error telemetry; never disrupt viewer UI
+  }
+}
+
+export async function fetchAdminPdfErrorAlerts(
+  token: string,
+  options?: { status?: 'all' | 'open' | 'resolved'; scan?: boolean }
+): Promise<{
+  alerts: PdfErrorAlert[];
+  summary: PdfErrorSummary;
+  scan?: { scannedCount: number; issuesFound: number };
+}> {
+  const qs = new URLSearchParams();
+  if (options?.status) qs.set('status', options.status);
+  if (options?.scan) qs.set('scan', '1');
+  const query = qs.toString() ? `?${qs.toString()}` : '';
+  return apiJson(`/api/admin/pdf-errors${query}`, {
+    headers: authHeaders(token),
+  });
+}
+
+export async function resolveAdminPdfErrorAlert(
+  token: string,
+  id: string,
+  note?: string
+): Promise<{ alert: PdfErrorAlert }> {
+  return apiJson(`/api/admin/pdf-errors/${encodeURIComponent(id)}/resolve`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify({ note }),
+  });
+}
+
+export async function deleteAdminPdfErrorAlert(
+  token: string,
+  id: string
+): Promise<{ deleted: boolean; id: string }> {
+  return apiJson(`/api/admin/pdf-errors/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+    headers: authHeaders(token),
+  });
+}
+
+export async function fixAdminPdfErrorAlert(
+  token: string,
+  id: string,
+  payload:
+    | { action: 'publish_sync' }
+    | { action: 'replace_asset'; newAssetId: string; newFileName?: string }
+    | { action: 'delete_record' }
+): Promise<{
+  ok: boolean;
+  message: string;
+  updatedCount?: number;
+  deletedCount?: number;
+}> {
+  return apiJson(`/api/admin/pdf-errors/${encodeURIComponent(id)}/fix`, {
+    method: 'POST',
+    headers: authHeaders(token),
+    body: JSON.stringify(payload),
+  });
+}
+

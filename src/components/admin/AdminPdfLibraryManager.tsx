@@ -424,6 +424,7 @@ export function PdfDocumentsManager({
           subjectId: activeSubjectId,
           chapterId: activeChapterId,
           topicId: topicId || undefined,
+          status: status === 'published' ? 'published' : 'draft',
         }),
       ]);
       const finalPages = Math.max(1, detectedPages);
@@ -583,8 +584,8 @@ export function PdfDocumentsManager({
     setOcrPages([]);
     setOcrStatus('none');
     setAllowDownload(true);
-    setVerificationStatus('pending_review');
-    setStatus('draft');
+    setVerificationStatus('verified');
+    setStatus('published');
     setOcrError(null);
     setPickedDriveFile(null);
   };
@@ -624,7 +625,11 @@ export function PdfDocumentsManager({
         onFeedback(`Updated PDF study document "${title}".`);
       } else {
         await createAdminPdfDocument(token, payload);
-        onFeedback(`Saved PDF study document "${title}" to library.`);
+        onFeedback(
+          status === 'published' && verificationStatus === 'verified'
+            ? `Saved & Published "${title}" — now LIVE in Study Hub & PYQ!`
+            : `Saved PDF study document "${title}" as ${status}.`
+        );
       }
       resetForm();
       await onRefresh();

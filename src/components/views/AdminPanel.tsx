@@ -6,6 +6,7 @@ import {
   CheckSquare,
   ClipboardCheck,
   FileText,
+  FileWarning,
   Film,
   FolderTree,
   Globe,
@@ -42,6 +43,7 @@ import {
   fetchAdminNotes,
   fetchAdminOverview,
   fetchAdminPdfDocuments,
+  fetchAdminPdfErrorAlerts,
   fetchAdminPyqs,
   fetchAdminQuestionPapers,
   fetchAdminRepeatedClusters,
@@ -93,6 +95,7 @@ import {
 } from '../admin/AdminOperationsManagers.tsx';
 import { AdminOverviewSection } from '../admin/AdminOverviewSection.tsx';
 import { AdminQuotaSaverCard } from '../admin/AdminQuotaSaverCard.tsx';
+import { AdminPdfErrorAlertsManager } from '../admin/AdminPdfErrorAlertsManager.tsx';
 import { PdfDocumentsManager } from '../admin/AdminPdfLibraryManager.tsx';
 import {
   AdminTeamManager,
@@ -121,6 +124,7 @@ type AdminModuleId =
   | 'topics'
   | 'notes'
   | 'pdf_docs'
+  | 'pdf_errors'
   | 'pyqs'
   | 'papers'
   | 'repeated'
@@ -159,6 +163,7 @@ const ADMIN_NAV_ITEMS: ModuleNavItem[] = [
   { id: 'topics', label: 'Topics', group: 'curriculum', icon: FileText },
   { id: 'notes', label: 'Notes & PDF/DOCX', group: 'content', icon: ScrollText },
   { id: 'pdf_docs', label: 'PDF Library & OCR', group: 'content', icon: ScanText },
+  { id: 'pdf_errors', label: 'PDF Error Alerts', group: 'operations', icon: FileWarning },
   { id: 'pyqs', label: 'PYQ Bank', group: 'content', icon: HelpCircle },
   { id: 'papers', label: 'Question Papers', group: 'content', icon: FileText },
   { id: 'repeated', label: 'Repeated Qs', group: 'content', icon: Repeat },
@@ -287,6 +292,7 @@ export function AdminPanel({
   const [initializingDefaults, setInitializingDefaults] = useState(false);
   const [feedback, setFeedback] = useState<{ text: string; isError: boolean } | null>(null);
   const [activeToken, setActiveToken] = useState<string>('');
+  const [openPdfErrors, setOpenPdfErrors] = useState(0);
   const [moduleFlash, setModuleFlash] = useState(false);
   const [requestedAiTab, setRequestedAiTab] = useState<string | undefined>(undefined);
   const [jarvisSharedSession, setJarvisSharedSession] = useState<{
@@ -338,6 +344,7 @@ export function AdminPanel({
         studentsRes,
         teamRes,
         logsRes,
+        pdfErrRes,
       ] = await Promise.all([
         fetchAdminOverview(token),
         fetchAdminBoards(token),
@@ -363,9 +370,13 @@ export function AdminPanel({
           ? fetchAdminTeam(token)
           : Promise.resolve({ admins: [] as AdminUserProfile[] }),
         fetchAdminActivityLogs(token),
+        fetchAdminPdfErrorAlerts(token, { status: 'open' }).catch(() => null),
       ]);
 
       setStats(overviewRes);
+      if (pdfErrRes) {
+        setOpenPdfErrors(pdfErrRes.summary.openCount);
+      }
       setBundle({
         boards: boardsRes.boards,
         classes: classesRes.classes,
@@ -620,7 +631,12 @@ export function AdminPanel({
                   }`}
                 >
                   <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                  <span className="truncate">{item.label}</span>
+                  <span className="truncate flex-1">{item.label}</span>
+                  {item.id === 'pdf_errors' && openPdfErrors > 0 && (
+                    <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shrink-0">
+                      {openPdfErrors}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -635,6 +651,30 @@ export function AdminPanel({
         >
           {activeModule === 'overview' && (
             <div className="space-y-6">
+              {openPdfErrors > 0 && (
+                <div
+                  role="alert"
+                  className="rounded-xl border border-red-300 dark:border-red-800 bg-red-50 dark:bg-red-950/40 p-3.5 flex flex-wrap items-center justify-between gap-3"
+                >
+                  <div className="flex items-start gap-2.5 text-xs sm:text-sm text-red-900 dark:text-red-200">
+                    <FileWarning className="w-5 h-5 text-red-600 dark:text-red-400 shrink-0 mt-0.5" aria-hidden="true" />
+                    <div>
+                      <p className="font-bold">
+                        {openPdfErrors} broken PDF alert{openPdfErrors > 1 ? 's' : ''} mili hain!
+                      </p>
+                      <p className="text-xs opacity-90">
+                        Kuch PDFs open nahi hui hain — reason dekhein, Replace karein ya Delete karein.
+                      </p>
+                    </div>
+                  </div>
+                  <Button
+                    variant="primary"
+                    onClick={() => selectModule('pdf_errors')}
+                  >
+                    Dekhein / Fix Karein
+                  </Button>
+                </div>
+              )}
               <AdminQuotaSaverCard
                 getFreshToken={getFreshToken}
                 onAnnounce={onAnnounce}
@@ -724,6 +764,15 @@ export function AdminPanel({
               maxUploadMegabytes={settings?.maxUploadMegabytes}
               onRefresh={refreshAllData}
               onFeedback={handleFeedback}
+            />
+          )}
+          {activeModule === 'pdf_errors' && (
+            <AdminPdfErrorAlertsManager
+              highContrast={highContrast}
+              token={activeToken}
+              onRefreshAll={refreshAllData}
+              onFeedback={handleFeedback}
+              onCountChange={setOpenPdfErrors}
             />
           )}
           {activeModule === 'pyqs' && (
@@ -1019,7 +1068,12 @@ export function AdminPanel({
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" aria-hidden="true" />
-                    <span className="truncate">{item.label}</span>
+                    <span className="truncate flex-1">{item.label}</span>
+                    {item.id === 'pdf_errors' && openPdfErrors > 0 && (
+                      <span className="px-1.5 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-bold tabular-nums shrink-0">
+                        {openPdfErrors}
+                      </span>
+                    )}
                   </button>
                 );
               })}

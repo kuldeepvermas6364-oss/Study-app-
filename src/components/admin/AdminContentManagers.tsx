@@ -1730,6 +1730,7 @@ export function QuestionPaperManager({
   const [extractStatusLabel, setExtractStatusLabel] = useState('');
   const [deleteId, setDeleteId] = useState<string | null>(null);
   const [previewPaper, setPreviewPaper] = useState<QuestionPaper | null>(null);
+  const [publishImmediately, setPublishImmediately] = useState(true);
 
   const activeSubject = data.subjects.find((s) => s.id === subjectId) ?? data.subjects[0] ?? null;
 
@@ -1818,6 +1819,8 @@ export function QuestionPaperManager({
         classLevel: activeSubject.classLevel,
         streamId: activeSubject.streamId,
         subjectId: activeSubject.id,
+        studyCategory: 'pyq',
+        status: publishImmediately ? 'published' : 'draft',
       });
       await createAdminQuestionPaper(token, {
         boardId: activeSubject.boardId,
@@ -1831,8 +1834,8 @@ export function QuestionPaperManager({
         totalMarks,
         pdfAssetId: res.assetId,
         fileName: res.fileName,
-        verificationStatus: 'pending_review',
-        status: 'draft',
+        verificationStatus: publishImmediately ? 'verified' : 'pending_review',
+        status: publishImmediately ? 'published' : 'draft',
       });
       setPaperQueue((prev) =>
         prev.map((q) =>
@@ -1921,14 +1924,18 @@ export function QuestionPaperManager({
         totalMarks,
         pdfAssetId,
         fileName,
-        verificationStatus: 'pending_review',
-        status: 'draft',
+        verificationStatus: publishImmediately ? 'verified' : 'pending_review',
+        status: publishImmediately ? 'published' : 'draft',
       });
       setExamName('');
       setTitle('');
       setPdfAssetId('');
       setFileName('');
-      onFeedback('Question paper saved as Pending Review draft.');
+      onFeedback(
+        publishImmediately
+          ? 'Question paper Published & Verified — now LIVE in student PYQ Bank!'
+          : 'Question paper saved as Pending Review draft.'
+      );
       await onRefresh();
     } catch (err: unknown) {
       onFeedback(err instanceof Error ? err.message : 'Failed to save question paper.', true);
@@ -2161,9 +2168,18 @@ export function QuestionPaperManager({
                       : 'Upload a PDF file first to save.'}
                   </span>
                 )}
+                <label className="inline-flex items-center gap-2 text-xs font-medium text-slate-700 dark:text-slate-200 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={publishImmediately}
+                    onChange={(e) => setPublishImmediately(e.target.checked)}
+                    className="w-4 h-4 accent-blue-700"
+                  />
+                  <span>Publish &amp; Verify Immediately (Seedha PYQ mein dikhao)</span>
+                </label>
                 <Button type="submit" variant="primary" disabled={busy || uploading || !pdfAssetId || !activeSubject}>
                   <Plus className="w-4 h-4" aria-hidden="true" />
-                  <span>{busy ? 'Saving...' : 'Save Question Paper'}</span>
+                  <span>{busy ? 'Saving...' : publishImmediately ? 'Upload & Publish Paper' : 'Save Draft Paper'}</span>
                 </Button>
               </div>
             </div>
@@ -2259,7 +2275,7 @@ export function QuestionPaperManager({
                     </Button>
                     {p.verificationStatus !== 'verified' && (
                       <Button
-                        variant="secondary"
+                        variant="primary"
                         disabled={busy}
                         onClick={async () => {
                           setBusy(true);
@@ -2267,13 +2283,13 @@ export function QuestionPaperManager({
                             await updateAdminQuestionPaper(token, p.id, {
                               ...p,
                               verificationStatus: 'verified',
-                              status: 'verified',
+                              status: 'published',
                             });
-                            onFeedback('Question paper marked as Verified. You can now Publish it.');
+                            onFeedback('Question paper Verified & Published — now LIVE in PYQ Bank!');
                             await onRefresh();
                           } catch (err: unknown) {
                             onFeedback(
-                              err instanceof Error ? err.message : 'Unable to verify question paper.',
+                              err instanceof Error ? err.message : 'Unable to publish question paper.',
                               true
                             );
                           } finally {
@@ -2281,7 +2297,8 @@ export function QuestionPaperManager({
                           }
                         }}
                       >
-                        Verify
+                        <CheckCircle2 className="w-4 h-4" aria-hidden="true" />
+                        <span>Verify &amp; Publish</span>
                       </Button>
                     )}
                     <Button

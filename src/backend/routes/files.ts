@@ -24,8 +24,63 @@ import {
   firestoreListCollection,
   getFirebaseConfig,
 } from '../services/firestoreRest.ts';
+import { recordPdfErrorAlert } from '../services/pdfErrorStore.ts';
+import type { PdfErrorCode, PdfErrorSourceType } from '../../shared/types/pdfErrors.ts';
 
 export const filesRouter = Router();
+
+const ALLOWED_REPORT_CODES = new Set<PdfErrorCode>([
+  'ASSET_NOT_FOUND',
+  'CHUNKS_MISSING',
+  'DRAFT_OR_RESTRICTED',
+  'CLOUDINARY_PDF_BLOCKED',
+  'UPSTREAM_STORAGE_ERROR',
+  'RENDER_OR_CORRUPT_ERROR',
+  'NETWORK_ERROR',
+  'UNKNOWN_ERROR',
+]);
+
+const ALLOWED_SOURCE_TYPES = new Set<PdfErrorSourceType>([
+  'question_paper',
+  'pdf_document',
+  'note',
+  'uploaded_asset',
+  'unknown',
+]);
+
+filesRouter.post('/report-error', (req, res) => {
+  const rawAssetId = typeof req.body?.assetId === 'string' ? req.body.assetId.trim() : '';
+  if (!rawAssetId || rawAssetId.length > 128) {
+    res.status(400).json({ error: 'Valid assetId is required.' });
+    return;
+  }
+  const rawCode = typeof req.body?.code === 'string' ? req.body.code.trim() : 'UNKNOWN_ERROR';
+  const code: PdfErrorCode = ALLOWED_REPORT_CODES.has(rawCode as PdfErrorCode)
+    ? (rawCode as PdfErrorCode)
+    : 'UNKNOWN_ERROR';
+  const rawSource = typeof req.body?.sourceType === 'string' ? req.body.sourceType.trim() : 'unknown';
+  const sourceType: PdfErrorSourceType = ALLOWED_SOURCE_TYPES.has(rawSource as PdfErrorSourceType)
+    ? (rawSource as PdfErrorSourceType)
+    : 'unknown';
+  const message =
+    typeof req.body?.message === 'string' && req.body.message.trim()
+      ? req.body.message.trim().slice(0, 500)
+      : 'Unable to open PDF file.';
+
+  const alert = recordPdfErrorAlert({
+    assetId: rawAssetId,
+    code,
+    message,
+    httpStatus: typeof req.body?.httpStatus === 'number' ? req.body.httpStatus : undefined,
+    sourceType,
+    recordId: typeof req.body?.recordId === 'string' ? req.body.recordId.trim().slice(0, 128) : undefined,
+    title: typeof req.body?.title === 'string' ? req.body.title.trim().slice(0, 240) : undefined,
+    fileName: typeof req.body?.fileName === 'string' ? req.body.fileName.trim().slice(0, 240) : undefined,
+    subjectId: typeof req.body?.subjectId === 'string' ? req.body.subjectId.trim().slice(0, 128) : undefined,
+    reportedBy: 'client',
+  });
+  res.status(202).json({ ok: true, alertId: alert.id });
+});
 
 function safeDispositionFilename(raw: string | undefined, fallback: string): string {
   const cleaned = (raw || fallback).replace(/[\r\n"\\]+/g, '_').trim();
@@ -146,10 +201,18 @@ filesRouter.get('/:assetId', async (req, res) => {
     } catch (lookupErr: unknown) {
       const msg = lookupErr instanceof Error ? lookupErr.message : '';
       if (msg.includes('(403)') || msg.includes('PERMISSION_DENIED')) {
+        const errMsg =
+          'Ye PDF abhi Draft state mein hai (publish sync pending). Admin Panel se "Publish All Linked PDFs" dabayein ya file ko Publish karein.';
+        recordPdfErrorAlert({
+          assetId,
+          code: 'DRAFT_OR_RESTRICTED',
+          message: errMsg,
+          httpStatus: 403,
+          reportedBy: 'server',
+        });
         res.status(403).json({
           code: 'DRAFT_OR_RESTRICTED',
-          error:
-            'Ye PDF abhi Draft state mein hai (publish sync pending). Admin Panel se "Publish All Linked PDFs" dabayein ya file ko Publish karein.',
+          error: errMsg,
         });
         return;
       }
@@ -157,9 +220,17 @@ filesRouter.get('/:assetId', async (req, res) => {
     }
 
     if (!asset) {
+      const errMsg = 'Asset not found. Please verify this PDF is uploaded in File Storage.';
+      recordPdfErrorAlert({
+        assetId,
+        code: 'ASSET_NOT_FOUND',
+        message: errMsg,
+        httpStatus: 404,
+        reportedBy: 'server',
+      });
       res.status(404).json({
         code: 'ASSET_NOT_FOUND',
-        error: 'Asset not found. Please verify this PDF is uploaded in File Storage.',
+        error: errMsg,
       });
       return;
     }
@@ -309,19 +380,63 @@ filesRouter.get('/:assetId', async (req, res) => {
       if (assetChunks.length === 0) {
         if (cloudinaryOutcome?.action === 'unavailable') {
           if (cloudinaryOutcome.blockedByAccountSecurity) {
+            const errMsg =
+              'Cloudinary ne PDF delivery block kar di hai (401). Fix: Cloudinary Console → Settings → Security mein "Allow delivery of PDF and ZIP files" ON karein (10 second ka step), phir Retry dabayein.';
+            recordPdfErrorAlert({
+              assetId,
+              code: 'CLOUDINARY_PDF_BLOCKED',
+              message: errMsg,
+              httpStatus: 502,
+              fileName: asset.fileName,
+              title: asset.title || asset.fileName,
+              boardId: asset.boardId,
+              classLevel: asset.classLevel,
+              subjectId: asset.subjectId,
+              sourceType: 'uploaded_asset',
+              recordId: asset.id,
+              reportedBy: 'server',
+            });
             res.status(502).json({
               code: 'CLOUDINARY_PDF_BLOCKED',
-              error:
-                'Cloudinary ne PDF delivery block kar di hai (401). Fix: Cloudinary Console → Settings → Security mein "Allow delivery of PDF and ZIP files" ON karein (10 second ka step), phir Retry dabayein.',
+              error: errMsg,
             });
             return;
           }
-          res.status(cloudinaryOutcome.lastStatus === 404 ? 404 : 502).json({
-            error: `Unable to stream asset from media storage (${cloudinaryOutcome.lastStatus || 502}).`,
+          const status = cloudinaryOutcome.lastStatus === 404 ? 404 : 502;
+          const errMsg = `Unable to stream asset from media storage (${cloudinaryOutcome.lastStatus || 502}).`;
+          recordPdfErrorAlert({
+            assetId,
+            code: 'UPSTREAM_STORAGE_ERROR',
+            message: errMsg,
+            httpStatus: status,
+            fileName: asset.fileName,
+            title: asset.title || asset.fileName,
+            boardId: asset.boardId,
+            classLevel: asset.classLevel,
+            subjectId: asset.subjectId,
+            sourceType: 'uploaded_asset',
+            recordId: asset.id,
+            reportedBy: 'server',
           });
+          res.status(status).json({ error: errMsg });
           return;
         }
-        res.status(404).json({ error: 'Asset payload chunks not found.' });
+        const errMsg = 'Asset payload chunks not found.';
+        recordPdfErrorAlert({
+          assetId,
+          code: 'CHUNKS_MISSING',
+          message: errMsg,
+          httpStatus: 404,
+          fileName: asset.fileName,
+          title: asset.title || asset.fileName,
+          boardId: asset.boardId,
+          classLevel: asset.classLevel,
+          subjectId: asset.subjectId,
+          sourceType: 'uploaded_asset',
+          recordId: asset.id,
+          reportedBy: 'server',
+        });
+        res.status(404).json({ code: 'CHUNKS_MISSING', error: errMsg });
         return;
       }
 

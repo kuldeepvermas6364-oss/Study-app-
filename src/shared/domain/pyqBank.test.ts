@@ -30,6 +30,8 @@ test('isPyqTaggedEntity flags category matches and keywords', () => {
   assert.equal(isPyqTaggedEntity({ studyCategory: 'pyq' }), true);
   assert.equal(isPyqTaggedEntity({ studyCategory: 'previous_papers' }), true);
   assert.equal(isPyqTaggedEntity({ studyCategory: 'notes', title: 'CBSE 2024 Previous Year Paper' }), true);
+  assert.equal(isPyqTaggedEntity({ title: 'UP Board Class 12 Hindi 2025 301 HA' }), true);
+  assert.equal(isPyqTaggedEntity({ title: 'कक्षा 12 भौतिक विज्ञान प्रश्न पत्र 2025' }), true);
   assert.equal(isPyqTaggedEntity({ studyCategory: 'notes', title: 'Chapter 1 Formulas' }), false);
 });
 

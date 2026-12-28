@@ -123,6 +123,16 @@ import {
 } from '../services/firestoreRest.ts';
 import { registerServerCacheClearer } from '../services/quotaTracker.ts';
 import {
+  deletePdfErrorAlert,
+  enrichPdfErrorMetadata,
+  getPdfErrorAlertById,
+  listPdfErrorAlerts,
+  markPdfHealthScanCompleted,
+  recordPdfErrorAlert,
+  resolveAlertsForAsset,
+  resolvePdfErrorAlert,
+} from '../services/pdfErrorStore.ts';
+import {
   getRichAttemptByIdAsync,
   listRichAttemptsForTestAsync,
   saveRichAttemptEvaluationAsync,
@@ -4086,6 +4096,7 @@ adminRouter.post(
     for (const assetId of linkedIds) {
       try {
         await syncLinkedAssetStatus(assetId, 'published', token);
+        resolveAlertsForAsset(assetId, req.adminContext!.uid, 'Synced via Publish All Linked PDFs');
         updatedCount += 1;
       } catch {
         // Continue syncing remaining linked assets cleanly
@@ -5566,4 +5577,509 @@ adminRouter.delete(
     res.json({ deleted: true, id });
   })
 );
+
+// ---------------------------------------------------------------------------
+// 20. PDF Error Alerts & One-Click Repair Center
+// ---------------------------------------------------------------------------
+
+adminRouter.get(
+  '/pdf-errors',
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const statusParam =
+      req.query.status === 'open' || req.query.status === 'resolved'
+        ? req.query.status
+        : 'all';
+    const shouldScan = req.query.scan === '1' || req.query.scan === 'true';
+
+    let scannedCount = 0;
+    let issuesFound = 0;
+
+    if (shouldScan) {
+      const [assets, pdfDocs, papers, notes] = await Promise.all([
+        firestoreListCollection<UploadedAssetRecord>('uploaded_assets', token).catch(() => []),
+        firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
+        firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
+        firestoreListCollection<StudyNote>('notes', token).catch(() => []),
+      ]);
+
+      const assetMap = new Map<string, UploadedAssetRecord>();
+      for (const a of assets) {
+        assetMap.set(a.id, a);
+        if (a.kind === 'pdf') {
+          enrichPdfErrorMetadata(a.id, {
+            title: a.title || a.fileName,
+            fileName: a.fileName,
+            boardId: a.boardId,
+            classLevel: a.classLevel,
+            subjectId: a.subjectId,
+            sourceType: 'uploaded_asset',
+            recordId: a.id,
+          });
+        }
+      }
+
+      for (const p of papers) {
+        if (!p.pdfAssetId) continue;
+        scannedCount += 1;
+        enrichPdfErrorMetadata(p.pdfAssetId, {
+          sourceType: 'question_paper',
+          recordId: p.id,
+          title: p.title,
+          fileName: p.fileName,
+          boardId: p.boardId,
+          classLevel: p.classLevel,
+          subjectId: p.subjectId,
+        });
+        const asset = assetMap.get(p.pdfAssetId);
+        if (!asset) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: p.pdfAssetId,
+            code: 'ASSET_NOT_FOUND',
+            message: 'Question Paper ki PDF file File Storage mein missing hai.',
+            httpStatus: 404,
+            sourceType: 'question_paper',
+            recordId: p.id,
+            title: p.title,
+            fileName: p.fileName,
+            boardId: p.boardId,
+            classLevel: p.classLevel,
+            subjectId: p.subjectId,
+            reportedBy: 'health_scan',
+          });
+        } else if (
+          p.status === 'published' &&
+          (asset.status !== 'published' || asset.accessLevel === 'authenticated')
+        ) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: p.pdfAssetId,
+            code: 'DRAFT_OR_RESTRICTED',
+            message: 'Question Paper published hai par linked PDF asset Draft/Restricted hai.',
+            httpStatus: 403,
+            sourceType: 'question_paper',
+            recordId: p.id,
+            title: p.title,
+            fileName: p.fileName,
+            boardId: p.boardId,
+            classLevel: p.classLevel,
+            subjectId: p.subjectId,
+            reportedBy: 'health_scan',
+          });
+        } else if (
+          asset.storageProvider === 'firestore_chunked' &&
+          (!asset.chunkCount || asset.chunkCount <= 0)
+        ) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: p.pdfAssetId,
+            code: 'CHUNKS_MISSING',
+            message: 'Linked PDF asset ke data chunks 0 hain (incomplete upload).',
+            httpStatus: 404,
+            sourceType: 'question_paper',
+            recordId: p.id,
+            title: p.title,
+            fileName: p.fileName,
+            boardId: p.boardId,
+            classLevel: p.classLevel,
+            subjectId: p.subjectId,
+            reportedBy: 'health_scan',
+          });
+        }
+      }
+
+      for (const d of pdfDocs) {
+        if (!d.pdfAssetId) continue;
+        scannedCount += 1;
+        enrichPdfErrorMetadata(d.pdfAssetId, {
+          sourceType: 'pdf_document',
+          recordId: d.id,
+          title: d.title,
+          fileName: d.fileName,
+          boardId: d.boardId,
+          classLevel: d.classLevel,
+          subjectId: d.subjectId,
+        });
+        const asset = assetMap.get(d.pdfAssetId);
+        if (!asset) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: d.pdfAssetId,
+            code: 'ASSET_NOT_FOUND',
+            message: 'Study PDF ki file File Storage mein missing hai.',
+            httpStatus: 404,
+            sourceType: 'pdf_document',
+            recordId: d.id,
+            title: d.title,
+            fileName: d.fileName,
+            boardId: d.boardId,
+            classLevel: d.classLevel,
+            subjectId: d.subjectId,
+            reportedBy: 'health_scan',
+          });
+        } else if (
+          d.status === 'published' &&
+          (asset.status !== 'published' || asset.accessLevel === 'authenticated')
+        ) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: d.pdfAssetId,
+            code: 'DRAFT_OR_RESTRICTED',
+            message: 'Study PDF published hai par linked file Draft/Restricted hai.',
+            httpStatus: 403,
+            sourceType: 'pdf_document',
+            recordId: d.id,
+            title: d.title,
+            fileName: d.fileName,
+            boardId: d.boardId,
+            classLevel: d.classLevel,
+            subjectId: d.subjectId,
+            reportedBy: 'health_scan',
+          });
+        } else if (
+          asset.storageProvider === 'firestore_chunked' &&
+          (!asset.chunkCount || asset.chunkCount <= 0)
+        ) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: d.pdfAssetId,
+            code: 'CHUNKS_MISSING',
+            message: 'Study PDF ke data chunks 0 hain (incomplete upload).',
+            httpStatus: 404,
+            sourceType: 'pdf_document',
+            recordId: d.id,
+            title: d.title,
+            fileName: d.fileName,
+            boardId: d.boardId,
+            classLevel: d.classLevel,
+            subjectId: d.subjectId,
+            reportedBy: 'health_scan',
+          });
+        }
+      }
+
+      for (const n of notes) {
+        if (!n.documentAssetId) continue;
+        scannedCount += 1;
+        enrichPdfErrorMetadata(n.documentAssetId, {
+          sourceType: 'note',
+          recordId: n.id,
+          title: n.title,
+          boardId: n.boardId,
+          classLevel: n.classLevel,
+          subjectId: n.subjectId,
+        });
+        const asset = assetMap.get(n.documentAssetId);
+        if (!asset) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: n.documentAssetId,
+            code: 'ASSET_NOT_FOUND',
+            message: 'Study Note ki attached PDF/DOCX file File Storage mein missing hai.',
+            httpStatus: 404,
+            sourceType: 'note',
+            recordId: n.id,
+            title: n.title,
+            boardId: n.boardId,
+            classLevel: n.classLevel,
+            subjectId: n.subjectId,
+            reportedBy: 'health_scan',
+          });
+        } else if (
+          n.status === 'published' &&
+          (asset.status !== 'published' || asset.accessLevel === 'authenticated')
+        ) {
+          issuesFound += 1;
+          recordPdfErrorAlert({
+            assetId: n.documentAssetId,
+            code: 'DRAFT_OR_RESTRICTED',
+            message: 'Study Note published hai par attached file Draft/Restricted hai.',
+            httpStatus: 403,
+            sourceType: 'note',
+            recordId: n.id,
+            title: n.title,
+            boardId: n.boardId,
+            classLevel: n.classLevel,
+            subjectId: n.subjectId,
+            reportedBy: 'health_scan',
+          });
+        }
+      }
+
+      markPdfHealthScanCompleted();
+    }
+
+    const result = listPdfErrorAlerts(statusParam);
+    res.json({
+      ...result,
+      scan: shouldScan ? { scannedCount, issuesFound } : undefined,
+    });
+  })
+);
+
+adminRouter.post(
+  '/pdf-errors/:id/resolve',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const id = req.params.id;
+    const note = typeof req.body?.note === 'string' ? req.body.note.trim() : undefined;
+    const updated = resolvePdfErrorAlert(id, req.adminContext!.uid, note || 'Marked resolved by admin');
+    if (!updated) {
+      res.status(404).json({ error: 'PDF error alert not found.' });
+      return;
+    }
+    res.json({ alert: updated });
+  })
+);
+
+adminRouter.delete(
+  '/pdf-errors/:id',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const deleted = deletePdfErrorAlert(req.params.id);
+    if (!deleted) {
+      res.status(404).json({ error: 'PDF error alert not found.' });
+      return;
+    }
+    res.json({ deleted: true, id: req.params.id });
+  })
+);
+
+adminRouter.post(
+  '/pdf-errors/:id/fix',
+  requireContentWrite,
+  asyncHandler(async (req, res) => {
+    const token = req.adminContext!.bearerToken;
+    const id = req.params.id;
+    const action = typeof req.body?.action === 'string' ? req.body.action : '';
+    const alert = getPdfErrorAlertById(id);
+    if (!alert) {
+      res.status(404).json({ error: 'PDF error alert not found.' });
+      return;
+    }
+
+    if (action === 'publish_sync') {
+      let synced = false;
+      if (isValidEntityId(alert.assetId)) {
+        await syncLinkedAssetStatus(alert.assetId, 'published', token);
+        synced = true;
+      }
+      if (alert.sourceType === 'question_paper' && alert.recordId && isValidEntityId(alert.recordId)) {
+        const paper = await firestoreGetDocument<QuestionPaper>('question_papers', alert.recordId, token);
+        if (paper) {
+          await firestoreCommitDocument({
+            collectionName: 'question_papers',
+            docId: paper.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...paper, verificationStatus: 'verified', status: 'published' },
+          });
+          synced = true;
+        }
+      } else if (alert.sourceType === 'pdf_document' && alert.recordId && isValidEntityId(alert.recordId)) {
+        const doc = await firestoreGetDocument<PdfDocument>('pdf_documents', alert.recordId, token);
+        if (doc) {
+          await firestoreCommitDocument({
+            collectionName: 'pdf_documents',
+            docId: doc.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...doc, verificationStatus: 'verified', status: 'published' },
+          });
+          synced = true;
+        }
+      }
+      const resolved = resolvePdfErrorAlert(id, req.adminContext!.uid, 'Published & synced asset');
+      await logAdminActivity({
+        req,
+        action: 'FIX_PDF_PUBLISH_SYNC',
+        resourceType: alert.sourceType,
+        resourceId: alert.recordId || alert.assetId,
+        summary: `Fixed & published broken PDF "${alert.title || alert.assetId}".`,
+      });
+      res.json({ ok: synced, alert: resolved, message: 'PDF published & synced — ab students khol sakte hain.' });
+      return;
+    }
+
+    if (action === 'replace_asset') {
+      const newAssetId = typeof req.body?.newAssetId === 'string' ? req.body.newAssetId.trim() : '';
+      const newFileName = typeof req.body?.newFileName === 'string' ? req.body.newFileName.trim() : '';
+      if (!isValidEntityId(newAssetId)) {
+        res.status(400).json({ error: 'Valid replacement PDF assetId is required.' });
+        return;
+      }
+
+      await syncLinkedAssetStatus(newAssetId, 'published', token);
+
+      let updatedCount = 0;
+      // Update direct record if known
+      if (alert.sourceType === 'question_paper' && alert.recordId && isValidEntityId(alert.recordId)) {
+        const paper = await firestoreGetDocument<QuestionPaper>('question_papers', alert.recordId, token);
+        if (paper) {
+          await firestoreCommitDocument({
+            collectionName: 'question_papers',
+            docId: paper.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: {
+              ...paper,
+              pdfAssetId: newAssetId,
+              fileName: newFileName || paper.fileName,
+              verificationStatus: 'verified',
+              status: 'published',
+            },
+          });
+          updatedCount += 1;
+        }
+      } else if (alert.sourceType === 'pdf_document' && alert.recordId && isValidEntityId(alert.recordId)) {
+        const doc = await firestoreGetDocument<PdfDocument>('pdf_documents', alert.recordId, token);
+        if (doc) {
+          await firestoreCommitDocument({
+            collectionName: 'pdf_documents',
+            docId: doc.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: {
+              ...doc,
+              pdfAssetId: newAssetId,
+              fileName: newFileName || doc.fileName,
+              verificationStatus: 'verified',
+              status: 'published',
+            },
+          });
+          updatedCount += 1;
+        }
+      } else if (alert.sourceType === 'note' && alert.recordId && isValidEntityId(alert.recordId)) {
+        const note = await firestoreGetDocument<StudyNote>('notes', alert.recordId, token);
+        if (note) {
+          await firestoreCommitDocument({
+            collectionName: 'notes',
+            docId: note.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...note, documentAssetId: newAssetId, status: 'published' },
+          });
+          updatedCount += 1;
+        }
+      }
+
+      // Also scan any other record still pointing to the broken old assetId
+      if (updatedCount === 0 && isValidEntityId(alert.assetId)) {
+        const [papers, docs, notes] = await Promise.all([
+          firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
+          firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
+          firestoreListCollection<StudyNote>('notes', token).catch(() => []),
+        ]);
+        for (const p of papers.filter((x) => x.pdfAssetId === alert.assetId)) {
+          await firestoreCommitDocument({
+            collectionName: 'question_papers',
+            docId: p.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...p, pdfAssetId: newAssetId, fileName: newFileName || p.fileName, verificationStatus: 'verified', status: 'published' },
+          });
+          updatedCount += 1;
+        }
+        for (const d of docs.filter((x) => x.pdfAssetId === alert.assetId)) {
+          await firestoreCommitDocument({
+            collectionName: 'pdf_documents',
+            docId: d.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...d, pdfAssetId: newAssetId, fileName: newFileName || d.fileName, verificationStatus: 'verified', status: 'published' },
+          });
+          updatedCount += 1;
+        }
+        for (const n of notes.filter((x) => x.documentAssetId === alert.assetId)) {
+          await firestoreCommitDocument({
+            collectionName: 'notes',
+            docId: n.id,
+            isCreate: false,
+            includeUpdatedAtServerTime: true,
+            bearerToken: token,
+            data: { ...n, documentAssetId: newAssetId, status: 'published' },
+          });
+          updatedCount += 1;
+        }
+      }
+
+      resolveAlertsForAsset(alert.assetId, req.adminContext!.uid, `Replaced with ${newAssetId}`);
+      await logAdminActivity({
+        req,
+        action: 'FIX_PDF_REPLACE_ASSET',
+        resourceType: alert.sourceType,
+        resourceId: alert.recordId || alert.assetId,
+        summary: `Replaced broken PDF "${alert.title || alert.assetId}" with new asset ${newAssetId}.`,
+      });
+      res.json({
+        ok: true,
+        updatedCount,
+        message: `Nayi PDF successfully replace aur publish ho gayi (${updatedCount} record updated).`,
+      });
+      return;
+    }
+
+    if (action === 'delete_record') {
+      if (!canDeleteRecords(req.adminContext!.role)) {
+        res.status(403).json({ error: 'Only Admin or Super Admin can delete records.' });
+        return;
+      }
+
+      let deletedCount = 0;
+      const [papers, docs, notes] = await Promise.all([
+        firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
+        firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
+        firestoreListCollection<StudyNote>('notes', token).catch(() => []),
+      ]);
+
+      for (const p of papers.filter((x) => x.id === alert.recordId || x.pdfAssetId === alert.assetId)) {
+        await firestoreDeleteDocument('question_papers', p.id, token).catch(() => {});
+        deletedCount += 1;
+      }
+      for (const d of docs.filter((x) => x.id === alert.recordId || x.pdfAssetId === alert.assetId)) {
+        await firestoreDeleteDocument('pdf_documents', d.id, token).catch(() => {});
+        deletedCount += 1;
+      }
+      for (const n of notes.filter((x) => x.id === alert.recordId || x.documentAssetId === alert.assetId)) {
+        await firestoreDeleteDocument('notes', n.id, token).catch(() => {});
+        deletedCount += 1;
+      }
+
+      if (isValidEntityId(alert.assetId)) {
+        const assetDoc = await firestoreGetDocument<UploadedAssetRecord>('uploaded_assets', alert.assetId, token).catch(() => null);
+        if (assetDoc) {
+          await deleteAssetChunks(alert.assetId, token).catch(() => {});
+          await firestoreDeleteDocument('uploaded_assets', alert.assetId, token).catch(() => {});
+          deletedCount += 1;
+        }
+      }
+
+      deletePdfErrorAlert(id);
+      await logAdminActivity({
+        req,
+        action: 'DELETE_BROKEN_PDF',
+        resourceType: alert.sourceType,
+        resourceId: alert.recordId || alert.assetId,
+        summary: `Deleted broken PDF "${alert.title || alert.assetId}" (${deletedCount} Firestore record(s) removed).`,
+      });
+      res.json({
+        ok: true,
+        deletedCount,
+        message: `Broken PDF aur uska record delete ho gaya (${deletedCount} removed).`,
+      });
+      return;
+    }
+
+    res.status(400).json({ error: 'Invalid repair action. Use publish_sync, replace_asset, or delete_record.' });
+  })
+);
+
 
