@@ -16,6 +16,7 @@ import { LandingPage, type WorkspaceNavigationOptions } from './components/views
 import { NormalLearningDashboard } from './components/views/NormalLearningDashboard.tsx';
 import { SeoLandingPage } from './components/views/SeoLandingPage.tsx';
 import { SmartSearchPyqHub } from './components/views/SmartSearchPyqHub.tsx';
+import { StaticTrustPages } from './components/views/StaticTrustPages.tsx';
 import { useAuth } from './context/AuthContext.tsx';
 import { findSeoLandingPageByPath } from './shared/domain/seoLandingPages.ts';
 import {
@@ -90,13 +91,18 @@ const BUILT_IN_ORIENTATION_TRACKS: AudioTrackDescriptor[] = [
 ];
 
 function getInitialViewFromLocation(): AppViewRoute {
-  const path = window.location.pathname.toLowerCase();
+  const raw = window.location.pathname.toLowerCase();
+  const path = raw.length > 1 && raw.endsWith('/') ? raw.slice(0, -1) : raw;
   if (path === '/normal') return 'normal';
+  if (path === '/about') return 'about';
+  if (path === '/contact') return 'contact';
+  if (path === '/privacy-policy') return 'privacy-policy';
+  if (path === '/disclaimer') return 'disclaimer';
   if (findSeoLandingPageByPath(path)) return 'seo-landing';
   if (path === '/search' || path.startsWith('/up-board/')) return 'search';
   if (path === '/pyq') return 'pyq';
   if (path === '/audio') return 'audio';
-  if (path === '/admin-login') return 'admin-login';
+  if (path === '/admin-portal') return 'admin-login';
   if (path === '/admin') return 'admin';
   return 'landing';
 }
@@ -699,7 +705,7 @@ export default function App() {
     coordinatedSpeechBridge.stopAll();
     setAudioState((prev) => stopAudio(prev));
     setCurrentView(view);
-    const nextPath = view === 'landing' ? '/' : view === 'seo-landing' ? activePathname : `/${view}`;
+    const nextPath = view === 'seo-landing' ? activePathname : getRoutePath(view);
     if (window.location.pathname !== nextPath) {
       window.history.pushState(null, '', nextPath);
       setActivePathname(nextPath);
@@ -707,11 +713,15 @@ export default function App() {
     const labelMap: Record<AppViewRoute, string> = {
       landing: 'Overview landing page',
       normal: 'Study Hub dashboard',
-      search: 'UP Board Smart Search',
-      pyq: 'UP Board PYQ Bank',
-      'seo-landing': 'UP Board Papers & Model Papers page',
+      search: 'Board Exam Smart Search',
+      pyq: 'Board Exam PYQ Bank',
+      'seo-landing': 'Board Papers and Model Papers page',
+      about: 'About VidyaSetu',
+      contact: 'Contact Us',
+      'privacy-policy': 'Privacy Policy',
+      disclaimer: 'Educational Disclaimer',
       audio: 'Audio Learning Mode dashboard',
-      'admin-login': 'Admin Login page',
+      'admin-login': 'Admin Portal sign-in',
       admin: 'Admin Panel workspace',
     };
     announce(`Navigated to ${labelMap[view]}.`, 'navigation');
@@ -729,17 +739,30 @@ export default function App() {
 
       const normalized = targetPath.startsWith('/') ? targetPath : `/${targetPath}`;
       const pathOnly = normalized.split('?')[0].split('#')[0];
+      const lowerPath = pathOnly.length > 1 && pathOnly.endsWith('/') ? pathOnly.slice(0, -1).toLowerCase() : pathOnly.toLowerCase();
       if (window.location.pathname + window.location.search !== normalized) {
         window.history.pushState(null, '', normalized);
       }
       setActivePathname(pathOnly);
-      if (findSeoLandingPageByPath(pathOnly)) {
+      if (lowerPath === '/about') {
+        setCurrentView('about');
+      } else if (lowerPath === '/contact') {
+        setCurrentView('contact');
+      } else if (lowerPath === '/privacy-policy') {
+        setCurrentView('privacy-policy');
+      } else if (lowerPath === '/disclaimer') {
+        setCurrentView('disclaimer');
+      } else if (lowerPath === '/admin-portal') {
+        setCurrentView('admin-login');
+      } else if (lowerPath === '/admin') {
+        setCurrentView('admin');
+      } else if (findSeoLandingPageByPath(pathOnly)) {
         setCurrentView('seo-landing');
-      } else if (pathOnly === '/search' || pathOnly.startsWith('/up-board/')) {
+      } else if (lowerPath === '/search' || lowerPath.startsWith('/up-board/')) {
         setCurrentView('search');
-      } else if (pathOnly === '/pyq') {
+      } else if (lowerPath === '/pyq') {
         setCurrentView('pyq');
-      } else if (pathOnly === '/normal') {
+      } else if (lowerPath === '/normal') {
         setCurrentView('normal');
       } else {
         setCurrentView('landing');
@@ -798,7 +821,13 @@ export default function App() {
 
   const adSurface = {
     currentView: (
-      currentView === 'search' || currentView === 'pyq' || currentView === 'seo-landing'
+      currentView === 'search' ||
+      currentView === 'pyq' ||
+      currentView === 'seo-landing' ||
+      currentView === 'about' ||
+      currentView === 'contact' ||
+      currentView === 'privacy-policy' ||
+      currentView === 'disclaimer'
         ? 'normal'
         : currentView
     ) as 'landing' | 'normal' | 'audio' | 'admin-login' | 'admin',
@@ -862,7 +891,6 @@ export default function App() {
         {currentView === 'landing' && (
           <LandingPage
             highContrast={prefs.highContrastBorders}
-            isVerifiedAdmin={Boolean(adminProfile)}
             selectedClass={selectedClass}
             selectedBoardId={selectedBoardId}
             selectedStreamId={selectedStreamId}
@@ -981,6 +1009,12 @@ export default function App() {
             onExamRunningChange={setIsExamRunning}
           />
         )}
+        {(currentView === 'about' ||
+          currentView === 'contact' ||
+          currentView === 'privacy-policy' ||
+          currentView === 'disclaimer') && (
+          <StaticTrustPages page={currentView} onNavigatePath={handleNavigatePath} />
+        )}
         {currentView === 'admin-login' && (
           <AdminAuthGate
             highContrast={prefs.highContrastBorders}
@@ -1022,7 +1056,7 @@ export default function App() {
       <footer className="border-t border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-950 py-6 mt-8 pb-28 sm:pb-24">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 flex flex-wrap items-center justify-between gap-4 text-xs text-slate-600 dark:text-slate-400">
           <p>
-            VidyaSetu · Accessible Smart Education Platform for Class 10 &amp; Class 12
+            VidyaSetu · Free Smart Education Portal for Class 10 &amp; Class 12 Board Exams
           </p>
           <div className="flex flex-wrap items-center gap-4">
             <PWAInstallButton compact />
@@ -1055,19 +1089,48 @@ export default function App() {
               Smart Search
             </a>
             <a
-              href={getRoutePath(adminProfile ? 'admin' : 'admin-login')}
-              rel="nofollow"
-              onClick={(e) => handleAnchorNavigate(e, adminProfile ? 'admin' : 'admin-login')}
-              className="font-medium text-blue-700 dark:text-blue-400 hover:underline cursor-pointer"
+              href={getRoutePath('about')}
+              onClick={(e) => handleAnchorNavigate(e, 'about')}
+              className="hover:underline cursor-pointer font-medium text-slate-700 dark:text-slate-300"
             >
-              {adminProfile ? 'Admin Panel' : 'Admin Login'}
+              About Us
+            </a>
+            <a
+              href={getRoutePath('contact')}
+              onClick={(e) => handleAnchorNavigate(e, 'contact')}
+              className="hover:underline cursor-pointer font-medium text-slate-700 dark:text-slate-300"
+            >
+              Contact Us
+            </a>
+            <a
+              href={getRoutePath('privacy-policy')}
+              onClick={(e) => handleAnchorNavigate(e, 'privacy-policy')}
+              className="hover:underline cursor-pointer font-medium text-slate-700 dark:text-slate-300"
+            >
+              Privacy Policy
+            </a>
+            <a
+              href={getRoutePath('disclaimer')}
+              onClick={(e) => handleAnchorNavigate(e, 'disclaimer')}
+              className="hover:underline cursor-pointer font-medium text-slate-700 dark:text-slate-300"
+            >
+              Disclaimer
             </a>
           </div>
         </div>
       </footer>
 
       {/* Unified Bottom App Navigation Bar */}
-      {(currentView === 'landing' || currentView === 'normal' || currentView === 'search' || currentView === 'pyq' || currentView === 'seo-landing' || currentView === 'audio') && (
+      {(currentView === 'landing' ||
+        currentView === 'normal' ||
+        currentView === 'search' ||
+        currentView === 'pyq' ||
+        currentView === 'seo-landing' ||
+        currentView === 'about' ||
+        currentView === 'contact' ||
+        currentView === 'privacy-policy' ||
+        currentView === 'disclaimer' ||
+        currentView === 'audio') && (
         <>
           <nav
             aria-label="Main bottom navigation"

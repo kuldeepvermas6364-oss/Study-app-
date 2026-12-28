@@ -1,16 +1,16 @@
 /**
- * Trending Non-Brand UP Board SEO Landing Pages Registry
- *
- * Single source of truth shared by:
- * - Client router & dedicated SeoLandingPage component
- * - Server HTML meta/JSON-LD injector (dev & prod Express + Vite build prerender)
- * - Dynamic XML sitemap (/sitemap.xml) & internal link directory
- *
- * Every page targets real high-volume Hindi / English / Hinglish UP Board search
- * queries so students find the site on Google WITHOUT typing the brand name.
+ * Multi-Board SEO Landing Pages Registry & Dynamic Resolver
+ * Targets #1 rankings for UP Board, CBSE, BSEB, MPBSE Class 10 & 12 PYQs,
+ * Model Papers, and Chapter-Wise Notes without requiring brand search queries.
  */
 
-import { DEFAULT_OG_IMAGE_ALT, DEFAULT_OG_IMAGE_URL, SITE_NAME, SITE_ORIGIN } from './seo.ts';
+import {
+  DEFAULT_OG_IMAGE_ALT,
+  DEFAULT_OG_IMAGE_URL,
+  getStaticPageSeoByPath,
+  SITE_NAME,
+  SITE_ORIGIN,
+} from './seo.ts';
 
 export interface SeoLandingFaq {
   question: string;
@@ -21,19 +21,23 @@ export interface SeoLandingPageSpec {
   path: string;
   navLabel: string;
   shortTag: string;
-  /** Keyword-first title (<= 65 chars) — target query comes FIRST, brand optional at end */
+  /** Keyword-first title (<= 68 chars) — target query comes FIRST, brand at end */
   title: string;
-  /** Concise compelling description (120–160 chars) */
+  /** Concise compelling description (115–165 chars) */
   description: string;
   h1: string;
   hindiSubtitle: string;
   introParagraph: string;
   keywords: string[];
+  boardName?: string;
   classLevel?: 10 | 12;
   subject?: string;
   year?: number;
   category?: string;
   language?: string;
+  paperSetsLabel?: string;
+  examPatternOverview?: string;
+  preparationTips?: string[];
   searchQuery: string;
   priority: '0.95' | '0.9' | '0.85';
   changefreq: 'daily' | 'weekly';
@@ -41,7 +45,409 @@ export interface SeoLandingPageSpec {
   relatedPaths: string[];
 }
 
-export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
+function buildDefaultExamPattern(spec: SeoLandingPageSpec): string {
+  const board = spec.boardName || 'UP Board (UPMSP)';
+  const cls = spec.classLevel ? `Class ${spec.classLevel}` : 'Class 10 & Class 12';
+  const sub = spec.subject || 'Core Board Subjects';
+  if (board.includes('CBSE')) {
+    return `${board} ${cls} ${sub} board papers follow a structured competency-based assessment format featuring Section A (MCQs & Assertion-Reasoning), Section B (Very Short Answers), Section C (Short Answers), Section D (Long Answers), and Section E (Case-Study / Source-Based questions) under a 3-hour exam window with 15 minutes reading time.`;
+  }
+  if (spec.classLevel === 10) {
+    return `${board} Class 10 ${sub} question papers carry a 70-mark written theory exam plus 30-mark internal/practical assessment (100 marks total). Part A consists of 20 OMR objective multiple-choice questions (1 mark each), while Part B tests descriptive short-answer, numerical/grammar, and long-answer questions across a 3 hour 15 minute schedule.`;
+  }
+  return `${board} ${cls} ${sub} board exams typically evaluate students out of 100 marks (100 marks theory for Hindi, Maths & Humanities; 70 marks written theory + 30 marks practical for Physics, Chemistry & Biology) over 3 hours 15 minutes, combining objective MCQs, very-short/short answers, and high-weightage long questions.`;
+}
+
+function buildDefaultPrepTips(spec: SeoLandingPageSpec): string[] {
+  const cls = spec.classLevel ? `Class ${spec.classLevel}` : 'Class 10 & 12';
+  const sub = spec.subject || 'each subject';
+  const board = spec.boardName || 'UP Board';
+  return [
+    `Solve at least 3–5 sets of ${board} ${cls} ${sub} previous year papers in a timed 3-hour session to build speed and handwriting clarity.`,
+    `Complete the 20-mark objective / OMR section within the first 25 minutes by verifying NCERT definitions, formulas, and grammar rules carefully.`,
+    `Highlight recurring high-weightage chapters, derivations, diagrams, or essay topics that appear consistently across 2023–2026 sets.`,
+    `Write clean step-by-step answers with underlined headings, SI units, and labeled diagrams to maximize step-marking credit.`,
+  ];
+}
+
+function buildContextualFaqs(spec: SeoLandingPageSpec): SeoLandingFaq[] {
+  const board = spec.boardName || 'UP Board';
+  const cls = spec.classLevel ? `Class ${spec.classLevel}` : 'Class 10 and Class 12';
+  const sub = spec.subject ? `${spec.subject} ` : '';
+  const yr = spec.year ? `${spec.year} ` : '';
+  const lang = spec.language || 'Hindi & English Medium';
+  const baseFaqs: SeoLandingFaq[] = [...spec.faqs];
+
+  const fallbackPool: SeoLandingFaq[] = [
+    {
+      question: `How can I read or download ${board} ${cls} ${sub}${yr}question papers PDF on mobile?`,
+      answer: `Click "Open PDF" beside any published ${board} ${cls} ${sub}paper above to view it immediately in our fast mobile reader with pinch-zoom, page swipe, and dark mode. To download PDF files for offline revision, sign in with a free student account.`,
+    },
+    {
+      question: `Are ${board} ${cls} ${sub}previous year papers free for ${lang} students?`,
+      answer: `Yes. Reading notes, previous year papers, and model papers online on VidyaSetu is completely free for ${lang} students with zero paid subscriptions.`,
+    },
+    {
+      question: `What is the exam duration and marking scheme for ${board} ${cls} ${sub}papers?`,
+      answer: buildDefaultExamPattern(spec),
+    },
+    {
+      question: `Do questions repeat from ${board} past 5-year papers and model papers?`,
+      answer: `Yes. Analysing ${board} ${cls} ${sub}papers from the last 5 years shows strong repetition of core NCERT concepts, numerical templates, essays, and diagram-based long questions.`,
+    },
+    {
+      question: `What if a specific ${board} ${yr}paper set is not listed yet?`,
+      answer: `Only genuine verified PDFs uploaded to our library are displayed here—never broken links or dummy files. Try broadening your search in Smart Search or check back shortly as new set codes are published.`,
+    },
+  ];
+
+  for (const candidate of fallbackPool) {
+    if (baseFaqs.length >= 5) break;
+    const dup = baseFaqs.some(
+      (f) => f.question.toLowerCase().slice(0, 28) === candidate.question.toLowerCase().slice(0, 28)
+    );
+    if (!dup) {
+      baseFaqs.push(candidate);
+    }
+  }
+  return baseFaqs.slice(0, 5);
+}
+
+function enrichSpec(spec: SeoLandingPageSpec): SeoLandingPageSpec {
+  const boardName =
+    spec.boardName ??
+    (spec.path.includes('cbse')
+      ? 'CBSE'
+      : spec.path.includes('bseb')
+      ? 'Bihar Board (BSEB)'
+      : spec.path.includes('mpbse')
+      ? 'MP Board (MPBSE)'
+      : 'UP Board (UPMSP)');
+  const paperSetsLabel =
+    spec.paperSetsLabel ??
+    (spec.subject === 'Hindi'
+      ? 'All Sets (301 / 801 Series)'
+      : spec.category === 'Model Paper'
+      ? 'Official Pattern & Practice Sets'
+      : 'Multiple Set Codes (All Regions)');
+
+  const withDefaults: SeoLandingPageSpec = {
+    ...spec,
+    boardName,
+    paperSetsLabel,
+  };
+  return {
+    ...withDefaults,
+    examPatternOverview: spec.examPatternOverview ?? buildDefaultExamPattern(withDefaults),
+    preparationTips: spec.preparationTips ?? buildDefaultPrepTips(withDefaults),
+    faqs: buildContextualFaqs(withDefaults),
+  };
+}
+
+const RAW_SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
+  // === EXPLICITLY REQUESTED NESTED CANONICAL ROUTES ===
+  {
+    path: '/pyq/up-board-class-12-hindi-2026',
+    navLabel: 'UP Class 12 Hindi PYQ 2026',
+    shortTag: 'Class 12 · 2026',
+    title: 'UP Board Class 12 Hindi PYQ 2026 Question Paper PDF | VidyaSetu',
+    description:
+      'Download UP Board Class 12 Hindi Previous Year Question Paper 2026 PDF sets (Samanya & Sahityik Hindi, 301 series) with exam pattern & tips.',
+    h1: 'UP Board Class 12 Hindi Previous Year Question Paper 2026 PDF Download',
+    hindiSubtitle: 'यूपी बोर्ड कक्षा 12 सामान्य एवं साहित्यिक हिंदी प्रश्न पत्र 2026 पीडीएफ',
+    introParagraph:
+      'Access authentic UP Board Class 12 Samanya Hindi and Sahityik Hindi 2026 question papers (301 series sets). Review gadya-padya vyakhya, jivan parichay, nibandh, Sanskrit section, and grammar questions in our fast mobile PDF reader.',
+    keywords: [
+      'UP Board Class 12 Hindi Previous Year Question Paper 2026 PDF Download',
+      'UP Board Class 12 Hindi Paper 2026',
+      'Class 12 Samanya Hindi 301 series 2026',
+      'कक्षा 12 हिंदी प्रश्न पत्र 2026 पीडीएफ',
+    ],
+    boardName: 'UP Board (UPMSP)',
+    classLevel: 12,
+    subject: 'Hindi',
+    year: 2026,
+    category: 'PYQ',
+    language: 'Hindi',
+    paperSetsLabel: '301 Series (All Sets)',
+    searchQuery: 'Class 12 Hindi 2026',
+    priority: '0.95',
+    changefreq: 'daily',
+    faqs: [
+      {
+        question: 'Which UP Board Class 12 Hindi 2026 paper codes are covered here?',
+        answer:
+          'All published 301-series Samanya Hindi and Sahityik Hindi 2026 sets (including 301 BF, 301 BC, 301 HA, and more as verified PDFs go live) are listed below.',
+      },
+      {
+        question: 'Does the 2026 Class 12 Hindi paper include both Samanya and Sahityik Hindi?',
+        answer:
+          'Yes. Science and Commerce students typically appear for Samanya Hindi (100 marks) while Humanities students appear for Sahityik Hindi; filter via Smart Search for your exact code.',
+      },
+    ],
+    relatedPaths: [
+      '/up-board-class-12-hindi-pyq-2025',
+      '/pyq/up-board-class-10-science-2026',
+      '/model-paper/up-board-2026',
+      '/up-board-pyq-2026-hindi-medium',
+    ],
+  },
+  {
+    path: '/pyq/up-board-class-10-science-2026',
+    navLabel: 'UP Class 10 Science PYQ 2026',
+    shortTag: 'Class 10 · 2026',
+    title: 'UP Board Class 10 Science PYQ 2026 Question Paper PDF | VidyaSetu',
+    description:
+      'Download UP Board Class 10 Science (विज्ञान) 2026 previous year question paper PDF with OMR 20 MCQs, numericals, diagrams & study notes.',
+    h1: 'UP Board Class 10 Science Previous Year Question Paper 2026 PDF Download',
+    hindiSubtitle: 'यूपी बोर्ड कक्षा 10 विज्ञान प्रश्न पत्र 2026 पीडीएफ डाउनलोड (हिंदी माध्यम)',
+    introParagraph:
+      'Prepare UP Board High School Class 10 Science (Physics, Chemistry & Biology) using real 2026 previous year question papers, 20-mark OMR objective practice, ray diagrams, and balanced chemical reaction questions.',
+    keywords: [
+      'UP Board Class 10 Science Previous Year Question Paper 2026 PDF Download',
+      'UP Board Class 10 Vigyan Paper 2026',
+      'Class 10 Science 824 series UPMSP',
+      'कक्षा 10 विज्ञान प्रश्न पत्र 2026 पीडीएफ',
+    ],
+    boardName: 'UP Board (UPMSP)',
+    classLevel: 10,
+    subject: 'Science',
+    year: 2026,
+    category: 'PYQ',
+    language: 'Hindi',
+    paperSetsLabel: '824 Series (All Sets)',
+    searchQuery: 'Class 10 Science 2026',
+    priority: '0.95',
+    changefreq: 'daily',
+    faqs: [
+      {
+        question: 'How many OMR objective questions come in UP Board Class 10 Science 2026?',
+        answer:
+          'Part A features 20 objective multiple-choice questions worth 1 mark each (7 Physics, 6 Chemistry, 7 Biology) answered on the OMR sheet, while Part B carries 50 descriptive marks.',
+      },
+      {
+        question: 'Which Class 10 Science chapters have highest weightage in UP Board?',
+        answer:
+          'Light Reflection & Refraction, Electricity, Chemical Reactions, Metals & Non-Metals, Carbon Compounds, Life Processes, and Heredity regularly carry major board weightage.',
+      },
+    ],
+    relatedPaths: [
+      '/up-board-class-10-science-pyq-hindi-medium',
+      '/pyq/up-board-class-12-hindi-2026',
+      '/model-paper/up-board-2026',
+      '/up-board-class-10-math-pyq-hindi-medium',
+    ],
+  },
+  {
+    path: '/model-paper/up-board-2026',
+    navLabel: 'UP Board Model Paper 2026',
+    shortTag: 'Model Paper 2026',
+    title: 'UP Board Model Paper 2026 Class 10 & 12 PDF Download | VidyaSetu',
+    description:
+      'Practice latest UP Board Model Paper 2026 Class 10 & 12 PDF in Hindi & English Medium based on UPMSP blueprint, sample questions & tips.',
+    h1: 'UP Board Model Paper 2026 Class 10 & 12 PDF Download (Latest Pattern)',
+    hindiSubtitle: 'यूपी बोर्ड मॉडल पेपर 2026 कक्षा 10 एवं 12 पीडीएफ डाउनलोड (यूपीएमएसपी पैटर्न)',
+    introParagraph:
+      'Download and read UP Board 2026 Model Papers for High School (Class 10) and Intermediate (Class 12) designed around the latest UPMSP blueprint, chapter-wise weightage, OMR MCQs, and solved descriptive patterns.',
+    keywords: [
+      'UP Board Model Paper 2026 PDF Download',
+      'UPMSP Model Paper 2026 Class 10 12',
+      'UP Board Sample Paper 2026 Hindi Medium',
+      'यूपी बोर्ड मॉडल पेपर 2026 पीडीएफ डाउनलोड',
+    ],
+    boardName: 'UP Board (UPMSP)',
+    year: 2026,
+    category: 'Model Paper',
+    language: 'Hindi & English',
+    paperSetsLabel: 'Class 10 & 12 Subject Sets',
+    searchQuery: 'Model Paper 2026',
+    priority: '0.95',
+    changefreq: 'daily',
+    faqs: [
+      {
+        question: 'Are UP Board 2026 Model Papers helpful for final board preparation?',
+        answer:
+          'Yes. Model papers follow the exact section layout, word-limit rules, and mark split used in UPMSP board examinations so students practice real exam pacing.',
+      },
+    ],
+    relatedPaths: [
+      '/up-board-model-paper-2026-pdf',
+      '/up-board-model-paper-2027',
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/up-board-class-10-science-2026',
+    ],
+  },
+  // === MULTI-BOARD (CBSE, BSEB, MPBSE) HIGH-INTENT PAGES ===
+  {
+    path: '/pyq/cbse-class-12-physics-2026',
+    navLabel: 'CBSE 12th Physics PYQ 2026',
+    shortTag: 'CBSE Class 12',
+    title: 'CBSE Class 12 Physics PYQ 2026 Question Paper PDF | VidyaSetu',
+    description:
+      'Download CBSE Class 12 Physics 2026 previous year question paper PDF with competency questions, case studies, derivations & NCERT revision.',
+    h1: 'CBSE Class 12 Physics Previous Year Question Paper 2026 PDF Download',
+    hindiSubtitle: 'सीबीएसई कक्षा 12 भौतिक विज्ञान प्रश्न पत्र 2026 पीडीएफ',
+    introParagraph:
+      'Practice CBSE Class 12 Physics 2026 board papers featuring assertion-reasoning MCQs, numericals from Electrostatics, Magnetism & Optics, semiconductor circuits, and case-study questions.',
+    keywords: [
+      'CBSE Class 12 Physics Question Paper 2026 PDF',
+      'CBSE Class 12 Physics PYQ solved',
+      'CBSE Physics sample paper 2026',
+    ],
+    boardName: 'CBSE',
+    classLevel: 12,
+    subject: 'Physics',
+    year: 2026,
+    category: 'PYQ',
+    language: 'English & Hindi',
+    paperSetsLabel: 'Sets 1, 2 & 3 (55 Series)',
+    searchQuery: 'CBSE Class 12 Physics',
+    priority: '0.9',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/cbse-class-10-science-2026',
+      '/model-paper/cbse-2026',
+      '/up-board-class-12-physics-pyq-hindi-medium',
+      '/pyq/up-board-class-12-hindi-2026',
+    ],
+  },
+  {
+    path: '/pyq/cbse-class-10-science-2026',
+    navLabel: 'CBSE 10th Science PYQ 2026',
+    shortTag: 'CBSE Class 10',
+    title: 'CBSE Class 10 Science PYQ 2026 Question Paper PDF | VidyaSetu',
+    description:
+      'Access CBSE Class 10 Science 2026 previous year question paper PDF with competency MCQs, case-based sections & NCERT solutions free.',
+    h1: 'CBSE Class 10 Science Previous Year Question Paper 2026 PDF Download',
+    hindiSubtitle: 'सीबीएसई कक्षा 10 विज्ञान प्रश्न पत्र 2026 पीडीएफ',
+    introParagraph:
+      'Prepare CBSE Class 10 Science with past board question papers covering chemical equations, acids & bases, optics numericals, magnetic field diagrams, and NCERT exemplar concepts.',
+    keywords: [
+      'CBSE Class 10 Science Question Paper 2026 PDF',
+      'CBSE Class 10 Science PYQ',
+      'NCERT Class 10 Science board paper',
+    ],
+    boardName: 'CBSE',
+    classLevel: 10,
+    subject: 'Science',
+    year: 2026,
+    category: 'PYQ',
+    language: 'English & Hindi',
+    paperSetsLabel: 'Sets 1, 2 & 3 (31 Series)',
+    searchQuery: 'CBSE Class 10 Science',
+    priority: '0.9',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/cbse-class-12-physics-2026',
+      '/model-paper/cbse-2026',
+      '/pyq/up-board-class-10-science-2026',
+      '/pyq/mpbse-class-10-science-2026',
+    ],
+  },
+  {
+    path: '/model-paper/cbse-2026',
+    navLabel: 'CBSE Sample Paper 2026',
+    shortTag: 'CBSE 2026',
+    title: 'CBSE Sample & Model Paper 2026 Class 10 & 12 PDF | VidyaSetu',
+    description:
+      'Practice CBSE Class 10 & 12 Sample Question Paper 2026 PDFs, marking scheme blueprints, case studies, and NCERT revision notes free.',
+    h1: 'CBSE Sample & Model Paper 2026 Class 10 & 12 PDF Download',
+    hindiSubtitle: 'सीबीएसई सैंपल व मॉडल पेपर 2026 कक्षा 10 एवं 12 पीडीएफ',
+    introParagraph:
+      'Review CBSE Class 10 and Class 12 sample papers structured around 50% competency-based questions, assertion-reasoning MCQs, and structured NCERT numericals.',
+    keywords: [
+      'CBSE Sample Paper 2026 PDF Class 10 12',
+      'CBSE Model Paper 2026',
+      'CBSE board pattern practice paper',
+    ],
+    boardName: 'CBSE',
+    year: 2026,
+    category: 'Model Paper',
+    language: 'English & Hindi',
+    paperSetsLabel: 'Class 10 & 12 Sample Sets',
+    searchQuery: 'CBSE Model Paper 2026',
+    priority: '0.9',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/cbse-class-12-physics-2026',
+      '/pyq/cbse-class-10-science-2026',
+      '/model-paper/up-board-2026',
+      '/pyq/bseb-class-12-hindi-2026',
+    ],
+  },
+  {
+    path: '/pyq/bseb-class-12-hindi-2026',
+    navLabel: 'BSEB 12th Hindi PYQ 2026',
+    shortTag: 'Bihar Board',
+    title: 'Bihar Board Class 12 Hindi PYQ 2026 Paper PDF | VidyaSetu',
+    description:
+      'Read Bihar Board (BSEB) Class 12 Hindi 2026 previous year question paper PDF with objective OMR practice, essays & grammar notes.',
+    h1: 'BSEB Bihar Board Class 12 Hindi Previous Year Paper 2026 PDF Download',
+    hindiSubtitle: 'बिहार बोर्ड कक्षा 12 हिंदी प्रश्न पत्र 2026 पीडीएफ',
+    introParagraph:
+      'Browse Bihar School Examination Board (BSEB) Inter Class 12 Hindi question papers featuring 100 objective MCQs (attempt 50) plus subjective essays, letters, and textbook explanations.',
+    keywords: [
+      'Bihar Board Class 12 Hindi Question Paper 2026',
+      'BSEB 12th Hindi PYQ PDF',
+      'बिहार बोर्ड कक्षा 12 हिंदी पेपर',
+    ],
+    boardName: 'Bihar Board (BSEB)',
+    classLevel: 12,
+    subject: 'Hindi',
+    year: 2026,
+    category: 'PYQ',
+    language: 'Hindi',
+    paperSetsLabel: 'Set A–J Objective + Subjective',
+    searchQuery: 'Bihar Board Class 12 Hindi',
+    priority: '0.85',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/mpbse-class-10-science-2026',
+      '/model-paper/up-board-2026',
+      '/up-board-question-bank-hindi-medium',
+    ],
+  },
+  {
+    path: '/pyq/mpbse-class-10-science-2026',
+    navLabel: 'MPBSE 10th Science PYQ 2026',
+    shortTag: 'MP Board',
+    title: 'MP Board Class 10 Science PYQ 2026 Paper PDF | VidyaSetu',
+    description:
+      'Download MP Board (MPBSE) Class 10 Science 2026 previous year question paper PDF, objective fill-in-the-blanks & NCERT solutions free.',
+    h1: 'MPBSE MP Board Class 10 Science Previous Year Question Paper 2026 PDF',
+    hindiSubtitle: 'एमपी बोर्ड कक्षा 10 विज्ञान प्रश्न पत्र 2026 पीडीएफ',
+    introParagraph:
+      'Study Madhya Pradesh Board (MPBSE) Class 10 Science previous year papers including objective match-the-following/true-false questions and Hindi/English medium NCERT answers.',
+    keywords: [
+      'MP Board Class 10 Science Question Paper 2026',
+      'MPBSE 10th Science PYQ PDF',
+      'एमपी बोर्ड कक्षा 10 विज्ञान पेपर',
+    ],
+    boardName: 'MP Board (MPBSE)',
+    classLevel: 10,
+    subject: 'Science',
+    year: 2026,
+    category: 'PYQ',
+    language: 'Hindi & English',
+    paperSetsLabel: 'Sets A, B, C & D',
+    searchQuery: 'MP Board Class 10 Science',
+    priority: '0.85',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/up-board-class-10-science-2026',
+      '/pyq/cbse-class-10-science-2026',
+      '/pyq/bseb-class-12-hindi-2026',
+      '/model-paper/up-board-2026',
+    ],
+  },
+
+  // === EXISTING UP BOARD TRENDING SLUGS (PRESERVED FOR FULL BACKWARD COMPATIBILITY) ===
   {
     path: '/pyq-2025-up-board-hindi-medium',
     navLabel: 'PYQ 2025 Hindi Medium',
@@ -88,7 +494,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       '/up-board-pyq-2026-hindi-medium',
       '/up-board-class-12-hindi-pyq-2025',
       '/up-board-last-5-years-question-paper-pdf',
-      '/up-board-model-paper-2026-pdf',
+      '/model-paper/up-board-2026',
     ],
   },
   {
@@ -128,10 +534,10 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-class-12-hindi-pyq-2026',
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/up-board-class-10-science-2026',
       '/pyq-2025-up-board-hindi-medium',
-      '/up-board-model-paper-2026-pdf',
-      '/up-board-vvi-important-questions-2026',
+      '/model-paper/up-board-2026',
     ],
   },
   {
@@ -172,9 +578,9 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
+      '/model-paper/up-board-2026',
       '/up-board-model-paper-2027',
       '/upmsp-model-paper-class-10-12',
-      '/up-board-class-10-hindi-model-paper',
       '/up-board-vvi-important-questions-2026',
     ],
   },
@@ -210,7 +616,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-model-paper-2026-pdf',
+      '/model-paper/up-board-2026',
       '/up-board-last-5-years-question-paper-pdf',
       '/up-board-pyq-2026-hindi-medium',
       '/up-board-question-bank-hindi-medium',
@@ -254,8 +660,8 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
+      '/pyq/up-board-class-12-hindi-2026',
       '/up-board-class-12-hindi-pyq-2025',
-      '/up-board-pyq-2026-hindi-medium',
       '/up-board-class-12-physics-pyq-hindi-medium',
       '/up-board-class-12-chemistry-pyq-hindi-medium',
     ],
@@ -292,7 +698,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-class-12-hindi-pyq-2026',
+      '/pyq/up-board-class-12-hindi-2026',
       '/pyq-2025-up-board-hindi-medium',
       '/up-board-last-5-years-question-paper-pdf',
       '/up-board-class-10-hindi-model-paper',
@@ -333,7 +739,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       '/up-board-class-12-chemistry-pyq-hindi-medium',
       '/up-board-class-12-math-pyq-hindi-medium',
       '/up-board-class-12-biology-pyq-hindi-medium',
-      '/up-board-vvi-important-questions-2026',
+      '/pyq/cbse-class-12-physics-2026',
     ],
   },
   {
@@ -443,7 +849,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
     relatedPaths: [
       '/up-board-class-12-chemistry-pyq-hindi-medium',
       '/up-board-class-12-physics-pyq-hindi-medium',
-      '/up-board-class-12-hindi-pyq-2026',
+      '/pyq/up-board-class-12-hindi-2026',
       '/up-board-vvi-important-questions-2026',
     ],
   },
@@ -478,10 +884,10 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
+      '/pyq/up-board-class-10-science-2026',
       '/up-board-class-10-math-pyq-hindi-medium',
       '/up-board-class-10-hindi-model-paper',
       '/up-board-class-10-social-science-pyq',
-      '/upmsp-model-paper-class-10-12',
     ],
   },
   {
@@ -511,11 +917,11 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       {
         question: 'How to score 90+ in UP Board Class 10 Maths?',
         answer:
-          'Practice NCERT examples, Trigonometry identities, and the last 5 years of UP Board papers under timed exam conditions to avoid silly calculation mistakes.',
+          'Practice NCERT examples, Trigonometry identities, and the last 5 years of UP Board papers under timed exam conditions to avoid calculation mistakes.',
       },
     ],
     relatedPaths: [
-      '/up-board-class-10-science-pyq-hindi-medium',
+      '/pyq/up-board-class-10-science-2026',
       '/up-board-class-10-hindi-model-paper',
       '/up-board-class-10-social-science-pyq',
       '/up-board-last-5-years-question-paper-pdf',
@@ -552,9 +958,9 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-class-10-science-pyq-hindi-medium',
+      '/pyq/up-board-class-10-science-2026',
       '/up-board-class-10-math-pyq-hindi-medium',
-      '/up-board-class-12-hindi-pyq-2026',
+      '/pyq/up-board-class-12-hindi-2026',
       '/upmsp-model-paper-class-10-12',
     ],
   },
@@ -589,7 +995,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-class-10-science-pyq-hindi-medium',
+      '/pyq/up-board-class-10-science-2026',
       '/up-board-class-10-hindi-model-paper',
       '/up-board-class-10-math-pyq-hindi-medium',
       '/up-board-question-bank-hindi-medium',
@@ -662,7 +1068,7 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
     ],
     relatedPaths: [
       '/up-board-pyq-2026-hindi-medium',
-      '/up-board-model-paper-2026-pdf',
+      '/model-paper/up-board-2026',
       '/up-board-question-bank-hindi-medium',
       '/up-board-last-5-years-question-paper-pdf',
     ],
@@ -733,17 +1139,131 @@ export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
       },
     ],
     relatedPaths: [
-      '/up-board-model-paper-2026-pdf',
+      '/model-paper/up-board-2026',
       '/up-board-model-paper-2027',
-      '/up-board-pyq-2026-hindi-medium',
-      '/pyq-2025-up-board-hindi-medium',
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/up-board-class-10-science-2026',
     ],
   },
 ];
 
+export const SEO_LANDING_PAGES: SeoLandingPageSpec[] = RAW_SEO_LANDING_PAGES.map(enrichSpec);
+
 const LANDING_PAGE_BY_PATH = new Map<string, SeoLandingPageSpec>(
   SEO_LANDING_PAGES.map((p) => [p.path.toLowerCase(), p])
 );
+
+const BOARD_SLUG_MAP: Record<string, { code: string; full: string }> = {
+  'up-board': { code: 'UP Board', full: 'UP Board (UPMSP)' },
+  upmsp: { code: 'UP Board', full: 'UP Board (UPMSP)' },
+  cbse: { code: 'CBSE', full: 'CBSE' },
+  bseb: { code: 'Bihar Board', full: 'Bihar Board (BSEB)' },
+  'bihar-board': { code: 'Bihar Board', full: 'Bihar Board (BSEB)' },
+  mpbse: { code: 'MP Board', full: 'MP Board (MPBSE)' },
+  'mp-board': { code: 'MP Board', full: 'MP Board (MPBSE)' },
+};
+
+function titleCaseSlugPart(raw: string): string {
+  return raw
+    .split('-')
+    .filter(Boolean)
+    .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+    .join(' ');
+}
+
+/**
+ * Dynamically resolves any valid crawlable route like:
+ * - /pyq/up-board-class-12-physics-2025
+ * - /model-paper/cbse-class-10-maths-2026
+ * - /notes/bseb-class-12-chemistry
+ */
+export function resolveDynamicSeoLandingPage(normalizedPath: string): SeoLandingPageSpec | null {
+  const match = normalizedPath.match(/^\/(pyq|model-paper|notes)\/([a-z0-9-]+)$/);
+  if (!match) return null;
+
+  const routeKind = match[1];
+  const slug = match[2];
+
+  let boardSlug = 'up-board';
+  let remainder = slug;
+  for (const key of Object.keys(BOARD_SLUG_MAP)) {
+    if (slug === key || slug.startsWith(`${key}-`)) {
+      boardSlug = key;
+      remainder = slug.slice(key.length).replace(/^-/, '');
+      break;
+    }
+  }
+  const boardInfo = BOARD_SLUG_MAP[boardSlug] ?? BOARD_SLUG_MAP['up-board'];
+
+  const yearMatch = remainder.match(/(?:^|-)(202\d)$/);
+  const year = yearMatch ? Number(yearMatch[1]) : undefined;
+  if (yearMatch) {
+    remainder = remainder.replace(/(?:^|-)202\d$/, '').replace(/^-/, '');
+  }
+
+  const classMatch = remainder.match(/^class-(10|12)(?:-(.+))?$/);
+  const classLevel: 10 | 12 | undefined = classMatch
+    ? (Number(classMatch[1]) as 10 | 12)
+    : undefined;
+  const rawSubject = classMatch ? (classMatch[2] || '') : remainder;
+  const subject = rawSubject && rawSubject !== 'all' ? titleCaseSlugPart(rawSubject) : undefined;
+
+  if (!classLevel && !subject && !year) {
+    return null;
+  }
+
+  const typeLabel =
+    routeKind === 'model-paper'
+      ? 'Model Paper'
+      : routeKind === 'notes'
+      ? 'Notes & Study Material'
+      : 'Previous Year Question Paper';
+  const shortTypeLabel =
+    routeKind === 'model-paper' ? 'Model Paper' : routeKind === 'notes' ? 'Notes' : 'PYQ';
+
+  const clsPart = classLevel ? `Class ${classLevel} ` : 'Class 10 & 12 ';
+  const subPart = subject ? `${subject} ` : '';
+  const yrPart = year ? `${year} ` : '';
+
+  const rawTitle = `${boardInfo.code} ${clsPart}${subPart}${shortTypeLabel} ${yrPart}PDF | VidyaSetu`;
+  const title = rawTitle.length <= 68 ? rawTitle : `${boardInfo.code} ${clsPart}${subPart}${shortTypeLabel} ${yrPart}| VidyaSetu`.slice(0, 68);
+  const h1 = `${boardInfo.code} ${clsPart}${subPart}${typeLabel} ${yrPart}PDF Download`.replace(/\s+/g, ' ').trim();
+  const description = `Download ${boardInfo.code} ${clsPart}${subPart}${typeLabel} ${yrPart}PDF free. Read online with fast mobile viewer, exam pattern & 5 FAQs on VidyaSetu.`
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  return enrichSpec({
+    path: normalizedPath,
+    navLabel: `${boardInfo.code} ${classLevel ? `${classLevel}th ` : ''}${subject || shortTypeLabel}${year ? ` ${year}` : ''}`.trim(),
+    shortTag: `${boardInfo.code}${year ? ` · ${year}` : ''}`,
+    title,
+    description,
+    h1,
+    hindiSubtitle: `${boardInfo.code} ${classLevel ? `कक्षा ${classLevel}` : 'कक्षा 10 व 12'} ${subject ?? ''} ${shortTypeLabel} ${yrPart}पीडीएफ डाउनलोड`.replace(/\s+/g, ' ').trim(),
+    introParagraph: `Read and practice ${boardInfo.full} ${clsPart}${subPart}${typeLabel.toLowerCase()} ${yrPart}resources online with our fast mobile PDF reader, marking breakdown, and preparation strategy.`,
+    keywords: [
+      `${boardInfo.code} ${clsPart}${subPart}${typeLabel} ${yrPart}PDF`.trim(),
+      `${boardInfo.code} ${clsPart}${subPart}question paper`.trim(),
+      'NCERT study material',
+    ],
+    boardName: boardInfo.full,
+    classLevel,
+    subject,
+    year,
+    category: routeKind === 'model-paper' ? 'Model Paper' : routeKind === 'notes' ? 'Notes' : 'PYQ',
+    language: boardSlug.startsWith('up') || boardSlug.startsWith('bseb') ? 'Hindi & English' : 'English & Hindi',
+    searchQuery: `${boardInfo.code} ${classLevel ? `Class ${classLevel} ` : ''}${subject ?? ''} ${year ?? ''}`.trim(),
+    priority: '0.85',
+    changefreq: 'weekly',
+    faqs: [],
+    relatedPaths: [
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/up-board-class-10-science-2026',
+      '/model-paper/up-board-2026',
+      '/pyq/cbse-class-12-physics-2026',
+    ],
+  });
+}
 
 export function normalizeLandingPath(pathname: string): string {
   const clean = pathname.split('?')[0].split('#')[0].trim().toLowerCase();
@@ -754,11 +1274,16 @@ export function normalizeLandingPath(pathname: string): string {
 }
 
 export function findSeoLandingPageByPath(pathname: string): SeoLandingPageSpec | null {
-  return LANDING_PAGE_BY_PATH.get(normalizeLandingPath(pathname)) ?? null;
+  const normalized = normalizeLandingPath(pathname);
+  return LANDING_PAGE_BY_PATH.get(normalized) ?? resolveDynamicSeoLandingPage(normalized);
 }
 
 export function buildLandingPageJsonLd(page: SeoLandingPageSpec): Record<string, unknown> {
   const url = `${SITE_ORIGIN}${page.path}`;
+  const boardOrgName = page.boardName || 'UP Board (UPMSP)';
+  const eduLevel = page.classLevel === 10 ? 'Class 10 (High School)' : page.classLevel === 12 ? 'Class 12 (Intermediate)' : 'Class 10 & Class 12';
+  const sectionLabel = page.path.startsWith('/model-paper/') ? 'Model Paper' : page.path.startsWith('/notes/') ? 'Study Notes' : 'Previous Year Question Paper';
+
   return {
     '@context': 'https://schema.org',
     '@graph': [
@@ -780,9 +1305,41 @@ export function buildLandingPageJsonLd(page: SeoLandingPageSpec): Record<string,
         },
       },
       {
+        '@type': 'Article',
+        headline: page.h1,
+        description: page.description,
+        mainEntityOfPage: url,
+        articleSection: `${boardOrgName} ${eduLevel} ${sectionLabel}`,
+        inLanguage: ['hi-IN', 'en-IN'],
+        author: {
+          '@type': 'Organization',
+          name: SITE_NAME,
+          url: SITE_ORIGIN,
+        },
+        publisher: {
+          '@type': 'Organization',
+          name: SITE_NAME,
+          url: SITE_ORIGIN,
+          logo: {
+            '@type': 'ImageObject',
+            url: DEFAULT_OG_IMAGE_URL,
+          },
+        },
+        about: {
+          '@type': 'EducationalOccupationalCredential',
+          name: `${boardOrgName} ${eduLevel} Board Examination`,
+          credentialCategory: page.classLevel === 10 ? 'Secondary School Certificate' : 'Higher Secondary Certificate',
+          educationalLevel: eduLevel,
+          recognizedBy: {
+            '@type': 'Organization',
+            name: boardOrgName,
+          },
+        },
+      },
+      {
         '@type': 'BreadcrumbList',
         itemListElement: [
-          { '@type': 'ListItem', position: 1, name: 'UP Board Study Hub', item: `${SITE_ORIGIN}/` },
+          { '@type': 'ListItem', position: 1, name: 'VidyaSetu Study Hub', item: `${SITE_ORIGIN}/` },
           { '@type': 'ListItem', position: 2, name: page.navLabel, item: url },
         ],
       },
@@ -822,25 +1379,41 @@ function escapeHtmlText(value: string): string {
 
 /**
  * Injects route-specific <title>, <meta>, canonical URL, OpenGraph, Twitter Card,
- * JSON-LD structured data, and crawlable <noscript> HTML into the SPA index.html.
+ * JSON-LD structured data, and crawlable <noscript> HTML into the SPA index.html
+ * for both dynamic study pages and static trust pages (/about, /contact, /privacy-policy, /disclaimer).
  */
 export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
+  const staticMeta = getStaticPageSeoByPath(pathname);
   const page = findSeoLandingPageByPath(pathname);
-  if (!page) return baseHtml;
 
-  const url = `${SITE_ORIGIN}${page.path}`;
-  const jsonLd = JSON.stringify(buildLandingPageJsonLd(page)).replace(/</g, '\\u003c');
-  const keywordsStr = page.keywords.join(', ');
+  if (!page && !staticMeta) return baseHtml;
+
+  const title = page ? page.title : staticMeta!.title;
+  const description = page ? page.description : staticMeta!.description;
+  const keywordsStr = page ? page.keywords.join(', ') : staticMeta!.keywords;
+  const url = page ? `${SITE_ORIGIN}${page.path}` : staticMeta!.canonicalUrl;
+  const jsonLdObj = page
+    ? buildLandingPageJsonLd(page)
+    : {
+        '@context': 'https://schema.org',
+        '@type':
+          staticMeta!.route === 'about'
+            ? 'AboutPage'
+            : staticMeta!.route === 'contact'
+            ? 'ContactPage'
+            : 'WebPage',
+        name: staticMeta!.title,
+        description: staticMeta!.description,
+        url: staticMeta!.canonicalUrl,
+      };
+  const jsonLd = JSON.stringify(jsonLdObj).replace(/</g, '\\u003c');
 
   let out = baseHtml;
 
-  // Title
-  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlText(page.title)}</title>`);
-
-  // Replace common head tags cleanly
+  out = out.replace(/<title>[\s\S]*?<\/title>/i, `<title>${escapeHtmlText(title)}</title>`);
   out = out.replace(
     /<meta\s+name="description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="description" content="${escapeHtmlAttr(page.description)}" />`
+    `<meta name="description" content="${escapeHtmlAttr(description)}" />`
   );
   out = out.replace(
     /<meta\s+name="keywords"\s+content="[^"]*"\s*\/?>/i,
@@ -856,11 +1429,11 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
   );
   out = out.replace(
     /<meta\s+property="og:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:title" content="${escapeHtmlAttr(page.title)}" />`
+    `<meta property="og:title" content="${escapeHtmlAttr(title)}" />`
   );
   out = out.replace(
     /<meta\s+property="og:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta property="og:description" content="${escapeHtmlAttr(page.description)}" />`
+    `<meta property="og:description" content="${escapeHtmlAttr(description)}" />`
   );
   out = out.replace(
     /<meta\s+property="og:image"\s+content="[^"]*"\s*\/?>/i,
@@ -872,54 +1445,76 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
   );
   out = out.replace(
     /<meta\s+name="twitter:title"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:title" content="${escapeHtmlAttr(page.title)}" />`
+    `<meta name="twitter:title" content="${escapeHtmlAttr(title)}" />`
   );
   out = out.replace(
     /<meta\s+name="twitter:description"\s+content="[^"]*"\s*\/?>/i,
-    `<meta name="twitter:description" content="${escapeHtmlAttr(page.description)}" />`
+    `<meta name="twitter:description" content="${escapeHtmlAttr(description)}" />`
   );
-
-  // Replace JSON-LD block
   out = out.replace(
     /<script\s+type="application\/ld\+json">[\s\S]*?<\/script>/i,
     `<script type="application/ld+json">${jsonLd}</script>`
   );
 
-  // Build crawlable <noscript> HTML with real H1, intro, FAQs, and internal links
-  const relatedLinksHtml = page.relatedPaths
-    .map((p) => {
-      const target = findSeoLandingPageByPath(p);
-      if (!target) return '';
-      return `<li><a href="${escapeHtmlAttr(target.path)}">${escapeHtmlText(target.h1)}</a></li>`;
-    })
-    .filter(Boolean)
-    .join('\n          ');
+  if (page) {
+    const relatedLinksHtml = page.relatedPaths
+      .map((p) => {
+        const target = findSeoLandingPageByPath(p);
+        if (!target) return '';
+        return `<li><a href="${escapeHtmlAttr(target.path)}">${escapeHtmlText(target.h1)}</a></li>`;
+      })
+      .filter(Boolean)
+      .join('\n          ');
 
-  const faqsHtml = page.faqs
-    .map(
-      (faq) =>
-        `<h3>${escapeHtmlText(faq.question)}</h3><p>${escapeHtmlText(faq.answer)}</p>`
-    )
-    .join('\n        ');
+    const faqsHtml = page.faqs
+      .map(
+        (faq) =>
+          `<h3>${escapeHtmlText(faq.question)}</h3><p>${escapeHtmlText(faq.answer)}</p>`
+      )
+      .join('\n        ');
 
-  const noscriptBlock = `<noscript>
+    const noscriptBlock = `<noscript>
       <main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
         <h1>${escapeHtmlText(page.h1)}</h1>
         <p>${escapeHtmlText(page.hindiSubtitle)}</p>
         <p>${escapeHtmlText(page.introParagraph)}</p>
+        ${page.examPatternOverview ? `<section><h2>Exam Pattern Overview</h2><p>${escapeHtmlText(page.examPatternOverview)}</p></section>` : ''}
         ${faqsHtml ? `<section><h2>Frequently Asked Questions</h2>\n        ${faqsHtml}</section>` : ''}
-        <nav aria-label="Related UP Board pages">
-          <h2>Related UP Board Papers &amp; Notes</h2>
+        <nav aria-label="Related Study Pages">
+          <h2>Related Question Papers &amp; Model Papers</h2>
           <ul>
           ${relatedLinksHtml}
-          <li><a href="/search">Search All UP Board Papers &amp; Notes</a></li>
-          <li><a href="/pyq">UP Board PYQ Bank</a></li>
+          <li><a href="/search">Search All Board Papers &amp; Notes</a></li>
+          <li><a href="/pyq">PYQ Bank</a></li>
+          <li><a href="/about">About VidyaSetu</a></li>
+          <li><a href="/privacy-policy">Privacy Policy</a></li>
+          <li><a href="/disclaimer">Disclaimer</a></li>
           </ul>
         </nav>
       </main>
     </noscript>`;
 
-  out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, noscriptBlock);
+    out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, noscriptBlock);
+  } else if (staticMeta) {
+    const noscriptBlock = `<noscript>
+      <main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+        <h1>${escapeHtmlText(staticMeta.title)}</h1>
+        <p>${escapeHtmlText(staticMeta.description)}</p>
+        <nav aria-label="VidyaSetu Pages">
+          <ul>
+            <li><a href="/">Home</a></li>
+            <li><a href="/pyq/up-board-class-12-hindi-2026">UP Board Class 12 Hindi 2026</a></li>
+            <li><a href="/pyq/up-board-class-10-science-2026">UP Board Class 10 Science 2026</a></li>
+            <li><a href="/about">About</a></li>
+            <li><a href="/contact">Contact</a></li>
+            <li><a href="/privacy-policy">Privacy Policy</a></li>
+            <li><a href="/disclaimer">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </main>
+    </noscript>`;
+    out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, noscriptBlock);
+  }
 
   return out;
 }

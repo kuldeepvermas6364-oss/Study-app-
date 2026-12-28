@@ -11,6 +11,7 @@ import path from 'path';
 import { createApiApp } from './src/backend/app.ts';
 import { startAiAdminSchedulerLoop } from './src/backend/services/aiAdminScheduler.ts';
 import { startAdsterraAutoSyncScheduler } from './src/backend/services/adsterraService.ts';
+import { getStaticPageSeoByPath } from './src/shared/domain/seo.ts';
 import {
   findSeoLandingPageByPath,
   injectSeoIntoHtml,
@@ -59,14 +60,16 @@ async function startServer() {
       appType: 'spa',
     });
 
-    // Inject unique non-brand SEO HTML metadata for landing page routes in dev too
+    // Inject unique non-brand SEO HTML metadata for landing & trust routes in dev too
     app.use(async (req, res, next) => {
       if (req.method !== 'GET' || req.path.startsWith('/api/') || req.path.includes('.')) {
         next();
         return;
       }
-      const seoPage = findSeoLandingPageByPath(req.path);
-      if (!seoPage) {
+      const hasRouteSeo = Boolean(
+        findSeoLandingPageByPath(req.path) || getStaticPageSeoByPath(req.path)
+      );
+      if (!hasRouteSeo) {
         next();
         return;
       }
@@ -91,8 +94,10 @@ async function startServer() {
         res.status(404).send('Build output not found. Run npm run build first.');
         return;
       }
-      const seoPage = findSeoLandingPageByPath(req.path);
-      if (seoPage) {
+      const hasRouteSeo = Boolean(
+        findSeoLandingPageByPath(req.path) || getStaticPageSeoByPath(req.path)
+      );
+      if (hasRouteSeo) {
         const rawHtml = fs.readFileSync(indexFile, 'utf-8');
         res
           .status(200)

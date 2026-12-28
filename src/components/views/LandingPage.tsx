@@ -5,7 +5,6 @@ import {
   Calendar,
   CheckCircle2,
   Clock,
-  Lock,
   MessageSquare,
   Pencil,
   Plus,
@@ -21,7 +20,6 @@ import {
   createStudentStudyPlan,
   fetchBoards,
   fetchCurriculumContent,
-  fetchPlatformHealth,
   fetchPublicExamAlerts,
   fetchStreams,
   fetchStudentDashboard,
@@ -30,7 +28,6 @@ import {
   fetchStudentTestAttempts,
   updateStudentStudyPlan,
   type CurriculumContentResponse,
-  type PlatformHealthResponse,
 } from '../../services/apiClient.ts';
 import {
   computeHomeProgressSummary,
@@ -60,7 +57,6 @@ export interface WorkspaceNavigationOptions {
 
 interface LandingPageProps {
   highContrast: boolean;
-  isVerifiedAdmin?: boolean;
   selectedClass: ClassLevel;
   selectedBoardId: string;
   selectedStreamId: string;
@@ -84,7 +80,6 @@ const MOTIVATIONAL_QUOTES: readonly string[] = [
 
 export function LandingPage({
   highContrast,
-  isVerifiedAdmin,
   selectedClass,
   selectedBoardId,
   selectedStreamId,
@@ -140,9 +135,6 @@ export function LandingPage({
   const [unreadNotificationsCount, setUnreadNotificationsCount] = useState(0);
   const [loadingStudentData, setLoadingStudentData] = useState(false);
 
-  const [health, setHealth] = useState<PlatformHealthResponse | null>(null);
-  const [healthError, setHealthError] = useState<string | null>(null);
-
   // Interactive modals (Search & Study Reminders / Class Switcher)
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
@@ -162,18 +154,6 @@ export function LandingPage({
         if (active) setBoards(res.boards);
       })
       .catch(() => {});
-    fetchPlatformHealth()
-      .then((res) => {
-        if (active) {
-          setHealth(res);
-          setHealthError(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (active) {
-          setHealthError(err instanceof Error ? err.message : 'Backend unavailable');
-        }
-      });
     fetchPublicExamAlerts()
       .then((res) => {
         if (active) setPublicExamAlerts(res.alerts);
@@ -1233,10 +1213,10 @@ export function LandingPage({
           </div>
         </section>
 
-        {/* 7. CLEAN PLATFORM QUICK ACCESS & ADMIN PORTAL STRIP (Uncluttered Secondary Access) */}
+        {/* 7. CLEAN STUDENT QUICK ACCESS STRIP */}
         <section
-          aria-label="5-Year PYQ Explorer, Admin Portal & Backend Status"
-          className={`rounded-2xl bg-white/90 dark:bg-slate-900/90 p-4 space-y-3 ${highContrastCardBorder}`}
+          aria-label="Quick Study Actions"
+          className={`rounded-2xl bg-white/90 dark:bg-slate-900/90 p-4 ${highContrastCardBorder}`}
         >
           <div className="flex flex-wrap items-center justify-between gap-3">
             <div className="flex flex-wrap items-center gap-2">
@@ -1266,53 +1246,15 @@ export function LandingPage({
                 <span>Daily Coins &amp; Rewards</span>
               </button>
             </div>
-
             <button
               type="button"
-              onClick={() => onNavigate(isVerifiedAdmin ? 'admin' : 'admin-login')}
+              onClick={() => onNavigate('pyq')}
               className="min-h-10 px-4 py-2 rounded-xl border border-slate-300 dark:border-slate-700 hover:bg-slate-100 dark:hover:bg-slate-800 text-slate-900 dark:text-slate-100 text-xs font-bold inline-flex items-center gap-1.5 cursor-pointer"
             >
-              <Lock className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
-              <span>{isVerifiedAdmin ? 'Open Admin Panel' : 'Admin Login'}</span>
+              <span>Browse All PYQ Banks</span>
+              <ArrowRight className="w-3.5 h-3.5 text-blue-700 dark:text-blue-400" aria-hidden="true" />
             </button>
           </div>
-
-          <details className="text-xs text-slate-600 dark:text-slate-300 border-t border-slate-200/80 dark:border-slate-800 pt-2.5">
-            <summary className="cursor-pointer font-medium hover:text-slate-900 dark:hover:text-slate-100 select-none">
-              Backend &amp; Accessibility Readiness ({health ? `${health.services.filter((s) => s.connected).length}/${health.services.length} services connected` : 'checking...'})
-            </summary>
-            <div className="mt-2.5 overflow-x-auto">
-              {healthError && (
-                <p role="alert" className="text-red-700 dark:text-red-400">
-                  Backend status unavailable: {healthError}
-                </p>
-              )}
-              {health && (
-                <table className="w-full text-left border-collapse text-xs">
-                  <thead>
-                    <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
-                      <th className="py-1.5 pr-3">Service</th>
-                      <th className="py-1.5 pr-3">Status</th>
-                      <th className="py-1.5">Notes</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {health.services.map((svc) => (
-                      <tr key={svc.key} className="border-b border-slate-100 dark:border-slate-800/70 last:border-b-0">
-                        <td className="py-1.5 pr-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
-                          {svc.name}
-                        </td>
-                        <td className="py-1.5 pr-3 font-mono whitespace-nowrap">
-                          {svc.connected ? 'Connected' : 'Pending'}
-                        </td>
-                        <td className="py-1.5">{svc.notes}</td>
-                      </tr>
-                    ))}
-                  </tbody>
-                </table>
-              )}
-            </div>
-          </details>
         </section>
 
         {/* Bottom Home Feed Responsive Banner (320x50 mobile / 468x60 tablet / 728x90 desktop) */}

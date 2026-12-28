@@ -10,10 +10,15 @@ import {
   PlusCircle,
   RefreshCw,
   ScrollText,
+  Server,
   Users,
 } from 'lucide-react';
-import { useState } from 'react';
-import { executeIntegrationActionApi } from '../../services/apiClient.ts';
+import { useEffect, useState } from 'react';
+import {
+  executeIntegrationActionApi,
+  fetchPlatformHealth,
+  type PlatformHealthResponse,
+} from '../../services/apiClient.ts';
 import type { AdminDashboardStats } from '../../shared/types/academic.ts';
 import { Button } from '../design-system/Button.tsx';
 import { SurfacePanel } from '../design-system/Card.tsx';
@@ -41,6 +46,27 @@ export function AdminOverviewSection({
 }) {
   const [confirmSheetsOpen, setConfirmSheetsOpen] = useState(false);
   const [exportingSheets, setExportingSheets] = useState(false);
+  const [health, setHealth] = useState<PlatformHealthResponse | null>(null);
+  const [healthError, setHealthError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    fetchPlatformHealth()
+      .then((res) => {
+        if (active) {
+          setHealth(res);
+          setHealthError(null);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setHealthError(err instanceof Error ? err.message : 'Backend unavailable');
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
 
   const handleExportSheets = async () => {
     if (!token) return;
@@ -229,6 +255,56 @@ export function AdminOverviewSection({
             ))}
           </div>
         )}
+      </SurfacePanel>
+
+      {/* Backend & Accessibility Readiness (Admin Only) */}
+      <SurfacePanel highContrast={highContrast} className="space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Server className="w-4 h-4 text-blue-700 dark:text-blue-400" aria-hidden="true" />
+            <h2 className="font-display text-base font-semibold text-slate-900 dark:text-slate-100">
+              Backend &amp; Accessibility Readiness (
+              {health
+                ? `${health.services.filter((s) => s.connected).length}/${health.services.length} services connected`
+                : 'checking...'}
+              )
+            </h2>
+          </div>
+        </div>
+        <div className="overflow-x-auto">
+          {healthError && (
+            <p role="alert" className="text-xs text-red-700 dark:text-red-400">
+              Backend status unavailable: {healthError}
+            </p>
+          )}
+          {health && (
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="border-b border-slate-200 dark:border-slate-800 text-slate-500 dark:text-slate-400">
+                  <th className="py-1.5 pr-3">Service</th>
+                  <th className="py-1.5 pr-3">Status</th>
+                  <th className="py-1.5">Notes</th>
+                </tr>
+              </thead>
+              <tbody>
+                {health.services.map((svc) => (
+                  <tr
+                    key={svc.key}
+                    className="border-b border-slate-100 dark:border-slate-800/70 last:border-b-0"
+                  >
+                    <td className="py-2 pr-3 font-medium text-slate-900 dark:text-slate-100 whitespace-nowrap">
+                      {svc.name}
+                    </td>
+                    <td className="py-2 pr-3 font-mono whitespace-nowrap">
+                      {svc.connected ? 'Connected' : 'Pending'}
+                    </td>
+                    <td className="py-2 text-slate-600 dark:text-slate-300">{svc.notes}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
       </SurfacePanel>
     </div>
   );

@@ -10,6 +10,10 @@ export type AppViewRoute =
   | 'search'
   | 'pyq'
   | 'seo-landing'
+  | 'about'
+  | 'contact'
+  | 'privacy-policy'
+  | 'disclaimer'
   | 'audio'
   | 'admin-login'
   | 'admin';
@@ -39,16 +43,11 @@ export function TopBar({
 }: TopBarProps) {
   const [menuOpen, setMenuOpen] = useState(false);
 
-  const adminTarget: SeoRouteKey = isVerifiedAdmin ? 'admin' : 'admin-login';
   const navItems: Array<{ id: SeoRouteKey; label: string; isActiveCheck: (v: AppViewRoute) => boolean }> = [
     { id: 'landing', label: 'Overview', isActiveCheck: (v) => v === 'landing' },
     { id: 'normal', label: 'Study Hub', isActiveCheck: (v) => v === 'normal' },
-    { id: 'search', label: 'PYQ & Search', isActiveCheck: (v) => v === 'search' || v === 'pyq' || v === 'seo-landing' },
-    {
-      id: adminTarget,
-      label: isVerifiedAdmin ? 'Admin Panel' : 'Admin Login',
-      isActiveCheck: (v) => v === 'admin' || v === 'admin-login',
-    },
+    { id: 'pyq', label: 'PYQ Bank', isActiveCheck: (v) => v === 'pyq' || v === 'seo-landing' },
+    { id: 'search', label: 'Smart Search', isActiveCheck: (v) => v === 'search' },
   ];
 
   const handleLinkClick = (event: MouseEvent<HTMLAnchorElement>, view: AppViewRoute) => {
@@ -59,12 +58,7 @@ export function TopBar({
   };
 
   const modeSwitchTarget: AppViewRoute = currentView === 'normal' ? 'search' : 'normal';
-  const modeSwitchLabel =
-    currentView === 'normal'
-      ? 'Search PYQs'
-      : currentView === 'search' || currentView === 'pyq'
-      ? 'Open Study Hub'
-      : 'Open Study Hub';
+  const modeSwitchLabel = currentView === 'normal' ? 'Search PYQs' : 'Open Study Hub';
   const modeSwitchClass =
     currentView === 'normal'
       ? 'bg-teal-700 text-white hover:bg-teal-800 dark:bg-teal-400 dark:text-slate-950 dark:hover:bg-teal-300'
@@ -82,16 +76,14 @@ export function TopBar({
           VidyaSetu
         </a>
 
-        {/* Zone 2: Concise single-line crawlable navigation links */}
+        {/* Zone 2: Concise single-line crawlable navigation links (Zero public admin login links) */}
         <nav aria-label="Primary navigation" className="hidden md:flex items-center gap-7">
           {navItems.map((item) => {
             const isActive = item.isActiveCheck(currentView);
-            const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
             return (
               <a
                 key={item.label}
                 href={getRoutePath(item.id)}
-                rel={isAdminEntry ? 'nofollow' : undefined}
                 onClick={(e) => handleLinkClick(e, item.id)}
                 aria-current={isActive ? 'page' : undefined}
                 className={`text-sm font-medium whitespace-nowrap shrink-0 py-2 border-b-2 transition-colors cursor-pointer ${
@@ -140,12 +132,10 @@ export function TopBar({
           <div className="space-y-1.5">
             {navItems.map((item) => {
               const isActive = item.isActiveCheck(currentView);
-              const isAdminEntry = item.id === 'admin' || item.id === 'admin-login';
               return (
                 <a
                   key={item.label}
                   href={getRoutePath(item.id)}
-                  rel={isAdminEntry ? 'nofollow' : undefined}
                   onClick={(e) => handleLinkClick(e, item.id)}
                   aria-current={isActive ? 'page' : undefined}
                   className={`w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 ${
@@ -154,11 +144,39 @@ export function TopBar({
                       : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
                   }`}
                 >
-                  {isAdminEntry && <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />}
                   <span>{item.label}</span>
                 </a>
               );
             })}
+            <a
+              href={getRoutePath('about')}
+              onClick={(e) => handleLinkClick(e, 'about')}
+              className="w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800"
+            >
+              <span>About VidyaSetu</span>
+            </a>
+            <a
+              href={getRoutePath('contact')}
+              onClick={(e) => handleLinkClick(e, 'contact')}
+              className="w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800"
+            >
+              <span>Contact Us</span>
+            </a>
+            {isVerifiedAdmin && (
+              <a
+                href={getRoutePath('admin')}
+                rel="nofollow"
+                onClick={(e) => handleLinkClick(e, 'admin')}
+                className={`w-full text-left min-h-11 px-4 py-2.5 rounded-lg text-sm font-medium transition-colors cursor-pointer flex items-center gap-2 ${
+                  currentView === 'admin'
+                    ? 'bg-blue-700 text-white dark:bg-blue-500 dark:text-slate-950 font-semibold'
+                    : 'text-slate-800 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border border-slate-200 dark:border-slate-800'
+                }`}
+              >
+                <Lock className="w-4 h-4 shrink-0" aria-hidden="true" />
+                <span>Admin Panel</span>
+              </a>
+            )}
           </div>
 
           <div className="border-t border-slate-200 dark:border-slate-800 pt-3">

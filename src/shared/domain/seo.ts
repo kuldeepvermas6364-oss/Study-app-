@@ -3,6 +3,10 @@ export type SeoRouteKey =
   | 'normal'
   | 'search'
   | 'pyq'
+  | 'about'
+  | 'contact'
+  | 'privacy-policy'
+  | 'disclaimer'
   | 'audio'
   | 'admin-login'
   | 'admin';
@@ -11,11 +15,24 @@ export const SITE_ORIGIN = 'https://study-app-ten-alpha.vercel.app';
 export const SITE_NAME = 'VidyaSetu';
 export const DEFAULT_OG_IMAGE_URL = `${SITE_ORIGIN}/pwa-512x512.png`;
 export const DEFAULT_OG_IMAGE_ALT =
-  'VidyaSetu — UP Board Class 10 and Class 12 PYQ Papers, Model Papers, Notes & Smart Search';
+  'VidyaSetu — UP Board, CBSE, BSEB & MPBSE Class 10 and 12 PYQ Papers, Model Papers & Notes';
+
+export type SeoRoutePath =
+  | '/'
+  | '/normal'
+  | '/search'
+  | '/pyq'
+  | '/about'
+  | '/contact'
+  | '/privacy-policy'
+  | '/disclaimer'
+  | '/audio'
+  | '/admin-portal'
+  | '/admin';
 
 export interface RouteSeoMeta {
   route: SeoRouteKey;
-  path: '/' | '/normal' | '/search' | '/pyq' | '/audio' | '/admin-login' | '/admin';
+  path: SeoRoutePath;
   title: string;
   description: string;
   keywords: string;
@@ -32,6 +49,9 @@ const SHARED_KEYWORDS = [
   'VidyaSetu',
   'UP Board PYQ',
   'UPMSP Model Paper',
+  'CBSE Class 10 12 PYQ',
+  'BSEB Model Paper',
+  'MPBSE Question Paper',
   'Class 10 notes',
   'Class 12 notes',
   'UP Board previous year paper',
@@ -44,9 +64,9 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   landing: {
     route: 'landing',
     path: '/',
-    title: 'UP Board Class 10 & 12 PYQ, Model Papers & Notes | VidyaSetu',
+    title: 'UP Board & CBSE Class 10, 12 PYQ, Model Papers | VidyaSetu',
     description:
-      'Free UP Board Class 10 & 12 NCERT notes, previous year papers, model papers, VVI questions & solved PDFs in Hindi and English.',
+      'Free UP Board, CBSE, BSEB & MPBSE Class 10 & 12 NCERT notes, previous year papers, model papers, and solved PDFs in Hindi & English.',
     keywords: [
       ...SHARED_KEYWORDS,
       'UP Board study material',
@@ -67,7 +87,7 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
     path: '/normal',
     title: 'Class 10 & 12 Study Hub, Notes PDF & PYQ Bank | VidyaSetu',
     description:
-      'Read UP Board Class 10 & 12 NCERT board notes, solved previous year papers, PDFs, video lessons, and mock tests in Hindi & English on VidyaSetu.',
+      'Read UP Board & CBSE Class 10 & 12 NCERT notes, solved previous year papers, PDFs, video lessons, and mock tests in Hindi & English.',
     keywords: [
       ...SHARED_KEYWORDS,
       'Class 10 PDF notes',
@@ -86,9 +106,9 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   search: {
     route: 'search',
     path: '/search',
-    title: 'UP Board Smart Search — PYQ, Model Papers & VVI | VidyaSetu',
+    title: 'Board Exam Smart Search — PYQ, Model Papers | VidyaSetu',
     description:
-      'Search UP Board Class 10 & 12 previous year papers, model papers, VVI questions, chapter-wise notes & solved PDFs in Hindi, English, or Hinglish.',
+      'Search UP Board, CBSE, BSEB & MPBSE Class 10 & 12 previous year papers, model papers, VVI questions, and solved PDFs in Hindi or English.',
     keywords: [
       ...SHARED_KEYWORDS,
       'UP Board search',
@@ -108,9 +128,9 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   pyq: {
     route: 'pyq',
     path: '/pyq',
-    title: 'UP Board Class 10 & 12 PYQ & Solved Papers PDF | VidyaSetu',
+    title: 'UP Board & CBSE Class 10, 12 PYQ Solved PDF | VidyaSetu',
     description:
-      'Download UP Board Class 10 and Class 12 previous year question papers, last 5 year papers, repeated questions, and solved PDFs in Hindi & English.',
+      'Download UP Board, CBSE, BSEB & MPBSE Class 10 and Class 12 previous year question papers, last 5 year papers, and solved PDFs free.',
     keywords: [
       ...SHARED_KEYWORDS,
       'UP Board PYQ 2026',
@@ -121,6 +141,82 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
       'हल सहित प्रश्न पत्र',
     ].join(', '),
     canonicalUrl: `${SITE_ORIGIN}/pyq`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  about: {
+    route: 'about',
+    path: '/about',
+    title: 'About VidyaSetu — Free Class 10 & 12 Study Portal',
+    description:
+      'Learn about VidyaSetu, our mission to provide free, accessible Class 10 & 12 NCERT notes, UP Board PYQs, and model papers for students.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'About VidyaSetu',
+      'free board exam study portal India',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/about`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  contact: {
+    route: 'contact',
+    path: '/contact',
+    title: 'Contact Us — Student Support & Feedback | VidyaSetu',
+    description:
+      'Contact VidyaSetu for UP Board, CBSE, BSEB & MPBSE Class 10 & 12 question paper requests, PDF corrections, or general student support.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'Contact VidyaSetu',
+      'student feedback UP Board',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/contact`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  'privacy-policy': {
+    route: 'privacy-policy',
+    path: '/privacy-policy',
+    title: 'Privacy Policy — Student Data & AdSense Info | VidyaSetu',
+    description:
+      'Read VidyaSetu Privacy Policy covering Class 10 & 12 student accounts, local storage, cookies, analytics, and Google AdSense practices.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'VidyaSetu Privacy Policy',
+      'student data privacy India',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/privacy-policy`,
+    robots: 'index, follow',
+    ogType: 'website',
+    ogLocale: 'en_IN',
+    ogImage: DEFAULT_OG_IMAGE_URL,
+    ogImageAlt: DEFAULT_OG_IMAGE_ALT,
+    twitterCard: 'summary_large_image',
+  },
+  disclaimer: {
+    route: 'disclaimer',
+    path: '/disclaimer',
+    title: 'Educational Disclaimer & Board Notice | VidyaSetu',
+    description:
+      'Educational disclaimer for VidyaSetu Class 10 & 12 PYQs, model papers, and NCERT notes. Independent portal not affiliated with boards.',
+    keywords: [
+      ...SHARED_KEYWORDS,
+      'VidyaSetu Disclaimer',
+      'UPMSP CBSE unofficial educational disclaimer',
+    ].join(', '),
+    canonicalUrl: `${SITE_ORIGIN}/disclaimer`,
     robots: 'index, follow',
     ogType: 'website',
     ogLocale: 'en_IN',
@@ -145,11 +241,11 @@ export const ROUTE_SEO_META: Record<SeoRouteKey, RouteSeoMeta> = {
   },
   'admin-login': {
     route: 'admin-login',
-    path: '/admin-login',
-    title: 'Admin Login | VidyaSetu',
-    description: 'Authorized administrator sign-in page for VidyaSetu platform management.',
-    keywords: 'VidyaSetu admin login',
-    canonicalUrl: `${SITE_ORIGIN}/admin-login`,
+    path: '/admin-portal',
+    title: 'Admin Portal | VidyaSetu',
+    description: 'Authorized administrator portal for VidyaSetu platform management.',
+    keywords: 'VidyaSetu admin portal',
+    canonicalUrl: `${SITE_ORIGIN}/admin-portal`,
     robots: 'noindex, nofollow',
     ogType: 'website',
     ogLocale: 'en_IN',
@@ -179,6 +275,17 @@ export function getRoutePath(route: SeoRouteKey): RouteSeoMeta['path'] {
 
 export function getRouteSeoMeta(route: SeoRouteKey): RouteSeoMeta {
   return ROUTE_SEO_META[route];
+}
+
+export function getStaticPageSeoByPath(pathname: string): RouteSeoMeta | null {
+  const clean = pathname.split('?')[0].split('#')[0].trim().toLowerCase().replace(/\/+$/, '') || '/';
+  const staticKeys: SeoRouteKey[] = ['about', 'contact', 'privacy-policy', 'disclaimer'];
+  for (const key of staticKeys) {
+    if (ROUTE_SEO_META[key].path === clean) {
+      return ROUTE_SEO_META[key];
+    }
+  }
+  return null;
 }
 
 export function isPlainLeftClick(event: {

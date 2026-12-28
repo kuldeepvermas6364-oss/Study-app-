@@ -75,6 +75,19 @@ export function applyRouteSeoMeta(route: SeoRouteKey): void {
 
   if (route === 'admin' || route === 'admin-login') {
     upsertJsonLd('vidyasetu-dynamic-ld', null);
+  } else if (route === 'about' || route === 'contact' || route === 'privacy-policy' || route === 'disclaimer') {
+    upsertJsonLd('vidyasetu-dynamic-ld', {
+      '@context': 'https://schema.org',
+      '@type': route === 'about' ? 'AboutPage' : route === 'contact' ? 'ContactPage' : 'WebPage',
+      name: meta.title,
+      description: meta.description,
+      url: meta.canonicalUrl,
+      isPartOf: {
+        '@type': 'WebSite',
+        name: SITE_NAME,
+        url: SITE_ORIGIN,
+      },
+    });
   } else {
     upsertJsonLd('vidyasetu-dynamic-ld', {
       '@context': 'https://schema.org',

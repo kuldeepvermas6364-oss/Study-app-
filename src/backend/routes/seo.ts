@@ -1,6 +1,6 @@
 /**
  * SEO Sitemap & Robots Routes for Google Search Indexing
- * Only exposes public/published study URLs — never private student data, admin routes, or authenticated PDFs.
+ * Exposes public study, PYQ, model paper, and trust pages while blocking /admin-portal and /api/*.
  */
 
 import { Router, type Request, type Response } from 'express';
@@ -32,6 +32,10 @@ seoRouter.get('/sitemap.xml', async (_req: Request, res: Response) => {
     { loc: `${SITE_ORIGIN}/up-board/class-12/science`, priority: '0.85', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/commerce`, priority: '0.8', changefreq: 'weekly' },
     { loc: `${SITE_ORIGIN}/up-board/class-12/arts`, priority: '0.8', changefreq: 'weekly' },
+    { loc: `${SITE_ORIGIN}/about`, priority: '0.6', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/contact`, priority: '0.6', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/privacy-policy`, priority: '0.5', changefreq: 'monthly' },
+    { loc: `${SITE_ORIGIN}/disclaimer`, priority: '0.5', changefreq: 'monthly' },
     ...SEO_LANDING_PAGES.map((page) => ({
       loc: `${SITE_ORIGIN}${page.path}`,
       priority: page.priority,
@@ -86,13 +90,20 @@ seoRouter.get('/robots.txt', (_req: Request, res: Response) => {
   const txt = `User-agent: *
 Allow: /
 Allow: /pyq
+Allow: /pyq/
+Allow: /model-paper/
+Allow: /notes/
 Allow: /search
 Allow: /normal
 Allow: /up-board/
+Allow: /about
+Allow: /contact
+Allow: /privacy-policy
+Allow: /disclaimer
+Disallow: /admin-portal
 Disallow: /admin
 Disallow: /admin-login
-Disallow: /api/admin
-Disallow: /api/student
+Disallow: /api/
 
 Sitemap: ${SITE_ORIGIN}/sitemap.xml
 `;

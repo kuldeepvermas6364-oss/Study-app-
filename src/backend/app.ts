@@ -11,6 +11,7 @@ import { adminRouter } from './routes/admin.ts';
 import { adminAiManagerRouter } from './routes/adminAiManager.ts';
 import { aiRouter } from './routes/ai.ts';
 import { curriculumRouter } from './routes/curriculum.ts';
+import { publicContactRouter } from './routes/contact.ts';
 import { filesRouter } from './routes/files.ts';
 import { healthRouter } from './routes/health.ts';
 import { integrationsRouter } from './routes/integrations.ts';
@@ -71,6 +72,7 @@ export function createApiApp() {
   app.use('/api', healthRouter);
   app.use('/api/sync', syncVersionsRouter);
   app.use('/api/seo', seoApiRouter);
+  app.use('/api/public', publicContactRouter);
   app.use('/api/ads', adsRouter);
   app.use('/api/curriculum', curriculumRouter);
   app.use('/api/pyq', pyqRouter);

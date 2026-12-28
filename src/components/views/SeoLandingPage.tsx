@@ -2,7 +2,9 @@ import {
   ArrowLeft,
   ArrowUpRight,
   BookOpen,
+  CheckCircle2,
   ChevronDown,
+  Download,
   FileText,
   History,
   RefreshCw,
@@ -52,7 +54,6 @@ export function SeoLandingPage({
   const [activePdf, setActivePdf] = useState<SearchableStudyItem | null>(null);
   const [openFaqIdx, setOpenFaqIdx] = useState<number | null>(0);
 
-  // Sync dynamic client SEO meta tags & FAQPage JSON-LD
   useEffect(() => {
     setSearchInput(page.searchQuery);
     applyDynamicSeoMeta({
@@ -118,6 +119,8 @@ export function SeoLandingPage({
     onNavigatePath(path);
   };
 
+  const firstPdfItem = results.find((r) => Boolean(r.item.documentAssetId))?.item ?? null;
+
   const relatedPages = page.relatedPaths
     .map((p) => findSeoLandingPageByPath(p))
     .filter((p): p is SeoLandingPageSpec => Boolean(p));
@@ -127,8 +130,8 @@ export function SeoLandingPage({
   );
 
   return (
-    <article className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-6">
-      {/* Top Breadcrumb + Prominent Search Bar right above the fold */}
+    <article className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-8 space-y-7">
+      {/* Top Breadcrumb + Search Bar */}
       <div className="space-y-4">
         <nav aria-label="Breadcrumb" className="flex flex-wrap items-center gap-2 text-xs text-slate-600 dark:text-slate-400">
           <a
@@ -145,7 +148,7 @@ export function SeoLandingPage({
             onClick={(e) => handleLinkClick(e, '/pyq')}
             className="hover:text-blue-700 dark:hover:text-blue-400 hover:underline"
           >
-            UP Board PYQ
+            PYQ &amp; Model Papers
           </a>
           <span aria-hidden="true">/</span>
           <span className="text-slate-900 dark:text-slate-100 font-semibold">{page.navLabel}</span>
@@ -154,7 +157,7 @@ export function SeoLandingPage({
         <form
           onSubmit={handleSearchSubmit}
           role="search"
-          aria-label="Search UP Board papers and notes"
+          aria-label="Search Board papers and notes"
           className="flex flex-col sm:flex-row gap-2.5"
         >
           <div className="relative flex-1">
@@ -166,8 +169,8 @@ export function SeoLandingPage({
               type="search"
               value={searchInput}
               onChange={(e) => setSearchInput(e.target.value)}
-              placeholder="Search PYQ 2025, Model Paper 2026, Class 12 Hindi, Physics VVI..."
-              aria-label="Search UP Board study material"
+              placeholder="Search UP Board, CBSE, BSEB, Class 12 Hindi, Class 10 Science PYQ..."
+              aria-label="Search board exam study material"
               className="w-full min-h-12 pl-11 pr-4 rounded-xl border-2 border-blue-200 dark:border-slate-700 bg-white dark:bg-slate-900 text-sm sm:text-base text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-blue-600 focus:ring-2 focus:ring-blue-600/20"
             />
           </div>
@@ -178,12 +181,12 @@ export function SeoLandingPage({
         </form>
       </div>
 
-      {/* Hero Heading (Keyword-first H1 for Google non-brand ranking) */}
+      {/* Hero Heading (Single H1 per page with target non-brand keyword) */}
       <header className="border-b border-slate-200 dark:border-slate-800 pb-5 space-y-2.5">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="space-y-1.5 max-w-3xl">
             <p className="text-xs font-bold uppercase tracking-wider text-blue-700 dark:text-blue-400">
-              {page.shortTag} · Free Online Reader
+              {page.boardName || 'UP Board (UPMSP)'} · {page.shortTag}
             </p>
             <h1 className="font-display text-2xl sm:text-3xl font-extrabold tracking-tight text-slate-900 dark:text-slate-50 leading-tight">
               {page.h1}
@@ -207,6 +210,74 @@ export function SeoLandingPage({
         </p>
       </header>
 
+      {/* Quick Paper Overview Summary Table */}
+      <section aria-labelledby="paper-summary-heading" className="space-y-2.5">
+        <h2
+          id="paper-summary-heading"
+          className="font-display text-lg font-bold text-slate-900 dark:text-slate-100"
+        >
+          Question Paper Overview &amp; Summary
+        </h2>
+        <div className="overflow-x-auto rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900">
+          <table className="w-full text-left border-collapse text-sm">
+            <thead>
+              <tr className="border-b border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950/60 text-xs uppercase tracking-wide text-slate-600 dark:text-slate-300">
+                <th scope="col" className="px-4 py-3 font-semibold">Board</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Class</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Subject</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Year</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Paper Sets</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Medium</th>
+                <th scope="col" className="px-4 py-3 font-semibold">Direct Action</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-slate-200 dark:divide-slate-800 text-slate-800 dark:text-slate-200">
+              <tr>
+                <td className="px-4 py-3.5 font-semibold whitespace-nowrap">
+                  {page.boardName || 'UP Board (UPMSP)'}
+                </td>
+                <td className="px-4 py-3.5 whitespace-nowrap">
+                  {page.classLevel ? `Class ${page.classLevel}` : 'Class 10 & 12'}
+                </td>
+                <td className="px-4 py-3.5 whitespace-nowrap">
+                  {page.subject || 'All Subjects'}
+                </td>
+                <td className="px-4 py-3.5 tabular-nums whitespace-nowrap">
+                  {page.year ? String(page.year) : '2022–2026'}
+                </td>
+                <td className="px-4 py-3.5">
+                  {page.paperSetsLabel || 'All Available Sets'}
+                  {totalMatches > 0 ? ` (${totalMatches} live)` : ''}
+                </td>
+                <td className="px-4 py-3.5 whitespace-nowrap">
+                  {page.language || 'Hindi & English'}
+                </td>
+                <td className="px-4 py-3.5 whitespace-nowrap">
+                  {firstPdfItem ? (
+                    <button
+                      type="button"
+                      onClick={() => setActivePdf(firstPdfItem)}
+                      className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-blue-700 hover:bg-blue-800 dark:bg-blue-500 dark:hover:bg-blue-400 text-white dark:text-slate-950 text-xs font-bold cursor-pointer"
+                    >
+                      <Download className="w-3.5 h-3.5" aria-hidden="true" />
+                      <span>Open / Download PDF</span>
+                    </button>
+                  ) : (
+                    <a
+                      href="#live-results-heading"
+                      className="text-xs font-bold text-blue-700 dark:text-blue-400 hover:underline inline-flex items-center gap-1"
+                    >
+                      <span>View Papers Below</span>
+                      <ArrowUpRight className="w-3.5 h-3.5" aria-hidden="true" />
+                    </a>
+                  )}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
       {/* Live Published Matching Study Materials */}
       <section aria-labelledby="live-results-heading" className="space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -218,7 +289,7 @@ export function SeoLandingPage({
               ? 'Loading matching published papers...'
               : totalMatches > 0
               ? `Available Published Papers & Notes (${totalMatches})`
-              : `No exact PDFs published for this filter yet`}
+              : 'Published Papers Directory'}
           </h2>
           {totalCatalogCount > 0 && (
             <a
@@ -246,7 +317,7 @@ export function SeoLandingPage({
         {!loading && !error && results.length === 0 && (
           <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-6 space-y-3">
             <p className="text-sm text-slate-700 dark:text-slate-300">
-              Is filter ke liye abhi koi published PDF upload nahi hui hai. Koi fake file nahi dikhayi jati — aap available saare UP Board papers yahan dekh sakte hain:
+              No PDF files match this exact filter yet. All published papers are verified before going live — browse the full catalog or open Study Hub below:
             </p>
             <div className="flex flex-wrap gap-2.5">
               <Button variant="primary" onClick={() => onNavigatePath('/search')}>
@@ -310,7 +381,7 @@ export function SeoLandingPage({
                       </div>
                     </div>
                   </div>
-                  <div className="pl-7 sm:pl-0 shrink-0">
+                  <div className="pl-7 sm:pl-0 shrink-0 flex items-center gap-2">
                     {hasPdf ? (
                       <Button variant="primary" onClick={() => setActivePdf(item)} className="min-h-10">
                         <FileText className="w-4 h-4" aria-hidden="true" />
@@ -339,14 +410,94 @@ export function SeoLandingPage({
         )}
       </section>
 
-      {/* Related High-Intent UP Board Pages (Strong Internal SEO Linking) */}
+      {/* Exam Pattern Overview & Preparation Tips */}
+      <section
+        aria-labelledby="exam-pattern-heading"
+        className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 sm:p-6 space-y-5"
+      >
+        <div className="space-y-2">
+          <h2
+            id="exam-pattern-heading"
+            className="font-display text-lg font-bold text-slate-900 dark:text-slate-100"
+          >
+            Exam Pattern Overview &amp; Marking Guide
+          </h2>
+          <p className="text-sm text-slate-700 dark:text-slate-300 leading-relaxed">
+            {page.examPatternOverview}
+          </p>
+        </div>
+
+        {page.preparationTips && page.preparationTips.length > 0 && (
+          <div className="space-y-2.5 border-t border-slate-200 dark:border-slate-800 pt-4">
+            <h3 className="font-display text-base font-bold text-slate-900 dark:text-slate-100">
+              Board Exam Preparation Tips
+            </h3>
+            <ul className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {page.preparationTips.map((tip) => (
+                <li
+                  key={tip}
+                  className="flex items-start gap-2.5 text-sm text-slate-700 dark:text-slate-300 leading-relaxed"
+                >
+                  <CheckCircle2
+                    className="w-4 h-4 text-emerald-700 dark:text-emerald-400 shrink-0 mt-1"
+                    aria-hidden="true"
+                  />
+                  <span>{tip}</span>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+      </section>
+
+      {/* 5-Question FAQ Accordion matching FAQPage JSON-LD */}
+      {page.faqs.length > 0 && (
+        <section
+          aria-labelledby="faq-heading"
+          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800"
+        >
+          <div className="px-5 py-4">
+            <h2 id="faq-heading" className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
+              Frequently Asked Questions (FAQs)
+            </h2>
+          </div>
+          {page.faqs.map((faq, idx) => {
+            const open = openFaqIdx === idx;
+            return (
+              <div key={faq.question}>
+                <button
+                  type="button"
+                  onClick={() => setOpenFaqIdx(open ? null : idx)}
+                  aria-expanded={open}
+                  className="w-full px-5 py-4 text-left flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
+                >
+                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
+                    {idx + 1}. {faq.question}
+                  </span>
+                  <ChevronDown
+                    className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`}
+                    aria-hidden="true"
+                  />
+                </button>
+                {open && (
+                  <p className="px-5 pb-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
+                    {faq.answer}
+                  </p>
+                )}
+              </div>
+            );
+          })}
+        </section>
+      )}
+
+      {/* Related Question Papers (Strong Internal SEO Linking) */}
       {relatedPages.length > 0 && (
         <section aria-labelledby="related-pages-heading" className="space-y-3">
           <h2
             id="related-pages-heading"
             className="font-display text-lg font-bold text-slate-900 dark:text-slate-100"
           >
-            Related UP Board Papers &amp; Model Papers
+            Related Question Papers &amp; Model Papers
           </h2>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             {relatedPages.map((rel) => (
@@ -372,50 +523,10 @@ export function SeoLandingPage({
         </section>
       )}
 
-      {/* FAQ Accordion matching FAQPage JSON-LD */}
-      {page.faqs.length > 0 && (
-        <section
-          aria-labelledby="faq-heading"
-          className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 divide-y divide-slate-200 dark:divide-slate-800"
-        >
-          <div className="px-5 py-4">
-            <h2 id="faq-heading" className="font-display text-lg font-bold text-slate-900 dark:text-slate-100">
-              Frequently Asked Questions (FAQs)
-            </h2>
-          </div>
-          {page.faqs.map((faq, idx) => {
-            const open = openFaqIdx === idx;
-            return (
-              <div key={faq.question}>
-                <button
-                  type="button"
-                  onClick={() => setOpenFaqIdx(open ? null : idx)}
-                  aria-expanded={open}
-                  className="w-full px-5 py-4 text-left flex items-center justify-between gap-3 cursor-pointer hover:bg-slate-50 dark:hover:bg-slate-800/40"
-                >
-                  <span className="text-sm font-semibold text-slate-900 dark:text-slate-100">
-                    {faq.question}
-                  </span>
-                  <ChevronDown
-                    className={`w-4 h-4 shrink-0 text-slate-500 transition-transform ${open ? 'rotate-180' : ''}`}
-                    aria-hidden="true"
-                  />
-                </button>
-                {open && (
-                  <p className="px-5 pb-4 text-sm text-slate-600 dark:text-slate-300 leading-relaxed">
-                    {faq.answer}
-                  </p>
-                )}
-              </div>
-            );
-          })}
-        </section>
-      )}
-
-      {/* Full Trending Keyword Directory */}
+      {/* Trending UP Board & Multi-Board Study Pages */}
       <section className="rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 p-5 space-y-3">
         <h2 className="text-sm font-bold text-slate-900 dark:text-slate-100">
-          More Trending UP Board Pages (Class 10 &amp; Class 12)
+          Trending UP Board, CBSE, BSEB &amp; MPBSE Study Pages
         </h2>
         <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 lg:grid-cols-4 gap-2 text-xs">
           {otherTrendingPages.map((p) => (
