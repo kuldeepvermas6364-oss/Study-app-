@@ -271,10 +271,14 @@ test('videoStore: view deduplication, student resume progress, job cancel, and C
   process.env.CLOUDINARY_API_SECRET = 'demo_secret';
 
   const rawBody = '{"public_id":"vidyasetu/video/2026/ast_vid_03"}';
-  const ts = '1765000000';
+  const ts = String(Math.floor(Date.now() / 1000));
   const sig = crypto.createHash('sha1').update(`${rawBody}${ts}demo_secret`).digest('hex');
   assert.equal(verifyCloudinaryWebhookSignature(rawBody, ts, sig), true);
   assert.equal(verifyCloudinaryWebhookSignature(rawBody, ts, 'badhex'), false);
+
+  const staleTs = '1765000000';
+  const staleSig = crypto.createHash('sha1').update(`${rawBody}${staleTs}demo_secret`).digest('hex');
+  assert.equal(verifyCloudinaryWebhookSignature(rawBody, staleTs, staleSig), false);
 
   if (prevCloud === undefined) delete process.env.CLOUDINARY_CLOUD_NAME;
   else process.env.CLOUDINARY_CLOUD_NAME = prevCloud;

@@ -35,8 +35,8 @@ interface TimedCacheEntry<T> {
   cachedAt: number;
 }
 
-const PUBLISHED_COLLECTION_TTL_MS = 15 * 60 * 1000; // 15 min (auto-cleared on admin write)
-const SINGLE_DOC_TTL_MS = 5 * 60 * 1000;
+const PUBLISHED_COLLECTION_TTL_MS = 30 * 60 * 1000; // 30 min (auto-cleared on scoped admin write)
+const SINGLE_DOC_TTL_MS = 10 * 60 * 1000;
 const STUDENT_DATA_TTL_MS = 2 * 60 * 1000; // 2 min per-UID cache (auto-invalidated on student write)
 
 const publishedCollectionCache = new Map<string, TimedCacheEntry<unknown[]>>();
@@ -55,7 +55,7 @@ registerServerCacheClearer(() => {
   publishedCollectionCache.clear();
   publishedDocCache.clear();
   cachedGlobalSettings = null;
-});
+}, ['curriculum', 'pyq', 'media']);
 
 export function __resetSharedCachesForTests(): void {
   publishedCollectionCache.clear();

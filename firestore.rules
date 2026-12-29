@@ -1137,7 +1137,8 @@ service cloud.firestore {
     }
 
     match /app_settings/{settingId} {
-      allow get, list: if true;
+      allow get: if isValidId(settingId) && (settingId == 'global' || isAdmin());
+      allow list: if isAdmin();
       allow create: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == settingId && incoming().updatedAt == request.time;
       allow update: if isValidId(settingId) && isPlatformAdmin() && isValidAppSettings(incoming()) && incoming().id == existing().id && incoming().updatedAt == request.time;
       allow delete: if false;
@@ -1281,7 +1282,16 @@ service cloud.firestore {
       allow create: if isValidId(studentId)
         && isSignedIn()
         && isValidStudentRewardWallet(incoming())
-        && (isPlatformAdmin() || (request.auth.uid == studentId && incoming().uid == request.auth.uid))
+        && (
+          isPlatformAdmin() ||
+          (
+            request.auth.uid == studentId
+            && incoming().uid == request.auth.uid
+            && incoming().coinBalance <= 15
+            && incoming().totalCoinsEarned == incoming().coinBalance
+            && incoming().transactions.size() <= 1
+          )
+        )
         && incoming().updatedAt == request.time;
       allow update: if isValidId(studentId)
         && isSignedIn()
@@ -1293,6 +1303,11 @@ service cloud.firestore {
           (
             request.auth.uid == studentId
             && incoming().diff(existing()).affectedKeys().hasOnly(['coinBalance', 'totalCoinsEarned', 'claimedIstDates', 'usedIdempotencyKeys', 'transactions', 'updatedAt'])
+            && incoming().coinBalance >= existing().coinBalance
+            && (incoming().coinBalance - existing().coinBalance) <= 15
+            && (incoming().totalCoinsEarned - existing().totalCoinsEarned) == (incoming().coinBalance - existing().coinBalance)
+            && incoming().usedIdempotencyKeys.size() >= existing().usedIdempotencyKeys.size()
+            && incoming().claimedIstDates.size() >= existing().claimedIstDates.size()
           )
         );
       allow delete: if isValidId(studentId) && ((isSignedIn() && request.auth.uid == studentId) || isPlatformAdmin());

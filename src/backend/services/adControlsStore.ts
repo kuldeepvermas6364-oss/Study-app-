@@ -28,7 +28,7 @@ let cachedAtMs = 0;
 
 registerServerCacheClearer(() => {
   cachedAtMs = 0;
-});
+}, ['adControls']);
 
 export interface AdControlsPatchInput {
   masterEnabled?: boolean;

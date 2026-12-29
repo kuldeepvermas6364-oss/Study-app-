@@ -108,7 +108,7 @@ const assetBinaryCache = new Map<string, CachedBinary>();
 
 registerServerCacheClearer(() => {
   assetBinaryCache.clear();
-});
+}, ['media']);
 
 function evictServerCache(incomingBytes: number): void {
   let total = 0;
@@ -190,7 +190,7 @@ filesRouter.get('/:assetId', async (req, res) => {
       'Cache-Control',
       isDownloadRequest
         ? 'private, no-store'
-        : 'public, max-age=86400, stale-while-revalidate=604800'
+        : 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800'
     );
     res.send(cached.buffer);
     return;
@@ -311,7 +311,7 @@ filesRouter.get('/:assetId', async (req, res) => {
           'Cache-Control',
           !isPublicPublished || isDownloadRequest
             ? 'private, no-store'
-            : 'public, max-age=86400, stale-while-revalidate=604800'
+            : 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800'
         );
         res.send(cloudinaryOutcome.buffer);
         return;
@@ -484,12 +484,13 @@ filesRouter.get('/:assetId', async (req, res) => {
       'Cache-Control',
       !isPublicPublished || isDownloadRequest
         ? 'private, no-store'
-        : 'public, max-age=86400, stale-while-revalidate=604800'
+        : 'public, max-age=86400, s-maxage=604800, stale-while-revalidate=604800'
     );
     res.send(binary);
   } catch (err: unknown) {
+    console.error('[files-delivery-error]', err instanceof Error ? err.message : 'Unknown error');
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Failed to deliver asset.',
+      error: 'Failed to deliver asset. Please try again shortly.',
     });
   }
 });

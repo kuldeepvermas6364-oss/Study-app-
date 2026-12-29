@@ -9,3 +9,5 @@ coverage/
 !.env.example
 .playwright-cli/
 DRAFT_firestore.rules
+AUDIT.md
+

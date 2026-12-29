@@ -7,7 +7,12 @@
 import fs from 'fs';
 import path from 'path';
 import { isQuotaErrorLike } from '../../shared/domain/quota.ts';
-import { record429Hit, recordReadOp, recordWriteOp } from './quotaTracker.ts';
+import {
+  estimateEnterpriseReadUnits,
+  record429Hit,
+  recordReadOp,
+  recordWriteOp,
+} from './quotaTracker.ts';
 
 interface FirebaseAppletConfig {
   projectId: string;
@@ -159,6 +164,7 @@ export interface FirestoreListOptions {
   limit?: number;
   pageSize?: number;
   maxPages?: number;
+  selectFields?: string[];
 }
 
 export function buildRunQueryBody(params: {
@@ -166,6 +172,7 @@ export function buildRunQueryBody(params: {
   where?: FirestoreWhereFilter | FirestoreWhereFilter[];
   limit?: number;
   startAfterDocName?: string;
+  selectFields?: string[];
 }): Record<string, unknown> {
   const filtersInput = params.where
     ? Array.isArray(params.where)
@@ -186,6 +193,12 @@ export function buildRunQueryBody(params: {
     orderBy: [{ field: { fieldPath: '__name__' }, direction: 'ASCENDING' }],
     limit: params.limit ?? 100,
   };
+
+  if (params.selectFields && params.selectFields.length > 0) {
+    structuredQuery.select = {
+      fields: params.selectFields.map((fieldPath) => ({ fieldPath })),
+    };
+  }
 
   if (fieldFilters.length === 1) {
     structuredQuery.where = fieldFilters[0];
@@ -237,6 +250,7 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
       where: options?.where,
       limit: pageLimit,
       startAfterDocName,
+      selectFields: options?.selectFields,
     });
 
     const res = await fetch(`${parentUrl}/documents:runQuery`, {
@@ -252,7 +266,8 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
       throw new Error(`Firestore list ${collectionName} failed (${res.status}): ${text}`);
     }
 
-    const rows = (await res.json()) as Array<{
+    const rawText = await res.text();
+    const rows = JSON.parse(rawText) as Array<{
       document?: { name?: string; fields?: Record<string, FirestoreRestValue> };
     }>;
     const docs = rows
@@ -261,7 +276,7 @@ export async function firestoreListCollection<T = Record<string, unknown>>(
       )
       .map((r) => r.document);
 
-    recordReadOp(collectionName, Math.max(1, docs.length));
+    recordReadOp(collectionName, estimateEnterpriseReadUnits(docs.length, rawText.length));
 
     for (const doc of docs) {
       results.push(fromFirestoreDocument<T>(doc));
@@ -282,6 +297,7 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
     bearerToken?: string;
     extraWhere?: FirestoreWhereFilter | FirestoreWhereFilter[];
     limit?: number;
+    selectFields?: string[];
   }
 ): Promise<T[]> {
   const baseUrl = getFirestoreBaseUrl();
@@ -327,16 +343,21 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
       ? filters[0]
       : { compositeFilter: { op: 'AND', filters } };
 
+  const structuredQuery: Record<string, unknown> = {
+    from: [{ collectionId: collectionName }],
+    where,
+    limit: options?.limit ?? 100,
+  };
+  if (options?.selectFields && options.selectFields.length > 0) {
+    structuredQuery.select = {
+      fields: options.selectFields.map((fieldPath) => ({ fieldPath })),
+    };
+  }
+
   const res = await fetch(`${parentUrl}/documents:runQuery`, {
     method: 'POST',
     headers,
-    body: JSON.stringify({
-      structuredQuery: {
-        from: [{ collectionId: collectionName }],
-        where,
-        limit: options?.limit ?? 100,
-      },
-    }),
+    body: JSON.stringify({ structuredQuery }),
   });
 
   if (!res.ok) {
@@ -347,11 +368,12 @@ export async function firestoreQueryPublished<T = Record<string, unknown>>(
     throw new Error(`Firestore query ${collectionName} failed (${res.status}): ${text}`);
   }
 
-  const rows = (await res.json()) as Array<{
+  const rawText = await res.text();
+  const rows = JSON.parse(rawText) as Array<{
     document?: { name?: string; fields?: Record<string, FirestoreRestValue> };
   }>;
   const matched = rows.filter((r) => Boolean(r.document));
-  recordReadOp(collectionName, Math.max(1, matched.length));
+  recordReadOp(collectionName, estimateEnterpriseReadUnits(matched.length, rawText.length));
   return matched.map((r) => fromFirestoreDocument<T>(r.document!));
 }
 
@@ -379,8 +401,9 @@ export async function firestoreGetDocument<T = Record<string, unknown>>(
     }
     throw new Error(`Firestore get ${collectionName}/${docId} failed (${res.status}): ${text}`);
   }
-  recordReadOp(collectionName, 1);
-  const doc = (await res.json()) as {
+  const rawText = await res.text();
+  recordReadOp(collectionName, estimateEnterpriseReadUnits(1, rawText.length));
+  const doc = JSON.parse(rawText) as {
     name?: string;
     fields?: Record<string, FirestoreRestValue>;
   };

@@ -14,10 +14,11 @@ import {
   firestoreGetDocument,
 } from './firestoreRest.ts';
 import {
-  clearAllServerCaches,
+  clearServerCachesForScopes,
   recordCacheHit,
   registerServerCacheClearer,
   runSingleFlight,
+  type ServerCacheScope,
 } from './quotaTracker.ts';
 
 const SYNC_META_COLLECTION = 'sync_meta';
@@ -29,7 +30,7 @@ let cachedAtMs = 0;
 
 registerServerCacheClearer(() => {
   cachedAtMs = 0;
-});
+}, ['all']);
 
 export function getCachedContentVersions(): ContentVersionsSnapshot {
   return cachedVersions ?? createDefaultContentVersions();
@@ -88,7 +89,16 @@ export async function bumpContentVersionAsync(params: {
   cachedAtMs = Date.now();
 
   if (params.clearCaches !== false) {
-    clearAllServerCaches();
+    const scopesToClear = new Set<ServerCacheScope>(params.scopes);
+    if (
+      scopesToClear.has('curriculum') ||
+      scopesToClear.has('pyq') ||
+      scopesToClear.has('media')
+    ) {
+      scopesToClear.add('admin');
+      scopesToClear.add('seo');
+    }
+    clearServerCachesForScopes([...scopesToClear]);
     // Preserve bumped version in memory after clearing caches
     cachedVersions = next;
     cachedAtMs = Date.now();

@@ -1,5 +1,5 @@
 /**
- * In-Memory Pacific-Day Quota Telemetry Tracker, Single-Flight Deduplicator & Cache Registry
+ * In-Memory Pacific-Day Quota Telemetry Tracker, Single-Flight Deduplicator & Scoped Cache Registry
  * Zero extra Firestore reads/writes are consumed by tracking usage.
  */
 
@@ -8,10 +8,18 @@ import {
   DAILY_FREE_WRITE_LIMIT,
   computeQuotaStatus,
   getPacificDateKey,
+  type ContentVersionScope,
   type ContentVersionsSnapshot,
   type QuotaDomainStats,
   type QuotaUsageSnapshot,
 } from '../../shared/domain/quota.ts';
+
+export type ServerCacheScope = ContentVersionScope | 'admin' | 'auth' | 'seo' | 'all';
+
+interface CacheClearerEntry {
+  fn: () => void;
+  scopes: Set<ServerCacheScope>;
+}
 
 interface DailyBucket {
   datePacific: string;
@@ -26,7 +34,7 @@ interface DailyBucket {
 
 let bucket: DailyBucket = createEmptyBucket(getPacificDateKey());
 const inFlightRequests = new Map<string, Promise<unknown>>();
-const cacheClearers = new Set<() => void>();
+const cacheClearers: CacheClearerEntry[] = [];
 
 function createEmptyBucket(datePacific: string): DailyBucket {
   return {
@@ -63,6 +71,16 @@ function getDomainStats(domain: string): QuotaDomainStats {
     };
   }
   return b.byDomain[key];
+}
+
+/**
+ * Firestore Enterprise bills 1 read unit per 4 KiB of document data read (minimum 1 per query/get).
+ */
+export function estimateEnterpriseReadUnits(docCount: number, byteLength: number): number {
+  const byDocs = Math.max(1, Math.floor(docCount));
+  if (!Number.isFinite(byteLength) || byteLength <= 0) return byDocs;
+  const byBytes = Math.max(1, Math.ceil(byteLength / 4096));
+  return Math.max(byDocs, byBytes);
 }
 
 export function recordReadOp(domain: string, count: number = 1): void {
@@ -122,14 +140,41 @@ export function runSingleFlight<T>(key: string, loader: () => Promise<T>): Promi
   return promise;
 }
 
-export function registerServerCacheClearer(fn: () => void): void {
-  cacheClearers.add(fn);
+export function registerServerCacheClearer(
+  fn: () => void,
+  scopes: ServerCacheScope[] = ['all']
+): void {
+  const existing = cacheClearers.find((entry) => entry.fn === fn);
+  if (existing) {
+    for (const s of scopes) existing.scopes.add(s);
+    return;
+  }
+  cacheClearers.push({ fn, scopes: new Set(scopes) });
+}
+
+export function clearServerCachesForScopes(scopes: ServerCacheScope[]): void {
+  if (!scopes || scopes.length === 0) return;
+  const requested = new Set<ServerCacheScope>(scopes);
+  const clearEverything = requested.has('all');
+  for (const entry of cacheClearers) {
+    if (
+      clearEverything ||
+      entry.scopes.has('all') ||
+      [...entry.scopes].some((s) => requested.has(s))
+    ) {
+      try {
+        entry.fn();
+      } catch {
+        // keep clearing remaining caches
+      }
+    }
+  }
 }
 
 export function clearAllServerCaches(): void {
-  for (const fn of cacheClearers) {
+  for (const entry of cacheClearers) {
     try {
-      fn();
+      entry.fn();
     } catch {
       // keep clearing remaining caches
     }
@@ -169,3 +214,4 @@ export function __resetQuotaTrackerForTests(): void {
   bucket = createEmptyBucket(getPacificDateKey());
   inFlightRequests.clear();
 }
+

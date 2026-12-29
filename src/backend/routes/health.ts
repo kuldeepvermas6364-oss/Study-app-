@@ -5,6 +5,7 @@
 import { Router } from 'express';
 import { DATABASE_ARCHITECTURE_BLUEPRINT } from '../../shared/database/schema.ts';
 import { ALLOWED_CLASS_LEVELS } from '../../shared/domain/curriculum.ts';
+import { requireAdminAuth } from '../middleware/auth.ts';
 import { getBackendServiceStatuses } from '../services/registry.ts';
 
 export const healthRouter = Router();
@@ -20,9 +21,10 @@ healthRouter.get('/health', (_req, res) => {
   });
 });
 
-healthRouter.get('/architecture/schema', (_req, res) => {
+healthRouter.get('/architecture/schema', requireAdminAuth, (_req, res) => {
   res.json({
     tableCount: DATABASE_ARCHITECTURE_BLUEPRINT.length,
     tables: DATABASE_ARCHITECTURE_BLUEPRINT,
   });
 });
+

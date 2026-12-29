@@ -28,9 +28,12 @@ import { bumpContentVersionAsync } from './services/contentVersionStore.ts';
 export function createApiApp() {
   const app = express();
 
-  app.set('trust proxy', true);
+  app.set('trust proxy', 1);
   app.use(express.json({ limit: '24mb' }));
-  app.use('/api', createRateLimiter());
+  app.use('/api', createRateLimiter({ keyPrefix: 'api', windowMs: 60_000, maxRequests: 120 }));
+  app.use('/api/public/contact', createRateLimiter({ keyPrefix: 'contact', windowMs: 10 * 60_000, maxRequests: 5 }));
+  app.use('/api/ai', createRateLimiter({ keyPrefix: 'ai', windowMs: 60_000, maxRequests: 30 }));
+  app.use('/api/scanner', createRateLimiter({ keyPrefix: 'scanner', windowMs: 60_000, maxRequests: 15 }));
 
   // Security headers for API responses
   app.use((_req, res, next) => {
@@ -39,7 +42,7 @@ export function createApiApp() {
     next();
   });
 
-  // Automatically invalidate cached study data & bump version on successful Admin writes
+  // Automatically invalidate affected cached study data & bump version on successful Admin writes
   app.use('/api/admin', (req, res, next) => {
     const isMutation =
       req.method === 'POST' ||
@@ -56,17 +59,24 @@ export function createApiApp() {
     if (isMutation && !isReadOnlyPost) {
       res.on('finish', () => {
         if (res.statusCode >= 200 && res.statusCode < 400) {
-          void bumpContentVersionAsync({
-            scopes: req.path.startsWith('/adsterra/ad-controls')
-              ? ['adControls']
-              : req.path.startsWith('/videos')
-              ? ['media']
-              : req.path.startsWith('/seo/')
-              ? ['curriculum', 'pyq']
-              : ['curriculum', 'pyq', 'media'],
-            clearCaches: true,
-            persistRemote: false,
-          }).catch(() => undefined);
+          const scopes = req.path.startsWith('/adsterra')
+            ? (['adControls'] as const)
+            : req.path.startsWith('/videos')
+            ? (['media'] as const)
+            : req.path.startsWith('/seo/')
+            ? (['curriculum', 'pyq'] as const)
+            : req.path.startsWith('/pyq') || req.path.startsWith('/question-papers') || req.path.startsWith('/repeated')
+            ? (['pyq'] as const)
+            : req.path.startsWith('/integrations') || req.path.startsWith('/ai-manager')
+            ? ([] as const)
+            : (['curriculum', 'pyq', 'media'] as const);
+          if (scopes.length > 0) {
+            void bumpContentVersionAsync({
+              scopes: [...scopes],
+              clearCaches: true,
+              persistRemote: false,
+            }).catch(() => undefined);
+          }
         }
       });
     }
@@ -107,14 +117,20 @@ export function createApiApp() {
         : typeof (err as { statusCode?: number })?.statusCode === 'number'
         ? (err as { statusCode: number }).statusCode
         : 500;
+    if (status >= 500) {
+      console.error('[api-error]', err instanceof Error ? err.message : 'Unknown error');
+    }
     const message =
       status === 413
         ? 'Upload payload exceeded single-request capacity. Use chunked or direct upload.'
+        : status >= 500
+        ? 'Internal server error. Please try again shortly.'
         : err instanceof Error && err.message
         ? err.message
-        : 'Unexpected API server error.';
+        : 'Request could not be processed.';
     res.status(status).json({ error: message });
   });
 
   return app;
 }
+

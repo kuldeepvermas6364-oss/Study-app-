@@ -40,12 +40,12 @@ import {
 
 export const pyqRouter = Router();
 
-const PYQ_CACHE_TTL_MS = 10 * 60 * 1000;
+const PYQ_CACHE_TTL_MS = 30 * 60 * 1000;
 const pyqRecordsCache = new Map<string, { payload: Record<string, unknown>; timestamp: number }>();
 
 registerServerCacheClearer(() => {
   pyqRecordsCache.clear();
-});
+}, ['pyq']);
 
 pyqRouter.get('/records', async (req, res) => {
   const boardId = sanitizeIdParam(req.query.boardId) ?? 'board-cbse';
@@ -106,6 +106,7 @@ pyqRouter.get('/records', async (req, res) => {
   const cachedEntry = pyqRecordsCache.get(cacheKey);
   if (!forceRefresh && cachedEntry && Date.now() - cachedEntry.timestamp < PYQ_CACHE_TTL_MS) {
     recordCacheHit('pyq', 7);
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json({
       ...cachedEntry.payload,
       servedFromCache: true,
@@ -238,6 +239,7 @@ pyqRouter.get('/records', async (req, res) => {
       },
     };
     pyqRecordsCache.set(cacheKey, { payload, timestamp: Date.now() });
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json(payload);
   } catch (err: unknown) {
     if (isQuotaErrorLike(err)) {
@@ -256,8 +258,9 @@ pyqRouter.get('/records', async (req, res) => {
       });
       return;
     }
+    console.error('[pyq-records-error]', err instanceof Error ? err.message : 'Unknown error');
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Unable to load verified PYQ archive.',
+      error: 'Unable to load verified PYQ archive. Please try again shortly.',
     });
   }
 });

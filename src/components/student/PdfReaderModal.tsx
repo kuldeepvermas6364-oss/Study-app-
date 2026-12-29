@@ -375,7 +375,7 @@ function PdfReaderModalInner({
     const id = window.setInterval(() => {
       if (typeof document !== 'undefined' && document.hidden) return;
       pendingStudySecondsRef.current += 1;
-      if (pendingStudySecondsRef.current >= 60) flushStudyProgress();
+      if (pendingStudySecondsRef.current >= 120) flushStudyProgress();
     }, 1000);
     return () => {
       window.clearInterval(id);
@@ -839,7 +839,7 @@ function PdfReaderModalInner({
   useEffect(() => {
     if (!loading && !error && numPages >= 1) {
       onPageChangeRef.current?.(currentPage, numPages);
-      if (pendingStudySecondsRef.current >= 3 || currentPage >= numPages) {
+      if (pendingStudySecondsRef.current >= 30 || currentPage >= numPages) {
         flushStudyProgress(currentPage >= numPages);
       }
     }

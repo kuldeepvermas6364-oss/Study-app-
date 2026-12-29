@@ -75,6 +75,11 @@ import {
   getFirebaseConfig,
 } from './firestoreRest.ts';
 import {
+  recordCacheHit,
+  registerServerCacheClearer,
+  runSingleFlight,
+} from './quotaTracker.ts';
+import {
   INTEGRATION_CATALOG_BY_ID,
   VIDYA_MODULES_LIST,
   sanitizeForAuditLog,
@@ -163,6 +168,16 @@ export function computeTokenSimilarity(a: string, b: string): number {
   return union > 0 ? intersection / union : 0;
 }
 
+const AI_ADMIN_SNAPSHOT_TTL_MS = 2 * 60 * 1000;
+let cachedAiAdminSnapshot: {
+  data: CurriculumSnapshot;
+  cachedAt: number;
+} | null = null;
+
+registerServerCacheClearer(() => {
+  cachedAiAdminSnapshot = null;
+}, ['curriculum', 'pyq', 'media', 'admin']);
+
 export async function loadCurriculumSnapshot(
   ctx: AiAdminExecutionContext
 ): Promise<CurriculumSnapshot> {
@@ -197,22 +212,31 @@ export async function loadCurriculumSnapshot(
     };
   }
 
-  const [boards, streams, subjects, chapters, notes, pdfDocuments, pyqs, questionPapers, tests] =
-    await Promise.all([
-      firestoreListCollection<EducationBoard>('boards', ctx.bearerToken).catch(() => [] as EducationBoard[]),
-      firestoreListCollection<AcademicStream>('streams', ctx.bearerToken).catch(() => [] as AcademicStream[]),
-      firestoreListCollection<Subject>('subjects', ctx.bearerToken).catch(() => [] as Subject[]),
-      firestoreListCollection<Chapter>('chapters', ctx.bearerToken).catch(() => [] as Chapter[]),
-      firestoreListCollection<StudyNote>('notes', ctx.bearerToken).catch(() => [] as StudyNote[]),
-      firestoreListCollection<PdfDocument>('pdf_documents', ctx.bearerToken).catch(() => [] as PdfDocument[]),
-      firestoreListCollection<PyqQuestion>('pyqs', ctx.bearerToken).catch(() => [] as PyqQuestion[]),
-      firestoreListCollection<QuestionPaper>('question_papers', ctx.bearerToken).catch(
-        () => [] as QuestionPaper[]
-      ),
-      firestoreListCollection<PracticeTest>('tests', ctx.bearerToken).catch(() => [] as PracticeTest[]),
-    ]);
+  if (cachedAiAdminSnapshot && Date.now() - cachedAiAdminSnapshot.cachedAt < AI_ADMIN_SNAPSHOT_TTL_MS) {
+    recordCacheHit('ai_admin_snapshot', 9);
+    return cachedAiAdminSnapshot.data;
+  }
 
-  return { boards, streams, subjects, chapters, notes, pdfDocuments, pyqs, questionPapers, tests };
+  return runSingleFlight('ai_admin:curriculum_snapshot', async () => {
+    const [boards, streams, subjects, chapters, notes, pdfDocuments, pyqs, questionPapers, tests] =
+      await Promise.all([
+        firestoreListCollection<EducationBoard>('boards', ctx.bearerToken).catch(() => [] as EducationBoard[]),
+        firestoreListCollection<AcademicStream>('streams', ctx.bearerToken).catch(() => [] as AcademicStream[]),
+        firestoreListCollection<Subject>('subjects', ctx.bearerToken).catch(() => [] as Subject[]),
+        firestoreListCollection<Chapter>('chapters', ctx.bearerToken).catch(() => [] as Chapter[]),
+        firestoreListCollection<StudyNote>('notes', ctx.bearerToken).catch(() => [] as StudyNote[]),
+        firestoreListCollection<PdfDocument>('pdf_documents', ctx.bearerToken).catch(() => [] as PdfDocument[]),
+        firestoreListCollection<PyqQuestion>('pyqs', ctx.bearerToken).catch(() => [] as PyqQuestion[]),
+        firestoreListCollection<QuestionPaper>('question_papers', ctx.bearerToken).catch(
+          () => [] as QuestionPaper[]
+        ),
+        firestoreListCollection<PracticeTest>('tests', ctx.bearerToken).catch(() => [] as PracticeTest[]),
+      ]);
+
+    const snapshot = { boards, streams, subjects, chapters, notes, pdfDocuments, pyqs, questionPapers, tests };
+    cachedAiAdminSnapshot = { data: snapshot, cachedAt: Date.now() };
+    return snapshot;
+  });
 }
 
 export async function authorizeToolInvocation(params: {

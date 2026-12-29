@@ -237,7 +237,7 @@ const adminDocCache = new Map<string, { doc: unknown | null; cachedAt: number }>
 registerServerCacheClearer(() => {
   adminListCache.clear();
   adminDocCache.clear();
-});
+}, ['admin']);
 
 async function cachedAdminListCollection<T>(
   collectionName: string,
@@ -332,7 +332,11 @@ async function deleteAssetChunks(assetId: string, bearerToken: string): Promise<
   const allChunks = await firestoreListCollection<{ id: string; assetId: string }>(
     'uploaded_assets_chunks',
     bearerToken,
-    { where: { fieldPath: 'assetId', value: assetId }, limit: 1000 }
+    {
+      where: { fieldPath: 'assetId', value: assetId },
+      limit: 1000,
+      selectFields: ['id', 'assetId'],
+    }
   );
   const matching = allChunks.filter((c) => c.assetId === assetId);
   for (let i = 0; i < matching.length; i += 10) {
@@ -540,7 +544,7 @@ const ADMIN_OVERVIEW_CACHE_TTL_MS = 5 * 60 * 1000;
 let cachedAdminOverview: { payload: Record<string, unknown>; timestamp: number } | null = null;
 registerServerCacheClearer(() => {
   cachedAdminOverview = null;
-});
+}, ['admin']);
 
 adminRouter.get(
   '/overview',
@@ -4302,9 +4306,15 @@ adminRouter.post(
   asyncHandler(async (req, res) => {
     const token = req.adminContext!.bearerToken;
     const [notes, pdfDocs, papers] = await Promise.all([
-      firestoreListCollection<StudyNote>('notes', token).catch(() => []),
-      firestoreListCollection<PdfDocument>('pdf_documents', token).catch(() => []),
-      firestoreListCollection<QuestionPaper>('question_papers', token).catch(() => []),
+      firestoreListCollection<StudyNote>('notes', token, {
+        selectFields: ['id', 'status', 'documentAssetId'],
+      }).catch(() => []),
+      firestoreListCollection<PdfDocument>('pdf_documents', token, {
+        selectFields: ['id', 'status', 'pdfAssetId'],
+      }).catch(() => []),
+      firestoreListCollection<QuestionPaper>('question_papers', token, {
+        selectFields: ['id', 'status', 'pdfAssetId'],
+      }).catch(() => []),
     ]);
 
     const linkedIds = new Set<string>();

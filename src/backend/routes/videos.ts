@@ -61,6 +61,7 @@ import {
   verifyCloudinaryWebhookSignature,
 } from '../services/cloudinaryService.ts';
 import { firestoreGetDocument, firestoreListCollection, firestoreQueryPublished } from '../services/firestoreRest.ts';
+import { getStudentProfileDocCached } from '../services/publishedContentCache.ts';
 import {
   addOrUpdateSubtitleTrack,
   appendVideoAuditLog,
@@ -224,8 +225,7 @@ async function resolveOptionalViewerContext(req: Request): Promise<ResolvedViewe
     const enrolledSubjectIds: string[] = [];
 
     try {
-      const studentDoc = await firestoreGetDocument<StudentAccountRecord>(
-        'students',
+      const studentDoc = await getStudentProfileDocCached(
         identity.uid,
         identity.bearerToken
       );
@@ -2395,12 +2395,27 @@ videosRouter.get(
 
     if (video.storageProvider === 'cloudinary') {
       const targetUrl = matchedRendition?.url || video.originalPlaybackUrl;
+      let parsedTarget: URL;
+      try {
+        parsedTarget = new URL(targetUrl);
+      } catch {
+        res.status(400).json({ error: 'Invalid video media URL.' });
+        return;
+      }
+      const host = parsedTarget.hostname.toLowerCase();
+      const isAllowedCloudinaryHost =
+        parsedTarget.protocol === 'https:' &&
+        (host === 'res.cloudinary.com' || host.endsWith('.cloudinary.com'));
+      if (!isAllowedCloudinaryHost) {
+        res.status(403).json({ error: 'Disallowed upstream media host.' });
+        return;
+      }
       if (video.accessLevel === 'public_app') {
-        res.redirect(302, targetUrl);
+        res.redirect(302, parsedTarget.toString());
         return;
       }
       const rangeHeader = typeof req.headers.range === 'string' ? req.headers.range : undefined;
-      const upstream = await fetch(targetUrl, {
+      const upstream = await fetch(parsedTarget.toString(), {
         headers: rangeHeader ? { Range: rangeHeader } : undefined,
       });
       if (!upstream.ok && upstream.status !== 206) {

@@ -721,13 +721,19 @@ export function buildCloudinaryImageCropUrl(params: {
 export function verifyCloudinaryWebhookSignature(
   rawBody: string,
   timestampHeader: string | undefined,
-  signatureHeader: string | undefined
+  signatureHeader: string | undefined,
+  maxSkewSeconds: number = 300
 ): boolean {
   const cfg = getCloudinaryConfig();
   if (!cfg || !timestampHeader || !signatureHeader) return false;
+  const parsedTs = Number(timestampHeader.trim());
+  if (!Number.isFinite(parsedTs) || parsedTs <= 0) return false;
+  const nowSeconds = Math.floor(Date.now() / 1000);
+  if (Math.abs(nowSeconds - parsedTs) > maxSkewSeconds) return false;
+
   const expected = crypto
     .createHash('sha1')
-    .update(`${rawBody}${timestampHeader}${cfg.apiSecret}`)
+    .update(`${rawBody}${timestampHeader.trim()}${cfg.apiSecret}`)
     .digest('hex');
   try {
     const a = Buffer.from(expected, 'hex');
@@ -738,4 +744,5 @@ export function verifyCloudinaryWebhookSignature(
     return false;
   }
 }
+
 

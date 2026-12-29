@@ -54,14 +54,14 @@ interface CacheEntry<T> {
   timestamp: number;
 }
 
-const CURRICULUM_CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes (auto-cleared on admin write)
+const CURRICULUM_CACHE_TTL_MS = 30 * 60 * 1000; // 30 minutes (auto-cleared on curriculum write)
 const curriculumContentCache = new Map<string, CacheEntry<Record<string, unknown>>>();
 const boardsStreamsCache = new Map<string, CacheEntry<Record<string, unknown>>>();
 
 registerServerCacheClearer(() => {
   curriculumContentCache.clear();
   boardsStreamsCache.clear();
-});
+}, ['curriculum']);
 
 function isQuotaError(err: unknown): boolean {
   return isQuotaErrorLike(err);
@@ -186,6 +186,7 @@ curriculumRouter.get('/content', async (req, res) => {
   const cachedEntry = curriculumContentCache.get(cacheKey);
   if (!forceRefresh && cachedEntry && Date.now() - cachedEntry.timestamp < CURRICULUM_CACHE_TTL_MS) {
     recordCacheHit('curriculum', 9);
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json({
       ...cachedEntry.payload,
       servedFromCache: true,
@@ -334,6 +335,7 @@ curriculumRouter.get('/content', async (req, res) => {
           : 'No published subjects for this stream yet. Add and publish curriculum in the Admin Portal.',
     };
     curriculumContentCache.set(cacheKey, { payload: resultPayload, timestamp: Date.now() });
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json(resultPayload);
   } catch (err: unknown) {
     if (isQuotaError(err)) {
@@ -352,8 +354,9 @@ curriculumRouter.get('/content', async (req, res) => {
       });
       return;
     }
+    console.error('[curriculum-content-error]', err instanceof Error ? err.message : 'Unknown error');
     res.status(500).json({
-      error: err instanceof Error ? err.message : 'Unable to load published curriculum.',
+      error: 'Unable to load published curriculum. Please try again shortly.',
     });
   }
 });

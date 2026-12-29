@@ -39,7 +39,7 @@ const adminRoleCache = new Map<
 
 registerServerCacheClearer(() => {
   adminRoleCache.clear();
-});
+}, ['auth']);
 
 export function getCachedAdminProfileRecord(uid: string): AdminUserProfile | null | undefined {
   const entry = adminRoleCache.get(uid);

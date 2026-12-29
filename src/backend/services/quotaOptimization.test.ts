@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildRunQueryBody,
   firestoreQueryPublished,
   getFirestoreBaseUrl,
 } from './firestoreRest.ts';
@@ -16,7 +17,10 @@ import {
 import {
   __resetQuotaTrackerForTests,
   clearAllServerCaches,
+  clearServerCachesForScopes,
+  estimateEnterpriseReadUnits,
   getQuotaUsageSnapshot,
+  registerServerCacheClearer,
 } from './quotaTracker.ts';
 import {
   __resetStudentProfileStoreForTests,
@@ -316,3 +320,46 @@ test('per-UID student caches prevent duplicate reads and write-skip avoids no-op
     globalThis.fetch = originalFetch;
   }
 });
+
+test('scoped cache invalidation leaves unrelated caches warm', () => {
+  let authClears = 0;
+  let mediaClears = 0;
+  let adClears = 0;
+  registerServerCacheClearer(() => {
+    authClears += 1;
+  }, ['auth']);
+  registerServerCacheClearer(() => {
+    mediaClears += 1;
+  }, ['media']);
+  registerServerCacheClearer(() => {
+    adClears += 1;
+  }, ['adControls']);
+
+  clearServerCachesForScopes(['adControls']);
+  assert.equal(adClears, 1);
+  assert.equal(mediaClears, 0);
+  assert.equal(authClears, 0);
+
+  clearServerCachesForScopes(['media']);
+  assert.equal(mediaClears, 1);
+  assert.equal(authClears, 0);
+});
+
+test('buildRunQueryBody supports selectFields projection and Enterprise 4 KiB read estimation', () => {
+  const body = buildRunQueryBody({
+    collectionName: 'uploaded_assets_chunks',
+    where: { fieldPath: 'assetId', value: 'asset-99' },
+    selectFields: ['id', 'assetId'],
+    limit: 50,
+  });
+  const sq = body.structuredQuery as Record<string, unknown>;
+  assert.deepEqual(sq.select, {
+    fields: [{ fieldPath: 'id' }, { fieldPath: 'assetId' }],
+  });
+
+  assert.equal(estimateEnterpriseReadUnits(1, 512), 1);
+  assert.equal(estimateEnterpriseReadUnits(1, 8192), 2);
+  assert.equal(estimateEnterpriseReadUnits(1, 650_000), 159);
+  assert.equal(estimateEnterpriseReadUnits(10, 4096), 10);
+});
+

@@ -50,7 +50,7 @@ registerServerCacheClearer(() => {
   cachedTagsAt = 0;
   cachedContentMetaAt = 0;
   cachedAnalyticsAt = 0;
-});
+}, ['seo']);
 
 function incrementMapCounter(target: Record<string, number>, key: string, maxKeys: number = 80): void {
   const clean = key.trim().slice(0, 80);

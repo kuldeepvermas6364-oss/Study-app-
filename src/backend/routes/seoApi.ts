@@ -75,7 +75,7 @@ let cachedCatalog: { items: SearchableStudyItem[]; builtAt: number } | null = nu
 
 registerServerCacheClearer(() => {
   cachedCatalog = null;
-});
+}, ['seo', 'curriculum', 'pyq']);
 
 function inferYearFromText(text: string): number | null {
   const m = text.match(/\b(202[0-7])\b/);
