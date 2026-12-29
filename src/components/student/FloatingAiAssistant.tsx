@@ -492,6 +492,7 @@ export function FloatingAiAssistant({
       >
         <button
           type="button"
+          data-guide-target="floating-ai"
           title="Vidya AI"
           aria-label="Open Vidya AI assistant. Drag to reposition or click to toggle."
           onPointerDown={handlePointerDown}

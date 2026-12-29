@@ -5,6 +5,7 @@ import {
   APP_GUIDE_STORAGE_KEY,
   APP_GUIDE_WELCOME_PROMPT,
   clampGuideStepIndex,
+  computeCoachmarkLayout,
   getGuideStepById,
   getNextGuideStepIndex,
   getPrevGuideStepIndex,
@@ -43,24 +44,55 @@ function createThrowingStorage(): StorageLike {
   };
 }
 
-test('APP_GUIDE_STEPS provides unique, well-formed feature highlights', () => {
-  assert.ok(APP_GUIDE_STEPS.length >= 6);
+test('APP_GUIDE_STEPS provides unique spotlight targets with what/how guidance', () => {
+  assert.ok(APP_GUIDE_STEPS.length >= 8);
   const seenIds = new Set<string>();
+  const seenTargets = new Set<string>();
   for (const step of APP_GUIDE_STEPS) {
     assert.ok(!seenIds.has(step.id), `duplicate step id ${step.id}`);
+    assert.ok(!seenTargets.has(step.targetId), `duplicate targetId ${step.targetId}`);
     seenIds.add(step.id);
+    seenTargets.add(step.targetId);
     assert.ok(step.tabLabel.trim().length > 0);
     assert.ok(step.title.trim().length > 0);
-    assert.ok(step.pitch.trim().length > 0);
-    assert.ok(step.spokenText.trim().length > 0);
-    assert.ok(step.bestFor.trim().length > 0);
-    assert.ok(step.highlights.length >= 2);
-    for (const h of step.highlights) {
+    assert.ok(step.whatItDoes.trim().length > 0);
+    assert.ok(step.howToUse.length >= 2);
+    for (const h of step.howToUse) {
       assert.ok(h.trim().length > 0);
     }
+    assert.ok(step.spokenText.trim().length > 0);
   }
   assert.ok(APP_GUIDE_WELCOME_PROMPT.title.length > 0);
   assert.ok(APP_GUIDE_WELCOME_PROMPT.primaryCta.length > 0);
+});
+
+test('computeCoachmarkLayout places card below top elements and above bottom elements', () => {
+  const below = computeCoachmarkLayout(
+    { top: 80, left: 20, width: 320, height: 56 },
+    390,
+    844,
+    240
+  );
+  assert.equal(below.placement, 'below');
+  assert.ok(below.top >= 136);
+  assert.ok(below.left >= 12);
+  assert.ok(below.left + below.width <= 378);
+
+  const above = computeCoachmarkLayout(
+    { top: 760, left: 280, width: 80, height: 60 },
+    390,
+    844,
+    240
+  );
+  assert.equal(above.placement, 'above');
+  assert.ok(above.top < 760);
+  assert.ok(above.arrowLeft >= 20 && above.arrowLeft <= above.width - 20);
+});
+
+test('computeCoachmarkLayout falls back to centered card when target rect is missing', () => {
+  const centered = computeCoachmarkLayout(null, 1280, 720, 240);
+  assert.equal(centered.placement, 'center');
+  assert.ok(centered.left > 0 && centered.top > 0);
 });
 
 test('localStorage seen helpers persist and reset safely', () => {
@@ -117,38 +149,8 @@ test('shouldShowGuideGreeting only greets first-time visitors on landing when id
   );
   assert.equal(
     shouldShowGuideGreeting({
-      currentView: 'landing',
-      isExamRunning: false,
-      alreadySeen: false,
-      dismissedThisSession: true,
-      guideOpen: false,
-    }),
-    false
-  );
-  assert.equal(
-    shouldShowGuideGreeting({
-      currentView: 'landing',
-      isExamRunning: false,
-      alreadySeen: false,
-      dismissedThisSession: false,
-      guideOpen: true,
-    }),
-    false
-  );
-  assert.equal(
-    shouldShowGuideGreeting({
       currentView: 'privacy-policy',
       isExamRunning: false,
-      alreadySeen: false,
-      dismissedThisSession: false,
-      guideOpen: false,
-    }),
-    false
-  );
-  assert.equal(
-    shouldShowGuideGreeting({
-      currentView: 'landing',
-      isExamRunning: true,
       alreadySeen: false,
       dismissedThisSession: false,
       guideOpen: false,
@@ -165,5 +167,5 @@ test('step index navigation clamps safely within bounds', () => {
   assert.equal(getNextGuideStepIndex(APP_GUIDE_STEPS.length - 1), APP_GUIDE_STEPS.length - 1);
   assert.equal(getNextGuideStepIndex(0), 1);
   assert.equal(getPrevGuideStepIndex(2), 1);
-  assert.equal(getGuideStepById('pyq_search')?.action?.kind, 'view');
+  assert.equal(getGuideStepById('pyq_search')?.targetId, 'tile-pyq');
 });

@@ -1124,7 +1124,7 @@ export default function App() {
                 onClick={() => setAppGuideTrigger((prev) => prev + 1)}
                 className="hover:underline cursor-pointer font-medium text-blue-700 dark:text-blue-400 whitespace-nowrap shrink-0"
               >
-                App Guide
+                Live Tour
               </button>
             )}
           </div>
@@ -1208,6 +1208,7 @@ export default function App() {
 
             <button
               type="button"
+              data-guide-target="nav-study"
               onClick={() => {
                 setMobileCreateSheetOpen(false);
                 setBottomStudyMenuOpen((prev) => !prev);
@@ -1234,6 +1235,7 @@ export default function App() {
 
             <button
               type="button"
+              data-guide-target="nav-profile"
               onClick={() =>
                 handleOpenStudentWorkspace('normal', 'profile', { profileTab: 'dashboard' })
               }

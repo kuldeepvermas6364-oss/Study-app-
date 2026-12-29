@@ -1,28 +1,46 @@
 import type { AppViewRoute } from '../../components/layout/TopBar.tsx';
-import type { StudentSectionId } from '../types/accessibility.ts';
 import type { TestsDashboardTab } from '../../components/student/PracticeTestsSection.tsx';
 import type { ProfileWorkspaceTab } from '../../components/student/StudentProfilePanel.tsx';
+import type { StudentSectionId } from '../types/accessibility.ts';
 
 export const APP_GUIDE_STORAGE_KEY = 'vidyasetu_guide_seen_v1';
 export const APP_GUIDE_GREETING_DELAY_MS = 1800;
 
 export type AppGuideStepId =
-  | 'welcome'
-  | 'study_notes'
+  | 'search_bar'
+  | 'normal_learning'
   | 'pyq_search'
-  | 'audio_mode'
+  | 'ai_assistant'
+  | 'scan_learn'
   | 'mock_tests'
-  | 'ai_scanner'
-  | 'planner_profile';
+  | 'track_progress'
+  | 'study_menu'
+  | 'profile_menu'
+  | 'floating_ai';
+
+export type AppGuideTargetId =
+  | 'search-bar'
+  | 'tile-normal'
+  | 'tile-pyq'
+  | 'tile-ai'
+  | 'tile-scanner'
+  | 'tile-tests'
+  | 'tile-progress'
+  | 'nav-study'
+  | 'nav-profile'
+  | 'floating-ai';
 
 export type AppGuideIconKey =
-  | 'hand'
-  | 'book'
   | 'search'
-  | 'headphones'
-  | 'award'
+  | 'book'
+  | 'file'
   | 'sparkles'
-  | 'calendar';
+  | 'camera'
+  | 'award'
+  | 'chart'
+  | 'menu'
+  | 'user'
+  | 'bot';
 
 export type AppGuideAccent = 'blue' | 'indigo' | 'emerald' | 'amber' | 'teal' | 'rose' | 'slate';
 
@@ -43,14 +61,18 @@ export type AppGuideNavigationAction =
 
 export interface AppGuideStep {
   id: AppGuideStepId;
+  targetId: AppGuideTargetId;
+  /** Route that contains this spotlight target. Tour navigates here automatically. */
+  route: 'landing' | 'any';
   icon: AppGuideIconKey;
   accent: AppGuideAccent;
   tabLabel: string;
   eyebrow: string;
   title: string;
-  pitch: string;
-  highlights: string[];
-  bestFor: string;
+  /** Short explanation of what this real button/card does. */
+  whatItDoes: string;
+  /** Practical step-by-step instructions for how to use it. */
+  howToUse: string[];
   spokenText: string;
   action?: AppGuideNavigationAction;
 }
@@ -62,177 +84,317 @@ export interface StorageLike {
 }
 
 export const APP_GUIDE_WELCOME_PROMPT = {
-  title: 'Namaste! VidyaSetu mein swagat hai',
+  title: 'Namaste! Live Tour Karein?',
   message:
-    'Pehli baar aaye hain? Main aapko 1 minute mein dikha deta hoon ki yahan padhai ke kaun-kaun se khaas features hain.',
-  primaryCta: 'Features Dekhein',
+    'Main aapki screen par chalkar dikhata hoon — kaun sa button kya kaam karta hai aur kaise use karte hain.',
+  primaryCta: 'Tour Shuru Karein',
   dismissCta: 'Abhi Nahi',
 } as const;
 
 export const APP_GUIDE_STEPS: readonly AppGuideStep[] = [
   {
-    id: 'welcome',
-    icon: 'hand',
+    id: 'search_bar',
+    targetId: 'search-bar',
+    route: 'landing',
+    icon: 'search',
     accent: 'blue',
-    tabLabel: 'Swagat',
-    eyebrow: 'Shuruat',
-    title: 'Aaiye, aapko apna study helper dikhata hoon',
-    pitch:
-      'Jaise kisi acchi kitab ki dukaan par koi samjha kar sahi kitab deta hai, waise hi VidyaSetu aapki Class 10 aur Class 12 board tayyari ko aasan banata hai.',
-    highlights: [
-      'UP Board, CBSE, BSEB aur MPBSE ke liye bilkul free resources',
-      'Hindi, Hinglish aur English medium mein aasan navigation',
-      'Mobile aur desktop dono par tez, saaf aur distraction-free design',
+    tabLabel: 'Search',
+    eyebrow: 'Screen Guide · Search Bar',
+    title: 'Smart Search Bar',
+    whatItDoes:
+      'Yahan se aap seedha koi bhi UP Board, CBSE, BSEB ya MPBSE ka PYQ, Model Paper aur Notes dhoondh sakte hain.',
+    howToUse: [
+      'Box par click karte hi trending papers dikhai denge.',
+      'Hindi, Hinglish ya English mein likhein jaise "12 Hindi 2026" aur Search dabayein.',
     ],
-    bestFor: 'Class 10 & 12 ke sabhi board students',
     spokenText:
-      'Namaste! VidyaSetu mein aapka swagat hai. Yahan Class 10 aur 12 ke UP Board, CBSE, BSEB aur MPBSE ke notes, previous year papers, mock tests aur audio learning sab kuch ek hi jagah milta hai.',
+      'Ye upar wala Smart Search Bar hai. Is par click karte hi trending papers dikhte hain, aur aap Hindi ya English mein likhkar koi bhi paper turant khoj sakte hain.',
+    action: {
+      kind: 'view',
+      view: 'search',
+      label: 'Search Kholein',
+    },
   },
   {
-    id: 'study_notes',
+    id: 'normal_learning',
+    targetId: 'tile-normal',
+    route: 'landing',
     icon: 'book',
-    accent: 'indigo',
-    tabLabel: 'Notes & PDF',
-    eyebrow: 'Sabse Zyada Pasand',
-    title: 'Chapter Notes & Smart PDF Reader',
-    pitch:
-      'Sirf plain PDF nahi — yahan notes, model papers aur PDF files ko aaram se padhne ke liye marker highlight, page jump aur dark mode reader milta hai.',
-    highlights: [
-      'Subject aur chapter ke hisaab se saaf organized study material',
-      'Built-in PDF Reader mein color highlighter aur smooth page turn',
-      'Baar-baar kholne par fast loading aur offline-friendly access',
+    accent: 'blue',
+    tabLabel: 'Normal',
+    eyebrow: 'Screen Guide · Padhai',
+    title: 'Normal Learning (Notes & PDF)',
+    whatItDoes:
+      'Yahan sabhi Class 10 aur 12 ke subjects, chapter notes aur smart PDF reader ek saaf jagah milte hain.',
+    howToUse: [
+      'Is blue card par tap karein aur apna subject chunein.',
+      'PDF kholkar highlighter marker se important lines mark karein.',
     ],
-    bestFor: 'Daily revision aur exam ke pehle quick notes',
     spokenText:
-      'Notes aur PDF section mein aapko chapter wise study material aur model papers milte hain. Built-in reader mein aap important lines highlight kar sakte hain aur aaram se padh sakte hain.',
+      'Ye Normal Learning card hai. Yahan se aap apne subject ke chapter notes aur smart PDF reader khol sakte hain.',
     action: {
       kind: 'workspace',
       mode: 'normal',
       section: 'study_material',
-      label: 'Study Material Kholein',
+      label: 'Study Material',
     },
   },
   {
     id: 'pyq_search',
-    icon: 'search',
-    accent: 'amber',
-    tabLabel: 'PYQ & Search',
-    eyebrow: 'Exam Special',
-    title: 'PYQ Bank & Smart Search',
-    pitch:
-      'Board exam mein kaun se sawaal baar-baar aate hain? Bas type karein jaise "UP Board 12 Hindi 2026" aur seedha sahi paper aur set nikaalein.',
-    highlights: [
-      'Previous Year Question Papers aur Model Papers saal ke hisaab se',
-      'Hindi, English aur Hinglish teenon tarike se smart search',
-      'Direct download aur clear summary table ke saath dedicated pages',
+    targetId: 'tile-pyq',
+    route: 'landing',
+    icon: 'file',
+    accent: 'indigo',
+    tabLabel: 'PYQ',
+    eyebrow: 'Screen Guide · Papers',
+    title: 'PYQ & Paper Bank',
+    whatItDoes:
+      'Pichle saalon ke board question papers aur model papers year-wise dekhne aur download karne ke liye.',
+    howToUse: [
+      'Is purple card ko kholein aur Board, Class aur Year filter chunein.',
+      'Paper ke andar direct PDF view aur download button milega.',
     ],
-    bestFor: 'Paper pattern samajhne aur repeated questions pakadne ke liye',
     spokenText:
-      'PYQ Bank aur Smart Search se aap pichle saalon ke question papers aur model papers turant dhoondh sakte hain. Hindi, Hinglish ya English kisi mein bhi search karein.',
+      'Ye PYQ and Search card hai. Yahan se pichle saalon ke board question papers aur model papers saal ke hisaab se mil jaate hain.',
     action: {
       kind: 'view',
       view: 'pyq',
-      label: 'PYQ Bank Dekhein',
+      label: 'PYQ Bank',
     },
   },
   {
-    id: 'audio_mode',
-    icon: 'headphones',
+    id: 'ai_assistant',
+    targetId: 'tile-ai',
+    route: 'landing',
+    icon: 'sparkles',
     accent: 'emerald',
-    tabLabel: 'Audio Mode',
-    eyebrow: 'Hands-Free Padhai',
-    title: 'Audio Learning (Sun kar Yaad Karein)',
-    pitch:
-      'Aankhon ko aaram dena ho ya safar mein revision karna ho — chapters aur notes ko apni pasand ki speed par sun kar yaad karein.',
-    highlights: [
-      'Paragraph-by-paragraph playback, pause, resume aur speed control',
-      'Voice command aur high-contrast accessible layout ka support',
-      'Bina screen dekhe lambi revision sessions ke liye badhiya',
+    tabLabel: 'AI Teacher',
+    eyebrow: 'Screen Guide · Doubts',
+    title: 'AI Study Assistant',
+    whatItDoes:
+      'Kisi mushkil sawaal ya topic ko step-by-step aasan Hindi ya English mein samajhne ke liye.',
+    howToUse: [
+      'Apna doubt type karein, bol kar puchhein ya copy/kitab ki photo jodein.',
+      'Answer ko aap "Listen" button dabakar sun bhi sakte hain.',
     ],
-    bestFor: 'Revision, travel time aur visually impaired students',
     spokenText:
-      'Audio Learning mode mein aap chapters aur notes ko sun kar yaad kar sakte hain. Ismein speed control, pause resume aur paragraph jump ki suvidha milti hai.',
+      'Ye AI Study Assistant hai. Yahan aap koi bhi sawaal likhkar, bolkar ya photo bhejkar aasan bhasha mein samajh sakte hain.',
     action: {
-      kind: 'view',
-      view: 'audio',
-      label: 'Audio Mode Chalein',
+      kind: 'workspace',
+      mode: 'normal',
+      section: 'ai_teacher',
+      label: 'AI Kholein',
+    },
+  },
+  {
+    id: 'scan_learn',
+    targetId: 'tile-scanner',
+    route: 'landing',
+    icon: 'camera',
+    accent: 'amber',
+    tabLabel: 'Scanner',
+    eyebrow: 'Screen Guide · Camera',
+    title: 'Scan & Learn (OCR)',
+    whatItDoes:
+      'Kitab ya notebook ke page ki photo kheench kar uska text nikaalne aur padhne ke liye.',
+    howToUse: [
+      'Camera ya gallery se clear photo select karein.',
+      'Text extract hote hi use padhein, save karein ya AI se samjhein.',
+    ],
+    spokenText:
+      'Ye Scan and Learn tool hai. Isse aap kitab ke page ki photo kheench kar text nikaal sakte hain aur turant padh sakte hain.',
+    action: {
+      kind: 'workspace',
+      mode: 'normal',
+      section: 'scanner',
+      label: 'Scanner Kholein',
     },
   },
   {
     id: 'mock_tests',
+    targetId: 'tile-tests',
+    route: 'landing',
     icon: 'award',
     accent: 'teal',
-    tabLabel: 'Mock Tests',
-    eyebrow: 'Practice',
-    title: 'Online Mock Tests & Instant Score',
-    pitch:
-      'Padhai asli tabhi pakki hoti hai jab aap khud test dein. Time ke saath mock test lagayein aur turant apna score aur sahi jawaab dekhein.',
-    highlights: [
-      'Timer-based practice tests bilkul exam jaisa anubhav dene ke liye',
-      'Test khatam hote hi result aur weak topics ki samajh',
-      'Bina kisi pressure ke jitni baar chahein practice karein',
+    tabLabel: 'Tests',
+    eyebrow: 'Screen Guide · Practice',
+    title: 'Online Mock Tests',
+    whatItDoes:
+      'Asli exam jaisi practice — timer ke saath questions solve karke apni tayyari jaanchein.',
+    howToUse: [
+      'Available test chunein aur Start Test dabayein.',
+      'Submit karte hi instant score aur sahi answers dekhein.',
     ],
-    bestFor: 'Speed, confidence aur accuracy badhane ke liye',
     spokenText:
-      'Online Mock Tests mein aap timer ke saath practice kar sakte hain aur turant apna score dekh sakte hain, jisse board exam ka dar kam hota hai.',
+      'Ye Mock Tests card hai. Yahan timer ke saath practice test dekar aap turant apna score check kar sakte hain.',
     action: {
       kind: 'workspace',
       mode: 'normal',
       section: 'practice',
       practiceTab: 'available',
-      label: 'Mock Test Shuru Karein',
+      label: 'Test Dekhein',
     },
   },
   {
-    id: 'ai_scanner',
-    icon: 'sparkles',
+    id: 'track_progress',
+    targetId: 'tile-progress',
+    route: 'landing',
+    icon: 'chart',
     accent: 'rose',
-    tabLabel: 'AI & Scanner',
-    eyebrow: 'Smart Tools',
-    title: 'Scan & Learn (OCR) + Vidya AI',
-    pitch:
-      'Kisi kitab ka sawaal atak gaya? Photo khinch kar Scan karein ya neeche right side wale Vidya AI button se aasan bhasha mein samjhein.',
-    highlights: [
-      'Textbook photo ya page se text nikaal kar padhne ka OCR tool',
-      'English aur Hindi dono mein step-by-step doubt solving',
-      'Har page se seedha khulne wala quick floating assistant',
+    tabLabel: 'Progress',
+    eyebrow: 'Screen Guide · Report',
+    title: 'Track Progress',
+    whatItDoes:
+      'Aapne kitne mock tests diye, kis subject mein achha score hai aur kahan mehnat chahiye — sab yahan dikhta hai.',
+    howToUse: [
+      'Is pink card par click karke apna analytics report kholein.',
+      'Weak topics dekhkar unka revision plan bana lein.',
     ],
-    bestFor: 'Turant doubt clear karne aur mushkil topics samajhne ke liye',
     spokenText:
-      'Scan and Learn aur Vidya AI se aap kisi bhi sawaal ki photo kheench kar ya type karke aasan bhasha mein samajh sakte hain.',
+      'Ye Track Progress card hai. Yahan aap apni exam tayyari aur mock test scores ka poora record dekh sakte hain.',
     action: {
       kind: 'workspace',
       mode: 'normal',
-      section: 'ai_teacher',
-      label: 'Vidya AI Kholein',
+      section: 'practice',
+      practiceTab: 'analytics',
+      label: 'Analytics',
     },
   },
   {
-    id: 'planner_profile',
-    icon: 'calendar',
-    accent: 'slate',
-    tabLabel: 'Planner & Profile',
-    eyebrow: 'Aapka Space',
-    title: 'Study Planner, Bookmarks & Profile',
-    pitch:
-      'Apne roz ke padhai goals set karein, important chapters bookmark karein, aur apni progress aur history ek hi profile mein dekhein.',
-    highlights: [
-      'Daily study planner aur revision schedule track karne ki suvidha',
-      'Saved bookmarks, reading history aur personal dashboard',
-      'Aasaan settings: Dark mode, text size aur high-contrast borders',
+    id: 'study_menu',
+    targetId: 'nav-study',
+    route: 'any',
+    icon: 'menu',
+    accent: 'indigo',
+    tabLabel: 'Study Menu',
+    eyebrow: 'Screen Guide · Bottom Menu',
+    title: 'Study Menu (Notes, Audio & Planner)',
+    whatItDoes:
+      'Neeche is button mein Study Material, Audio Learning aur Daily Study Planner ek hi jagah milte hain.',
+    howToUse: [
+      'Kisi bhi page se neeche "Study" par tap karein.',
+      'Khule hue menu se Study Material, PYQ Search ya Planner chunein.',
     ],
-    bestFor: 'Lagatar consistency aur organized board tayyari',
     spokenText:
-      'Study Planner aur Profile mein aap apna daily target, bookmarks, history aur accessibility settings manage kar sakte hain. Ab bejhijhak padhai shuru karein!',
+      'Neeche wala ye Study button aapka shortcut menu hai. Ismein Study Material, Audio Mode aur Study Planner ek saath milte hain.',
+    action: {
+      kind: 'view',
+      view: 'audio',
+      label: 'Audio Mode',
+    },
+  },
+  {
+    id: 'profile_menu',
+    targetId: 'nav-profile',
+    route: 'any',
+    icon: 'user',
+    accent: 'slate',
+    tabLabel: 'Profile',
+    eyebrow: 'Screen Guide · Aapka Khata',
+    title: 'Profile, Bookmarks & Settings',
+    whatItDoes:
+      'Aapka login dashboard, saved bookmarks, reading history, rewards aur accessibility settings yahan rehti hain.',
+    howToUse: [
+      'Neeche right corner mein "प्रोफाइल" par tap karein.',
+      'Yahan se bookmarks, history aur dark mode / text size badal sakte hain.',
+    ],
+    spokenText:
+      'Ye Profile button hai. Yahan se aap apne bookmarks, history, daily rewards aur display settings manage kar sakte hain.',
     action: {
       kind: 'workspace',
       mode: 'normal',
       section: 'profile',
       profileTab: 'dashboard',
-      label: 'Meri Profile Dekhein',
+      label: 'Profile Kholein',
     },
   },
+  {
+    id: 'floating_ai',
+    targetId: 'floating-ai',
+    route: 'any',
+    icon: 'bot',
+    accent: 'blue',
+    tabLabel: 'Quick AI',
+    eyebrow: 'Screen Guide · Har Page Par',
+    title: 'Quick Floating Vidya AI',
+    whatItDoes:
+      'Yeh chhota button har page par aapke saath rehta hai — padhte-padhte bina page chhode doubt puchhne ke liye.',
+    howToUse: [
+      'Is gol sparkle button par tap karke instant chat panel kholein.',
+      'Chahein to ise drag karke screen par kahin bhi rakh sakte hain.',
+    ],
+    spokenText:
+      'Ye bottom-right wala Quick Vidya AI button hai. Padhte waqt bina page chhode turant doubt puchhne ke liye ise tap karein. Tour poora hua, shubh tayyari!',
+  },
 ];
+
+export interface SpotlightRect {
+  top: number;
+  left: number;
+  width: number;
+  height: number;
+}
+
+export interface CoachmarkLayout {
+  placement: 'above' | 'below' | 'center';
+  top: number;
+  left: number;
+  width: number;
+  /** X position of the pointer triangle relative to the card's left edge. */
+  arrowLeft: number;
+}
+
+/**
+ * Computes a collision-safe coachmark card position anchored above or below the
+ * highlighted DOM element while avoiding the viewport edges and mobile bottom bar.
+ */
+export function computeCoachmarkLayout(
+  targetRect: SpotlightRect | null,
+  viewportWidth: number,
+  viewportHeight: number,
+  cardHeight = 250,
+  bottomReserved = 82
+): CoachmarkLayout {
+  const sideMargin = 12;
+  const topMargin = 12;
+  const gap = 14;
+  const maxCardWidth = 360;
+  const width = Math.max(240, Math.min(maxCardWidth, viewportWidth - sideMargin * 2));
+
+  if (!targetRect || targetRect.width <= 0 || targetRect.height <= 0) {
+    return {
+      placement: 'center',
+      top: Math.max(topMargin, Math.round((viewportHeight - cardHeight) / 2)),
+      left: Math.round((viewportWidth - width) / 2),
+      width,
+      arrowLeft: Math.round(width / 2),
+    };
+  }
+
+  const targetCenterX = targetRect.left + targetRect.width / 2;
+  const rawLeft = targetCenterX - width / 2;
+  const left = Math.max(sideMargin, Math.min(viewportWidth - width - sideMargin, Math.round(rawLeft)));
+  const arrowLeft = Math.max(20, Math.min(width - 20, Math.round(targetCenterX - left)));
+
+  const spaceBelow = viewportHeight - bottomReserved - (targetRect.top + targetRect.height);
+  const spaceAbove = targetRect.top - topMargin;
+
+  let placement: 'above' | 'below';
+  let top: number;
+
+  if (spaceBelow >= cardHeight + gap || spaceBelow >= spaceAbove) {
+    placement = 'below';
+    const ideal = targetRect.top + targetRect.height + gap;
+    const maxTop = viewportHeight - bottomReserved - cardHeight;
+    top = Math.max(topMargin, Math.min(Math.max(topMargin, maxTop), Math.round(ideal)));
+  } else {
+    placement = 'above';
+    const ideal = targetRect.top - cardHeight - gap;
+    top = Math.max(topMargin, Math.round(ideal));
+  }
+
+  return { placement, top, left, width, arrowLeft };
+}
 
 function getDefaultStorage(): StorageLike | null {
   try {

@@ -3,24 +3,29 @@ import {
   ArrowRight,
   Award,
   BookOpen,
-  Calendar,
+  Bot,
+  Camera,
   Check,
   Compass,
+  FileText,
   Hand,
-  Headphones,
+  Menu,
   Search,
   Sparkles,
   Square,
+  TrendingUp,
+  User,
   Volume2,
   X,
 } from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { AppViewRoute } from '../layout/TopBar.tsx';
 import type { WorkspaceNavigationOptions } from '../views/LandingPage.tsx';
 import {
   APP_GUIDE_GREETING_DELAY_MS,
   APP_GUIDE_STEPS,
   APP_GUIDE_WELCOME_PROMPT,
+  computeCoachmarkLayout,
   getNextGuideStepIndex,
   getPrevGuideStepIndex,
   hasSeenAppGuide,
@@ -30,6 +35,7 @@ import {
   type AppGuideAccent,
   type AppGuideIconKey,
   type AppGuideNavigationAction,
+  type SpotlightRect,
 } from '../../shared/domain/appGuide.ts';
 import type { CoordinatedAudioState } from '../../shared/domain/audioManager.ts';
 import type { AudioSourceType, StudentSectionId } from '../../shared/types/accessibility.ts';
@@ -60,62 +66,70 @@ interface AppGuideHelperProps {
   onStopAudio: () => void;
 }
 
-const ACCENT_STYLES: Record<AppGuideAccent, { iconBox: string; activeTab: string; ctaBtn: string }> = {
+const ACCENT_STYLES: Record<AppGuideAccent, { iconBox: string; ctaBtn: string; ring: string }> = {
   blue: {
     iconBox: 'bg-blue-100 text-blue-700 dark:bg-blue-950/70 dark:text-blue-300',
-    activeTab: 'bg-blue-600 text-white border-blue-600',
     ctaBtn: 'bg-blue-600 hover:bg-blue-700 text-white',
+    ring: '#38bdf8',
   },
   indigo: {
     iconBox: 'bg-indigo-100 text-indigo-700 dark:bg-indigo-950/70 dark:text-indigo-300',
-    activeTab: 'bg-indigo-600 text-white border-indigo-600',
     ctaBtn: 'bg-indigo-600 hover:bg-indigo-700 text-white',
+    ring: '#818cf8',
   },
   emerald: {
     iconBox: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-950/70 dark:text-emerald-300',
-    activeTab: 'bg-emerald-600 text-white border-emerald-600',
     ctaBtn: 'bg-emerald-600 hover:bg-emerald-700 text-white',
+    ring: '#34d399',
   },
   amber: {
     iconBox: 'bg-amber-100 text-amber-800 dark:bg-amber-950/70 dark:text-amber-300',
-    activeTab: 'bg-amber-600 text-white border-amber-600',
     ctaBtn: 'bg-amber-600 hover:bg-amber-700 text-white',
+    ring: '#fbbf24',
   },
   teal: {
     iconBox: 'bg-teal-100 text-teal-700 dark:bg-teal-950/70 dark:text-teal-300',
-    activeTab: 'bg-teal-600 text-white border-teal-600',
     ctaBtn: 'bg-teal-600 hover:bg-teal-700 text-white',
+    ring: '#2dd4bf',
   },
   rose: {
     iconBox: 'bg-rose-100 text-rose-700 dark:bg-rose-950/70 dark:text-rose-300',
-    activeTab: 'bg-rose-600 text-white border-rose-600',
     ctaBtn: 'bg-rose-600 hover:bg-rose-700 text-white',
+    ring: '#fb7185',
   },
   slate: {
     iconBox: 'bg-slate-200 text-slate-800 dark:bg-slate-800 dark:text-slate-200',
-    activeTab: 'bg-slate-800 text-white border-slate-800 dark:bg-slate-100 dark:text-slate-900 dark:border-slate-100',
     ctaBtn: 'bg-slate-900 hover:bg-slate-800 text-white dark:bg-slate-100 dark:hover:bg-white dark:text-slate-900',
+    ring: '#94a3b8',
   },
 };
 
 function GuideIcon({ icon, className }: { icon: AppGuideIconKey; className: string }) {
   switch (icon) {
-    case 'hand':
-      return <Hand className={className} aria-hidden="true" />;
-    case 'book':
-      return <BookOpen className={className} aria-hidden="true" />;
     case 'search':
       return <Search className={className} aria-hidden="true" />;
-    case 'headphones':
-      return <Headphones className={className} aria-hidden="true" />;
-    case 'award':
-      return <Award className={className} aria-hidden="true" />;
+    case 'book':
+      return <BookOpen className={className} aria-hidden="true" />;
+    case 'file':
+      return <FileText className={className} aria-hidden="true" />;
     case 'sparkles':
       return <Sparkles className={className} aria-hidden="true" />;
-    case 'calendar':
-      return <Calendar className={className} aria-hidden="true" />;
+    case 'camera':
+      return <Camera className={className} aria-hidden="true" />;
+    case 'award':
+      return <Award className={className} aria-hidden="true" />;
+    case 'chart':
+      return <TrendingUp className={className} aria-hidden="true" />;
+    case 'menu':
+      return <Menu className={className} aria-hidden="true" />;
+    case 'user':
+      return <User className={className} aria-hidden="true" />;
+    case 'bot':
+      return <Bot className={className} aria-hidden="true" />;
   }
 }
+
+const SPOTLIGHT_PAD = 6;
 
 export function AppGuideHelper({
   currentView,
@@ -136,10 +150,16 @@ export function AppGuideHelper({
   const [dwellReady, setDwellReady] = useState(false);
   const [isOpen, setIsOpen] = useState(false);
   const [stepIndex, setStepIndex] = useState(0);
+  const [targetRect, setTargetRect] = useState<SpotlightRect | null>(null);
+  const [viewport, setViewport] = useState(() => ({
+    width: typeof window !== 'undefined' ? window.innerWidth : 390,
+    height: typeof window !== 'undefined' ? window.innerHeight : 844,
+  }));
+  const [cardHeight, setCardHeight] = useState(268);
 
   const lastTriggerRef = useRef(openTrigger);
-  const tabRowRef = useRef<HTMLDivElement | null>(null);
-  const activeTabRef = useRef<HTMLButtonElement | null>(null);
+  const cardRef = useRef<HTMLDivElement | null>(null);
+  const scrollCompletedRef = useRef<string | null>(null);
 
   const canShowLauncher = shouldShowGuideLauncher(currentView, isExamRunning);
   const showGreeting =
@@ -166,26 +186,74 @@ export function AppGuideHelper({
     }
   }, [audioState?.activeTrackId, onStopAudio]);
 
-  const openGuide = useCallback(
+  const measureTarget = useCallback((targetId: string, scrollIfNeeded: boolean) => {
+    if (typeof document === 'undefined' || typeof window === 'undefined') return;
+    setViewport({ width: window.innerWidth, height: window.innerHeight });
+
+    const el = document.querySelector<HTMLElement>(`[data-guide-target="${targetId}"]`);
+    if (!el) {
+      setTargetRect(null);
+      return;
+    }
+
+    const rect = el.getBoundingClientRect();
+    const isFixedBottom = rect.top > window.innerHeight - 130 && el.closest('nav, aside');
+
+    if (scrollIfNeeded && !isFixedBottom && scrollCompletedRef.current !== targetId) {
+      scrollCompletedRef.current = targetId;
+      el.scrollIntoView({
+        behavior: reducedMotion ? 'auto' : 'smooth',
+        block: 'center',
+        inline: 'nearest',
+      });
+    }
+
+    const updated = el.getBoundingClientRect();
+    if (updated.width <= 0 || updated.height <= 0) {
+      setTargetRect(null);
+      return;
+    }
+
+    const top = Math.max(4, updated.top - SPOTLIGHT_PAD);
+    const left = Math.max(4, updated.left - SPOTLIGHT_PAD);
+    const right = Math.min(window.innerWidth - 4, updated.right + SPOTLIGHT_PAD);
+    const bottom = Math.min(window.innerHeight - 4, updated.bottom + SPOTLIGHT_PAD);
+
+    setTargetRect({
+      top,
+      left,
+      width: Math.max(12, right - left),
+      height: Math.max(12, bottom - top),
+    });
+  }, [reducedMotion]);
+
+  const startTour = useCallback(
     (startIndex = 0) => {
+      scrollCompletedRef.current = null;
       setStepIndex(startIndex);
       setIsOpen(true);
       setDismissedThisSession(true);
-      onAnnounce('VidyaSetu App Guide khul gaya hai.', 'navigation');
+      const step = APP_GUIDE_STEPS[startIndex];
+      if (step && step.route === 'landing' && currentView !== 'landing') {
+        onNavigate('landing');
+      }
+      onAnnounce('Live screen tour shuru ho gaya hai.', 'navigation');
     },
-    [onAnnounce]
+    [currentView, onAnnounce, onNavigate]
   );
 
-  const closeGuide = useCallback(
+  const closeTour = useCallback(
     (markSeen: boolean) => {
       stopGuideAudioIfActive();
       setIsOpen(false);
+      setTargetRect(null);
+      scrollCompletedRef.current = null;
       setDismissedThisSession(true);
       if (markSeen) {
         markAppGuideSeen();
         setAlreadySeen(true);
       }
-      onAnnounce('VidyaSetu App Guide band hua.', 'navigation');
+      onAnnounce('Live tour band hua.', 'navigation');
     },
     [onAnnounce, stopGuideAudioIfActive]
   );
@@ -194,16 +262,24 @@ export function AppGuideHelper({
     setDismissedThisSession(true);
     markAppGuideSeen();
     setAlreadySeen(true);
-    onAnnounce('Welcome guide band kar diya gaya. Neeche Guide button se kabhi bhi kholein.', 'navigation');
+    onAnnounce('Tour greeting band ho gaya. Neeche Guide button se kabhi bhi start karein.', 'navigation');
   }, [onAnnounce]);
 
   const handleStepChange = useCallback(
     (nextIdx: number) => {
       if (nextIdx === stepIndex) return;
       stopGuideAudioIfActive();
+      scrollCompletedRef.current = null;
+      const nextStep = APP_GUIDE_STEPS[nextIdx];
+      if (nextStep && nextStep.route === 'landing' && currentView !== 'landing') {
+        onNavigate('landing');
+      }
       setStepIndex(nextIdx);
+      if (nextStep) {
+        onAnnounce(`Kadam ${nextIdx + 1}: ${nextStep.title}`, 'navigation');
+      }
     },
-    [stepIndex, stopGuideAudioIfActive]
+    [currentView, onAnnounce, onNavigate, stepIndex, stopGuideAudioIfActive]
   );
 
   const handleFeatureAction = useCallback(
@@ -213,6 +289,7 @@ export function AppGuideHelper({
       setAlreadySeen(true);
       setDismissedThisSession(true);
       setIsOpen(false);
+      setTargetRect(null);
       if (action.kind === 'view') {
         onNavigate(action.view);
       } else {
@@ -226,7 +303,7 @@ export function AppGuideHelper({
     [onAnnounce, onNavigate, onOpenStudentWorkspace, stopGuideAudioIfActive]
   );
 
-  // Dwell gently before greeting new visitors so arrival feels calm and unhurried.
+  // Dwell gently before greeting first-time visitors on landing.
   useEffect(() => {
     if (alreadySeen || dismissedThisSession || currentView !== 'landing' || isExamRunning) {
       return;
@@ -235,15 +312,15 @@ export function AppGuideHelper({
     return () => window.clearTimeout(timer);
   }, [alreadySeen, dismissedThisSession, currentView, isExamRunning]);
 
-  // Allow footer or other links to open the guide on demand.
+  // Allow footer or other links to start the live tour on demand.
   useEffect(() => {
     if (openTrigger !== lastTriggerRef.current) {
       lastTriggerRef.current = openTrigger;
-      openGuide(0);
+      startTour(0);
     }
-  }, [openTrigger, openGuide]);
+  }, [openTrigger, startTour]);
 
-  // Close guide automatically if user enters an active exam or admin route.
+  // Auto-close tour if user enters an exam or admin view.
   useEffect(() => {
     if (!canShowLauncher && isOpen) {
       stopGuideAudioIfActive();
@@ -251,13 +328,55 @@ export function AppGuideHelper({
     }
   }, [canShowLauncher, isOpen, stopGuideAudioIfActive]);
 
-  // Keyboard navigation inside the open guide dialog.
+  // Navigate if needed and continuously keep the spotlight glued to the real DOM target.
+  useEffect(() => {
+    if (!isOpen) return;
+
+    if (activeStep.route === 'landing' && currentView !== 'landing') {
+      onNavigate('landing');
+    }
+
+    let rafId = 0;
+    const sync = () => {
+      cancelAnimationFrame(rafId);
+      rafId = requestAnimationFrame(() => measureTarget(activeStep.targetId, false));
+    };
+
+    // First pass scrolls target into view; follow-up timers catch smooth scroll & route mount.
+    measureTarget(activeStep.targetId, true);
+    const t1 = window.setTimeout(() => measureTarget(activeStep.targetId, true), 180);
+    const t2 = window.setTimeout(() => measureTarget(activeStep.targetId, false), 420);
+    const t3 = window.setTimeout(() => measureTarget(activeStep.targetId, false), 720);
+
+    window.addEventListener('scroll', sync, true);
+    window.addEventListener('resize', sync);
+
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.clearTimeout(t1);
+      window.clearTimeout(t2);
+      window.clearTimeout(t3);
+      window.removeEventListener('scroll', sync, true);
+      window.removeEventListener('resize', sync);
+    };
+  }, [isOpen, activeStep, currentView, measureTarget, onNavigate]);
+
+  // Track rendered coachmark card height for accurate auto-flip positioning.
+  useLayoutEffect(() => {
+    if (!isOpen || !cardRef.current) return;
+    const h = Math.round(cardRef.current.getBoundingClientRect().height);
+    if (h > 0 && Math.abs(h - cardHeight) > 4) {
+      setCardHeight(h);
+    }
+  }, [isOpen, stepIndex, cardHeight, targetRect]);
+
+  // Keyboard shortcuts during live tour.
   useEffect(() => {
     if (!isOpen) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') {
         event.preventDefault();
-        closeGuide(true);
+        closeTour(true);
       } else if (event.key === 'ArrowRight') {
         event.preventDefault();
         handleStepChange(getNextGuideStepIndex(stepIndex));
@@ -268,17 +387,7 @@ export function AppGuideHelper({
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [isOpen, stepIndex, closeGuide, handleStepChange]);
-
-  // Keep the selected feature tab gently scrolled into view on narrow screens.
-  useEffect(() => {
-    if (!isOpen || !activeTabRef.current || !tabRowRef.current) return;
-    activeTabRef.current.scrollIntoView({
-      behavior: reducedMotion ? 'auto' : 'smooth',
-      inline: 'center',
-      block: 'nearest',
-    });
-  }, [stepIndex, isOpen, reducedMotion]);
+  }, [isOpen, stepIndex, closeTour, handleStepChange]);
 
   if (!canShowLauncher) return null;
 
@@ -288,201 +397,235 @@ export function AppGuideHelper({
 
   const transitionClass = reducedMotion ? '' : 'transition-all duration-200 ease-out';
 
+  const layout = computeCoachmarkLayout(
+    targetRect,
+    viewport.width,
+    viewport.height,
+    cardHeight,
+    targetRect && targetRect.top > viewport.height - 130 ? 12 : 76
+  );
+
   return (
     <>
       {/* Persistent bottom-left Guide launcher (opposite FloatingAiAssistant on right) */}
-      <aside
-        aria-label="VidyaSetu App Guide helper"
-        className="fixed z-40 left-3.5 sm:left-5 bottom-[84px] flex flex-col items-start gap-2.5 pointer-events-none"
-      >
-        {/* First-time visitor warm greeting bubble (non-blocking, 1-tap dismiss) */}
-        {showGreeting && (
-          <div
-            role="status"
-            aria-live="polite"
-            className={`pointer-events-auto w-[min(calc(100vw-88px),320px)] rounded-2xl bg-white dark:bg-slate-900 ${borderClass} shadow-xl p-3.5 ${transitionClass}`}
-          >
-            <div className="flex items-start justify-between gap-2">
-              <div className="flex items-center gap-2 min-w-0">
-                <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
-                  <Hand className="w-4 h-4" aria-hidden="true" />
+      {!isOpen && (
+        <aside
+          aria-label="VidyaSetu Live Screen Tour helper"
+          className="fixed z-40 left-3.5 sm:left-5 bottom-[84px] flex flex-col items-start gap-2.5 pointer-events-none"
+        >
+          {showGreeting && (
+            <div
+              role="status"
+              aria-live="polite"
+              className={`pointer-events-auto w-[min(calc(100vw-88px),300px)] rounded-2xl bg-white dark:bg-slate-900 ${borderClass} shadow-xl p-3.5 ${transitionClass}`}
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <div className="w-8 h-8 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
+                    <Hand className="w-4 h-4" aria-hidden="true" />
+                  </div>
+                  <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-50 leading-snug">
+                    {APP_GUIDE_WELCOME_PROMPT.title}
+                  </p>
                 </div>
-                <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-50 leading-snug">
-                  {APP_GUIDE_WELCOME_PROMPT.title}
-                </p>
+                <button
+                  type="button"
+                  onClick={dismissGreeting}
+                  aria-label="Greeting band karein"
+                  className="min-w-8 min-h-8 -mt-1 -mr-1 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
+                >
+                  <X className="w-4 h-4" aria-hidden="true" />
+                </button>
               </div>
+
+              <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
+                {APP_GUIDE_WELCOME_PROMPT.message}
+              </p>
+
+              <div className="mt-3 flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => startTour(0)}
+                  className="min-h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  {APP_GUIDE_WELCOME_PROMPT.primaryCta}
+                </button>
+                <button
+                  type="button"
+                  onClick={dismissGreeting}
+                  className="min-h-9 px-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-50 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                >
+                  {APP_GUIDE_WELCOME_PROMPT.dismissCta}
+                </button>
+              </div>
+            </div>
+          )}
+
+          <button
+            type="button"
+            onClick={() => startTour(0)}
+            aria-label="Live screen tour shuru karein — har button aur feature par chalkar samjhein"
+            title="Live Tour (Screen Guide)"
+            className={`pointer-events-auto h-12 w-12 sm:w-auto sm:px-3.5 rounded-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-50 ${borderClass} shadow-lg hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-blue-600 ${transitionClass}`}
+          >
+            <span className="w-7 h-7 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
+              <Compass className="w-4 h-4" aria-hidden="true" />
+            </span>
+            <span className="hidden sm:inline text-xs font-bold whitespace-nowrap shrink-0">
+              Live Tour
+            </span>
+          </button>
+        </aside>
+      )}
+
+      {/* LIVE ON-SCREEN SPOTLIGHT + ANCHORED COACHMARK WALKTHROUGH */}
+      {isOpen && (
+        <div
+          className="fixed inset-0 z-50"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="vidyasetu-tour-heading"
+        >
+          {/* Dimmed backdrop with rounded cutout punched right around the real screen element */}
+          <svg
+            aria-hidden="true"
+            onClick={() => closeTour(true)}
+            className="fixed inset-0 w-full h-full cursor-pointer"
+          >
+            <defs>
+              <mask id="vidyasetu-spotlight-mask">
+                <rect x="0" y="0" width="100%" height="100%" fill="white" />
+                {targetRect && (
+                  <rect
+                    x={targetRect.left}
+                    y={targetRect.top}
+                    width={targetRect.width}
+                    height={targetRect.height}
+                    rx={18}
+                    ry={18}
+                    fill="black"
+                  />
+                )}
+              </mask>
+            </defs>
+            <rect
+              x="0"
+              y="0"
+              width="100%"
+              height="100%"
+              fill="rgba(15, 23, 42, 0.62)"
+              mask="url(#vidyasetu-spotlight-mask)"
+            />
+            {targetRect && (
+              <rect
+                x={targetRect.left}
+                y={targetRect.top}
+                width={targetRect.width}
+                height={targetRect.height}
+                rx={18}
+                ry={18}
+                fill="none"
+                stroke={accent.ring}
+                strokeWidth="3.5"
+                className="pointer-events-none"
+              />
+            )}
+          </svg>
+
+          {/* Anchored coachmark explanation card pointing directly to the spotlighted element */}
+          <div
+            ref={cardRef}
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              top: `${layout.top}px`,
+              left: `${layout.left}px`,
+              width: `${layout.width}px`,
+            }}
+            className={`fixed rounded-2xl bg-white dark:bg-slate-900 ${borderClass} shadow-2xl p-4 space-y-3 ${transitionClass}`}
+          >
+            {/* Pointer arrow pointing straight toward the real highlighted element */}
+            {layout.placement === 'below' && (
+              <span
+                aria-hidden="true"
+                style={{ left: `${layout.arrowLeft - 7}px` }}
+                className="absolute -top-2 w-3.5 h-3.5 rotate-45 bg-white dark:bg-slate-900 border-t border-l border-slate-200 dark:border-slate-700"
+              />
+            )}
+            {layout.placement === 'above' && (
+              <span
+                aria-hidden="true"
+                style={{ left: `${layout.arrowLeft - 7}px` }}
+                className="absolute -bottom-2 w-3.5 h-3.5 rotate-45 bg-white dark:bg-slate-900 border-b border-r border-slate-200 dark:border-slate-700"
+              />
+            )}
+
+            {/* Top row: counter + close */}
+            <div className="flex items-start justify-between gap-2">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div
+                  className={`w-9 h-9 rounded-xl flex items-center justify-center shrink-0 ${accent.iconBox}`}
+                >
+                  <GuideIcon icon={activeStep.icon} className="w-4.5 h-4.5" />
+                </div>
+                <div className="min-w-0">
+                  <p className="text-[11px] font-semibold text-slate-500 dark:text-slate-400 tabular-nums">
+                    {stepIndex + 1} / {APP_GUIDE_STEPS.length} · {activeStep.eyebrow}
+                  </p>
+                  <h2
+                    id="vidyasetu-tour-heading"
+                    className="font-display text-base font-bold text-slate-900 dark:text-slate-50 leading-snug"
+                  >
+                    {activeStep.title}
+                  </h2>
+                </div>
+              </div>
+
               <button
                 type="button"
-                onClick={dismissGreeting}
-                aria-label="Greeting band karein"
+                onClick={() => closeTour(true)}
+                aria-label="Tour band karein"
                 className="min-w-8 min-h-8 -mt-1 -mr-1 rounded-lg inline-flex items-center justify-center text-slate-500 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800 cursor-pointer shrink-0"
               >
                 <X className="w-4 h-4" aria-hidden="true" />
               </button>
             </div>
 
-            <p className="mt-2 text-xs leading-relaxed text-slate-600 dark:text-slate-300">
-              {APP_GUIDE_WELCOME_PROMPT.message}
+            {/* What it does */}
+            <p className="text-xs sm:text-[13px] leading-relaxed text-slate-700 dark:text-slate-200">
+              {activeStep.whatItDoes}
             </p>
 
-            <div className="mt-3 flex items-center gap-2">
-              <button
-                type="button"
-                onClick={() => openGuide(0)}
-                className="min-h-9 px-3 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                {APP_GUIDE_WELCOME_PROMPT.primaryCta}
-              </button>
-              <button
-                type="button"
-                onClick={dismissGreeting}
-                className="min-h-9 px-2.5 rounded-xl text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-50 dark:hover:bg-slate-800 text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors"
-              >
-                {APP_GUIDE_WELCOME_PROMPT.dismissCta}
-              </button>
-            </div>
-          </div>
-        )}
-
-        {/* Compact launcher button */}
-        <button
-          type="button"
-          onClick={() => openGuide(0)}
-          aria-label="VidyaSetu App Guide kholein — app ke features aur khoobiyan jaanein"
-          title="App Guide (Features jaanein)"
-          className={`pointer-events-auto h-12 w-12 sm:w-auto sm:px-3.5 rounded-full bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-50 ${borderClass} shadow-lg hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-2 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-blue-600 ${transitionClass}`}
-        >
-          <span className="w-7 h-7 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
-            <Compass className="w-4 h-4" aria-hidden="true" />
-          </span>
-          <span className="hidden sm:inline text-xs font-bold whitespace-nowrap shrink-0">
-            App Guide
-          </span>
-        </button>
-      </aside>
-
-      {/* Interactive Shopkeeper-Style Guide Sheet / Modal */}
-      {isOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-labelledby="vidyasetu-guide-heading"
-          onClick={() => closeGuide(true)}
-          className="fixed inset-0 z-50 bg-slate-950/55 backdrop-blur-xs flex items-end sm:items-center justify-center sm:p-4"
-        >
-          <div
-            onClick={(e) => e.stopPropagation()}
-            className={`w-full sm:max-w-xl max-h-[88vh] flex flex-col rounded-t-3xl sm:rounded-3xl bg-white dark:bg-slate-900 ${borderClass} shadow-2xl overflow-hidden`}
-          >
-            {/* Header */}
-            <div className="px-4 sm:px-5 pt-4 pb-3 border-b border-slate-200 dark:border-slate-800 flex items-center justify-between gap-3 shrink-0">
-              <div className="flex items-center gap-2.5 min-w-0">
-                <div className="w-9 h-9 rounded-full bg-amber-100 dark:bg-amber-950/70 text-amber-800 dark:text-amber-300 flex items-center justify-center shrink-0">
-                  <Compass className="w-4 h-4" aria-hidden="true" />
-                </div>
-                <div className="min-w-0">
-                  <p className="font-display text-sm font-bold text-slate-900 dark:text-slate-50 truncate">
-                    VidyaSetu Sahayak
-                  </p>
-                  <p className="text-[11px] text-slate-500 dark:text-slate-400 tabular-nums">
-                    Kadam {stepIndex + 1} / {APP_GUIDE_STEPS.length} · {activeStep.eyebrow}
-                  </p>
-                </div>
-              </div>
-
-              <button
-                type="button"
-                onClick={() => closeGuide(true)}
-                aria-label="App Guide band karein"
-                className="min-h-10 min-w-10 rounded-xl inline-flex items-center justify-center text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-300 dark:hover:text-slate-50 dark:hover:bg-slate-800 cursor-pointer shrink-0"
-              >
-                <X className="w-5 h-5" aria-hidden="true" />
-              </button>
-            </div>
-
-            {/* Quick Feature Selector Tabs */}
-            <div
-              ref={tabRowRef}
-              role="tablist"
-              aria-label="App features"
-              className="px-4 sm:px-5 py-2.5 border-b border-slate-100 dark:border-slate-800 flex items-center gap-1.5 overflow-x-auto shrink-0"
-            >
-              {APP_GUIDE_STEPS.map((step, idx) => {
-                const selected = idx === stepIndex;
-                return (
-                  <button
-                    key={step.id}
-                    ref={selected ? activeTabRef : undefined}
-                    type="button"
-                    role="tab"
-                    aria-selected={selected}
-                    onClick={() => handleStepChange(idx)}
-                    className={`min-h-9 px-3 rounded-xl border text-xs font-semibold whitespace-nowrap shrink-0 cursor-pointer transition-colors ${
-                      selected
-                        ? ACCENT_STYLES[step.accent].activeTab
-                        : 'border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-300 hover:bg-slate-100 dark:hover:bg-slate-800'
-                    }`}
-                  >
-                    {step.tabLabel}
-                  </button>
-                );
-              })}
-            </div>
-
-            {/* Step Body */}
-            <div className="flex-1 overflow-y-auto px-4 sm:px-5 py-5 space-y-4">
-              <div className="flex items-start gap-3.5">
-                <div
-                  className={`w-12 h-12 rounded-2xl flex items-center justify-center shrink-0 ${accent.iconBox}`}
-                >
-                  <GuideIcon icon={activeStep.icon} className="w-6 h-6" />
-                </div>
-                <div className="min-w-0 space-y-1">
-                  <h2
-                    id="vidyasetu-guide-heading"
-                    className="font-display text-lg sm:text-xl font-bold text-slate-900 dark:text-slate-50 leading-snug"
-                  >
-                    {activeStep.title}
-                  </h2>
-                  <p className="text-xs text-slate-500 dark:text-slate-400">
-                    Kiske liye best: {activeStep.bestFor}
-                  </p>
-                </div>
-              </div>
-
-              <p className="text-sm leading-relaxed text-slate-700 dark:text-slate-200">
-                {activeStep.pitch}
+            {/* How to use it */}
+            <div className="rounded-xl bg-slate-50 dark:bg-slate-800/70 border border-slate-200/80 dark:border-slate-700/80 px-3 py-2.5 space-y-1.5">
+              <p className="text-[11px] font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+                Kaise use karein
               </p>
+              <ol className="space-y-1">
+                {activeStep.howToUse.map((line, idx) => (
+                  <li
+                    key={line}
+                    className="flex items-start gap-2 text-xs text-slate-800 dark:text-slate-100 leading-snug"
+                  >
+                    <span className="font-bold text-blue-700 dark:text-blue-400 tabular-nums shrink-0">
+                      {idx + 1}.
+                    </span>
+                    <span>{line}</span>
+                  </li>
+                ))}
+              </ol>
+            </div>
 
-              <div className="rounded-2xl bg-slate-50 dark:bg-slate-800/60 border border-slate-200 dark:border-slate-700/80 p-3.5 space-y-2.5">
-                <p className="text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
-                  Is feature ki khaas baatein
-                </p>
-                <ul className="space-y-2">
-                  {activeStep.highlights.map((item) => (
-                    <li
-                      key={item}
-                      className="flex items-start gap-2.5 text-sm text-slate-800 dark:text-slate-100 leading-snug"
-                    >
-                      <span className="mt-0.5 w-4 h-4 rounded-full bg-emerald-100 dark:bg-emerald-950/70 text-emerald-700 dark:text-emerald-300 flex items-center justify-center shrink-0">
-                        <Check className="w-3 h-3" aria-hidden="true" />
-                      </span>
-                      <span>{item}</span>
-                    </li>
-                  ))}
-                </ul>
-              </div>
-
-              {/* Opt-in voice explanation + Direct Try button */}
-              <div className="flex flex-wrap items-center gap-2.5 pt-1">
+            {/* Optional voice & direct open action */}
+            {(activeStep.action || ttsEnabled) && (
+              <div className="flex flex-wrap items-center gap-2">
                 {activeStep.action && (
                   <button
                     type="button"
                     onClick={() => handleFeatureAction(activeStep.action!)}
-                    className={`min-h-11 px-4 rounded-xl text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${accent.ctaBtn}`}
+                    className={`min-h-8 px-3 rounded-lg text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors ${accent.ctaBtn}`}
                   >
                     <span>{activeStep.action.label}</span>
-                    <ArrowRight className="w-4 h-4" aria-hidden="true" />
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
                   </button>
                 )}
 
@@ -502,68 +645,65 @@ export function AppGuideHelper({
                         );
                       }
                     }}
-                    className="min-h-11 px-3.5 rounded-xl border border-slate-300 dark:border-slate-600 text-slate-800 dark:text-slate-100 hover:bg-slate-100 dark:hover:bg-slate-800 text-sm font-semibold inline-flex items-center gap-2 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
+                    className="min-h-8 px-2.5 rounded-lg border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer transition-colors"
                   >
                     {isGuideSpeaking ? (
                       <>
-                        <Square className="w-3.5 h-3.5" aria-hidden="true" />
-                        <span>Rok dein</span>
+                        <Square className="w-3 h-3" aria-hidden="true" />
+                        <span>Rokein</span>
                       </>
                     ) : (
                       <>
-                        <Volume2 className="w-4 h-4" aria-hidden="true" />
-                        <span>Sun kar samjhein</span>
+                        <Volume2 className="w-3.5 h-3.5" aria-hidden="true" />
+                        <span>Sunein</span>
                       </>
                     )}
                   </button>
                 )}
               </div>
-            </div>
+            )}
 
-            {/* Stepper Footer */}
-            <div className="px-4 sm:px-5 py-3.5 border-t border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-900 flex items-center justify-between gap-2 shrink-0">
+            {/* Stepper navigation */}
+            <div className="pt-2 border-t border-slate-200 dark:border-slate-800 flex items-center justify-between gap-2">
               <button
                 type="button"
-                disabled={isFirstStep}
-                onClick={() => handleStepChange(getPrevGuideStepIndex(stepIndex))}
-                className="min-h-10 px-3 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-white dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
+                onClick={() => closeTour(true)}
+                className="text-xs font-semibold text-slate-500 hover:text-slate-900 dark:text-slate-400 dark:hover:text-slate-100 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
-                <span>Pichla</span>
+                Skip
               </button>
 
-              <div className="flex items-center gap-1.5" aria-hidden="true">
-                {APP_GUIDE_STEPS.map((step, idx) => (
-                  <span
-                    key={step.id}
-                    className={`h-1.5 rounded-full ${transitionClass} ${
-                      idx === stepIndex
-                        ? 'w-5 bg-blue-600 dark:bg-blue-400'
-                        : 'w-1.5 bg-slate-300 dark:bg-slate-700'
-                    }`}
-                  />
-                ))}
-              </div>
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  disabled={isFirstStep}
+                  onClick={() => handleStepChange(getPrevGuideStepIndex(stepIndex))}
+                  className="min-h-9 px-2.5 rounded-xl border border-slate-300 dark:border-slate-700 text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 disabled:opacity-40 disabled:cursor-not-allowed text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                >
+                  <ArrowLeft className="w-3.5 h-3.5" aria-hidden="true" />
+                  <span>Pichla</span>
+                </button>
 
-              {isLastStep ? (
-                <button
-                  type="button"
-                  onClick={() => closeGuide(true)}
-                  className="min-h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>Samajh Aa Gaya</span>
-                  <Check className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => handleStepChange(getNextGuideStepIndex(stepIndex))}
-                  className="min-h-10 px-4 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1.5 whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  <span>Agla</span>
-                  <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
-                </button>
-              )}
+                {isLastStep ? (
+                  <button
+                    type="button"
+                    onClick={() => closeTour(true)}
+                    className="min-h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Samajh Aa Gaya</span>
+                    <Check className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => handleStepChange(getNextGuideStepIndex(stepIndex))}
+                    className="min-h-9 px-3.5 rounded-xl bg-blue-600 hover:bg-blue-700 text-white text-xs font-semibold inline-flex items-center gap-1 whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <span>Agla</span>
+                    <ArrowRight className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+                )}
+              </div>
             </div>
           </div>
         </div>

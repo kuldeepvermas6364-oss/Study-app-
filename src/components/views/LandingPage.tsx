@@ -498,6 +498,7 @@ export function LandingPage({
         {/* 1B. COMPACT TOP SEARCH BAR (Trending links appear cleanly only when clicked/focused) */}
         <section
           ref={heroSearchContainerRef}
+          data-guide-target="search-bar"
           aria-label="Quick search for UP Board PYQs, model papers, and notes"
           className={`rounded-2xl bg-white dark:bg-slate-900 p-2 sm:p-3 shadow-sm ${highContrastCardBorder}`}
         >
@@ -733,6 +734,7 @@ export function LandingPage({
             {/* Tile 1: Normal Learning */}
             <button
               type="button"
+              data-guide-target="tile-normal"
               onClick={() => onOpenStudentWorkspace('normal', 'home')}
               className="group relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-sky-500 via-blue-600 to-blue-700 dark:from-sky-600 dark:via-blue-700 dark:to-blue-900 p-2.5 sm:p-5 text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[184px] cursor-pointer text-left"
             >
@@ -769,6 +771,7 @@ export function LandingPage({
             {/* Tile 2: PYQ & Smart Search */}
             <button
               type="button"
+              data-guide-target="tile-pyq"
               onClick={() => onNavigate('search')}
               className="group relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-violet-400 via-purple-600 to-indigo-700 dark:from-violet-600 dark:via-purple-700 dark:to-indigo-900 p-2.5 sm:p-5 text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[184px] cursor-pointer text-left"
             >
@@ -796,6 +799,7 @@ export function LandingPage({
             {/* Tile 3: AI Study Assistant */}
             <button
               type="button"
+              data-guide-target="tile-ai"
               onClick={() => onOpenStudentWorkspace('normal', 'ai_teacher')}
               className="group relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-emerald-500 via-green-600 to-emerald-800 dark:from-emerald-600 dark:via-green-700 dark:to-emerald-950 p-2.5 sm:p-5 text-white shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[184px] cursor-pointer text-left"
             >
@@ -831,6 +835,7 @@ export function LandingPage({
             {/* Tile 4: Scan & Learn (High-Contrast Dark Ink on Warm Amber-Gold matching reference) */}
             <button
               type="button"
+              data-guide-target="tile-scanner"
               onClick={() => onOpenStudentWorkspace('normal', 'scanner')}
               className="group relative rounded-2xl sm:rounded-3xl bg-gradient-to-br from-amber-300 via-amber-400 to-orange-500 dark:from-amber-400 dark:via-amber-500 dark:to-orange-600 p-2.5 sm:p-5 text-slate-950 shadow-md hover:shadow-lg hover:-translate-y-0.5 transition-all flex flex-col justify-between min-h-[136px] sm:min-h-[184px] cursor-pointer text-left"
             >
@@ -862,6 +867,7 @@ export function LandingPage({
             {/* Tile 5: Mock Tests */}
             <button
               type="button"
+              data-guide-target="tile-tests"
               onClick={() =>
                 onOpenStudentWorkspace('normal', 'practice', { practiceTab: 'available' })
               }
@@ -897,6 +903,7 @@ export function LandingPage({
             {/* Tile 6: Track Progress */}
             <button
               type="button"
+              data-guide-target="tile-progress"
               onClick={() =>
                 onOpenStudentWorkspace('normal', 'practice', { practiceTab: 'analytics' })
               }
