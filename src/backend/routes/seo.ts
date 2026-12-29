@@ -25,7 +25,6 @@ seoRouter.get('/sitemap.xml', async (_req: Request, res: Response) => {
   const staticUrls: Array<{ loc: string; priority: string; changefreq: string }> = [
     { loc: `${SITE_ORIGIN}/`, priority: '1.0', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/normal`, priority: '0.9', changefreq: 'daily' },
-    { loc: `${SITE_ORIGIN}/audio`, priority: '0.9', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/explore`, priority: '0.9', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/pyq`, priority: '0.95', changefreq: 'daily' },
     { loc: `${SITE_ORIGIN}/study`, priority: '0.9', changefreq: 'daily' },
@@ -98,7 +97,6 @@ seoRouter.get('/robots.txt', (_req: Request, res: Response) => {
   const txt = `User-agent: *
 Allow: /
 Allow: /normal
-Allow: /audio
 Allow: /explore
 Allow: /pyq
 Allow: /pyq/

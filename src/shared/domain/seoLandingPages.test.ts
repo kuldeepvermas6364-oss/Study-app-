@@ -84,4 +84,37 @@ describe('Multi-board non-brand SEO landing pages', () => {
     assert.ok(types.includes('BreadcrumbList'));
     assert.ok(types.includes('FAQPage'));
   });
+
+  it('includes /pyq/school/upmsp master archive page and injects #root fallback HTML for hubs and landing pages', () => {
+    const upmspHub = findSeoLandingPageByPath('/pyq/school/upmsp');
+    assert.ok(upmspHub, '/pyq/school/upmsp should be registered');
+    assert.match(upmspHub.title, /UPMSP/i);
+    assert.equal(upmspHub.faqs.length, 5);
+
+    const baseHtml = fs.readFileSync('index.html', 'utf-8');
+    const upmspHtml = injectSeoIntoHtml(baseHtml, '/pyq/school/upmsp');
+    assert.ok(upmspHtml.includes(`<link rel="canonical" href="${SITE_ORIGIN}/pyq/school/upmsp" />`));
+    assert.ok(upmspHtml.includes('<div id="root"><main'));
+    assert.ok(upmspHtml.includes('UPMSP UP Board Previous Year Question Papers (PYQ) Class 10 &amp; 12 PDF'));
+
+    const pyqHubHtml = injectSeoIntoHtml(baseHtml, '/pyq');
+    assert.ok(pyqHubHtml.includes(`<link rel="canonical" href="${SITE_ORIGIN}/pyq" />`));
+    assert.ok(pyqHubHtml.includes('"@type":"CollectionPage"'));
+    assert.ok(pyqHubHtml.includes('"@type":"BreadcrumbList"'));
+    assert.ok(pyqHubHtml.includes('<div id="root"><main'));
+    assert.ok(pyqHubHtml.includes('<meta name="robots" content="index, follow" />'));
+
+    const class10Html = injectSeoIntoHtml(baseHtml, '/up-board/class-10');
+    assert.ok(class10Html.includes(`<link rel="canonical" href="${SITE_ORIGIN}/up-board/class-10" />`));
+    assert.ok(class10Html.includes('UP Board Class 10 (High School) PYQ, Model Papers &amp; Notes PDF'));
+  });
+
+  it('keeps static sitemap.xml and robots.txt aligned with noindex rules', () => {
+    const sitemap = fs.readFileSync('public/sitemap.xml', 'utf-8');
+    const robots = fs.readFileSync('public/robots.txt', 'utf-8');
+
+    assert.ok(sitemap.includes(`${SITE_ORIGIN}/pyq/school/upmsp`));
+    assert.ok(!sitemap.includes(`${SITE_ORIGIN}/audio`), 'noindex /audio must not appear in sitemap.xml');
+    assert.ok(!robots.includes('Allow: /audio'), 'noindex /audio should not be listed under Allow in robots.txt');
+  });
 });

@@ -1,7 +1,6 @@
 User-agent: *
 Allow: /
 Allow: /normal
-Allow: /audio
 Allow: /explore
 Allow: /pyq
 Allow: /pyq/

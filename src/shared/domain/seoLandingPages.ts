@@ -7,6 +7,7 @@
 import {
   DEFAULT_OG_IMAGE_ALT,
   DEFAULT_OG_IMAGE_URL,
+  getRouteSeoMeta,
   getStaticPageSeoByPath,
   SITE_NAME,
   SITE_ORIGIN,
@@ -145,6 +146,79 @@ function enrichSpec(spec: SeoLandingPageSpec): SeoLandingPageSpec {
 }
 
 const RAW_SEO_LANDING_PAGES: SeoLandingPageSpec[] = [
+  // === MASTER UPMSP HUB PAGE (High-Intent All-Sets PYQ Archive) ===
+  {
+    path: '/pyq/school/upmsp',
+    navLabel: 'UPMSP PYQ Archive',
+    shortTag: 'UPMSP · All Sets',
+    title: 'UPMSP UP Board PYQ Class 10 & 12 All Sets PDF | VidyaSetu',
+    description:
+      'Download free UPMSP UP Board Class 10 & 12 previous year question papers (PYQ) 2019–2026 PDF, all regional sets, Hindi & English Medium.',
+    h1: 'UPMSP UP Board Previous Year Question Papers (PYQ) Class 10 & 12 PDF',
+    hindiSubtitle: 'यूपी बोर्ड (UPMSP) कक्षा 10 एवं 12 पुराने प्रश्न पत्र सभी सेट पीडीएफ (हिंदी व अंग्रेजी माध्यम)',
+    introParagraph:
+      'Browse authentic UP Board (UPMSP) High School Class 10 and Intermediate Class 12 previous year question papers across all regional paper sets, subjects, and years (2019–2026). Read papers free online in our fast mobile PDF reader with no mandatory subscription, complete with exam pattern breakdowns and model paper practice.',
+    keywords: [
+      'UPMSP previous year question paper',
+      'UP Board PYQ Class 10 12 PDF',
+      'UPMSP PYQ all sets Hindi English medium',
+      'UP Board old question paper PDF download',
+      'UP Board High School Intermediate PYQ',
+      'यूपी बोर्ड पुराने प्रश्न पत्र कक्षा 10 12 पीडीएफ',
+    ],
+    boardName: 'UP Board (UPMSP)',
+    category: 'PYQ Archive',
+    language: 'Hindi & English Medium',
+    paperSetsLabel: 'All Regional Sets (301 / 801 / 824 Series)',
+    examPatternOverview:
+      'UPMSP Class 10 (High School) written theory carries 70 marks (including 20 OMR objective MCQs + 50 descriptive marks) plus 30 marks internal assessment over 3 hours 15 minutes. UPMSP Class 12 (Intermediate) evaluates students out of 100 marks (100 marks theory for Hindi, Maths & Humanities; 70 theory + 30 practical for Physics, Chemistry & Biology) with multiple regional set codes across Uttar Pradesh.',
+    preparationTips: [
+      'Start with the latest 2025–2026 UPMSP paper sets for each subject to match the current blueprint and OMR pattern.',
+      'Compare multiple regional set codes (e.g., 301 series Hindi, 824 series Science) to spot high-frequency repeated questions.',
+      'Practice every paper inside a strict 3 hour 15 minute timer so your speed stays comfortable in the final board exam.',
+      'Pair previous year question papers with UPMSP Model Paper 2026 sets to test newly updated competency-based questions.',
+    ],
+    searchQuery: 'UP Board PYQ',
+    priority: '0.95',
+    changefreq: 'daily',
+    faqs: [
+      {
+        question: 'Where can I find UPMSP UP Board Class 10 & 12 PYQ PDFs for all regional sets?',
+        answer:
+          'You can browse published UPMSP Class 10 and Class 12 previous year question papers organized by year, subject, and set code right here on VidyaSetu, or filter instantly by subject code in Smart Search.',
+      },
+      {
+        question: 'Are UP Board previous year question papers available in both Hindi and English Medium?',
+        answer:
+          'Yes. VidyaSetu indexes both Hindi Medium and English Medium UPMSP papers, including dual-language printed board sets where questions appear side by side.',
+      },
+      {
+        question: 'Can I read UPMSP question papers online free without paying any fee?',
+        answer:
+          'Yes. Online viewing of published notes, UPMSP model papers, and Class 10 & 12 previous year question papers on VidyaSetu is completely free in our mobile-friendly PDF reader.',
+      },
+      {
+        question: 'Which subjects are covered under the UP Board Class 10 and 12 PYQ bank?',
+        answer:
+          'Core subjects covered include Class 10 Science, Mathematics, Hindi, Social Science, and English, plus Class 12 Samanya/Sahityik Hindi, Physics, Chemistry, Mathematics, Biology, and stream subjects as verified PDFs are published.',
+      },
+      {
+        question: 'How many years of UPMSP papers should a student solve before board exams?',
+        answer:
+          'Solving at least the last 5 years of UPMSP question papers along with official pattern model papers gives strong coverage of repeated long questions, numericals, essays, and OMR MCQs.',
+      },
+    ],
+    relatedPaths: [
+      '/pyq/up-board-class-12-hindi-2026',
+      '/pyq/up-board-class-10-science-2026',
+      '/model-paper/up-board-2026',
+      '/up-board-pyq-2026-hindi-medium',
+      '/pyq-2025-up-board-hindi-medium',
+      '/up-board-last-5-years-question-paper-pdf',
+      '/upmsp-model-paper-class-10-12',
+      '/up-board-vvi-important-questions-2026',
+    ],
+  },
   // === EXPLICITLY REQUESTED NESTED CANONICAL ROUTES ===
   {
     path: '/pyq/up-board-class-12-hindi-2026',
@@ -1377,23 +1451,266 @@ function escapeHtmlText(value: string): string {
     .replace(/>/g, '&gt;');
 }
 
+interface HubRouteSeoMeta {
+  path: string;
+  title: string;
+  description: string;
+  keywords: string;
+  h1: string;
+  hindiSubtitle: string;
+  introParagraph: string;
+  robots: 'index, follow' | 'noindex, nofollow';
+  breadcrumbLabel: string;
+  relatedLinks: Array<{ href: string; label: string }>;
+}
+
+const DEFAULT_HUB_RELATED_LINKS: Array<{ href: string; label: string }> = [
+  { href: '/pyq/school/upmsp', label: 'UPMSP UP Board Class 10 & 12 PYQ Archive (All Sets)' },
+  { href: '/pyq/up-board-class-12-hindi-2026', label: 'UP Board Class 12 Hindi 2026 Question Paper PDF' },
+  { href: '/pyq/up-board-class-10-science-2026', label: 'UP Board Class 10 Science 2026 Question Paper PDF' },
+  { href: '/model-paper/up-board-2026', label: 'UP Board Model Paper 2026 Class 10 & 12 PDF' },
+  { href: '/up-board-pyq-2026-hindi-medium', label: 'UP Board PYQ 2026 Hindi Medium Papers' },
+  { href: '/up-board-last-5-years-question-paper-pdf', label: 'UP Board Last 5 Years Papers PDF' },
+];
+
+function getHubRouteSeoMeta(pathname: string): HubRouteSeoMeta | null {
+  const clean = normalizeLandingPath(pathname);
+
+  const hubMap: Record<string, HubRouteSeoMeta> = {
+    '/pyq': {
+      path: '/pyq',
+      title: getRouteSeoMeta('pyq').title,
+      description: getRouteSeoMeta('pyq').description,
+      keywords: getRouteSeoMeta('pyq').keywords,
+      h1: 'UP Board, CBSE, BSEB & MPBSE Class 10 & 12 PYQ Bank',
+      hindiSubtitle: 'कक्षा 10 एवं 12 पिछले वर्षों के प्रश्न पत्र (हल सहित पीडीएफ)',
+      introParagraph:
+        'Explore verified previous year question papers across UP Board (UPMSP), CBSE, Bihar Board, and MP Board for Class 10 and Class 12 in Hindi and English Medium.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'PYQ Bank',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/normal': {
+      path: '/normal',
+      title: getRouteSeoMeta('normal').title,
+      description: getRouteSeoMeta('normal').description,
+      keywords: getRouteSeoMeta('normal').keywords,
+      h1: 'Class 10 & 12 Study Hub — NCERT Notes, PDFs & Mock Tests',
+      hindiSubtitle: 'कक्षा 10 व 12 स्टडी हब, अध्यायवार नोट्स एवं मॉक टेस्ट',
+      introParagraph:
+        'Structured NCERT chapter notes, previous year papers, practice tests, and fast mobile PDF reading tailored for Class 10 and Class 12 board exam preparation.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Study Hub',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/explore': {
+      path: '/explore',
+      title: 'Explore Class 10 & 12 Notes, PYQ & Model Papers | VidyaSetu',
+      description:
+        'Explore Class 10 and Class 12 NCERT chapter notes, UPMSP & CBSE previous year question papers, model papers, and VVI questions in one place.',
+      keywords: getRouteSeoMeta('normal').keywords,
+      h1: 'Explore Class 10 & 12 Board Exam Resources',
+      hindiSubtitle: 'सभी विषय के नोट्स, मॉडल पेपर एवं पुराने प्रश्न पत्र खोजें',
+      introParagraph:
+        'Browse all published Class 10 and Class 12 subjects, board exam archives, solved model papers, and chapter-wise study PDFs organized by board and stream.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Explore',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/study': {
+      path: '/study',
+      title: 'Class 10 & 12 Online Study Portal & Notes PDF | VidyaSetu',
+      description:
+        'Free online study portal for UP Board & CBSE Class 10 & 12 students with NCERT notes, PYQ papers, model papers, and Hindi/English PDF viewer.',
+      keywords: getRouteSeoMeta('normal').keywords,
+      h1: 'Online Study Portal for Class 10 & 12 Board Exams',
+      hindiSubtitle: 'यूपी बोर्ड व सीबीएसई ऑनलाइन अध्ययन पोर्टल (हिंदी व अंग्रेजी)',
+      introParagraph:
+        'Study online with distraction-free reading, bilingual notes, previous year papers, and chapter-level revision resources for Class 10 and Class 12.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Study Portal',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/search': {
+      path: '/search',
+      title: getRouteSeoMeta('search').title,
+      description: getRouteSeoMeta('search').description,
+      keywords: getRouteSeoMeta('search').keywords,
+      h1: 'Smart Search — UP Board, CBSE, BSEB & MPBSE Papers & Notes',
+      hindiSubtitle: 'हिंदी, अंग्रेजी और हिंग्लिश में पीवाईक्यू व नोट्स तुरंत खोजें',
+      introParagraph:
+        'Search any Class 10 or Class 12 subject, year, paper set code, chapter note, or model paper instantly across Hindi, English, and Hinglish queries.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Smart Search',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/up-board/class-10': {
+      path: '/up-board/class-10',
+      title: 'UP Board Class 10 PYQ, Model Papers & Notes PDF | VidyaSetu',
+      description:
+        'Free UP Board High School Class 10 previous year question papers, UPMSP model papers, OMR MCQs, and NCERT Science, Math & Hindi notes PDF.',
+      keywords:
+        'UP Board Class 10 PYQ, UPMSP Class 10 Model Paper PDF, Class 10 Science Hindi Math paper, कक्षा 10 यूपी बोर्ड मॉडल पेपर, VidyaSetu',
+      h1: 'UP Board Class 10 (High School) PYQ, Model Papers & Notes PDF',
+      hindiSubtitle: 'यूपी बोर्ड कक्षा 10 (हाईस्कूल) सभी विषय प्रश्न पत्र, मॉडल पेपर एवं नोट्स',
+      introParagraph:
+        'Access Class 10 UP Board (UPMSP) Science, Mathematics, Hindi, Social Science, and English previous year papers with 20-mark OMR objective pattern practice and notes.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'UP Board Class 10',
+      relatedLinks: [
+        { href: '/pyq/school/upmsp', label: 'UPMSP All Sets PYQ Archive' },
+        { href: '/pyq/up-board-class-10-science-2026', label: 'Class 10 Science 2026 PYQ PDF' },
+        { href: '/up-board-class-10-math-pyq-hindi-medium', label: 'Class 10 Math PYQ Hindi Medium' },
+        { href: '/up-board-class-10-hindi-model-paper', label: 'Class 10 Hindi Model Paper' },
+        { href: '/up-board-class-10-social-science-pyq', label: 'Class 10 Social Science PYQ' },
+        { href: '/model-paper/up-board-2026', label: 'UP Board Model Paper 2026' },
+      ],
+    },
+    '/up-board/class-12': {
+      path: '/up-board/class-12',
+      title: 'UP Board Class 12 PYQ, Model Papers & Notes PDF | VidyaSetu',
+      description:
+        'Free UP Board Intermediate Class 12 previous year papers (PYQ), UPMSP model papers, Hindi, Physics, Chemistry, Math & Biology PDFs.',
+      keywords:
+        'UP Board Class 12 PYQ, UPMSP Class 12 Model Paper PDF, Class 12 Hindi Physics Chemistry Math paper, कक्षा 12 यूपी बोर्ड प्रश्न पत्र, VidyaSetu',
+      h1: 'UP Board Class 12 (Intermediate) PYQ, Model Papers & Notes PDF',
+      hindiSubtitle: 'यूपी बोर्ड कक्षा 12 (इंटरमीडिएट) सभी विषय प्रश्न पत्र, मॉडल पेपर एवं नोट्स',
+      introParagraph:
+        'Prepare for UP Board Class 12 Intermediate examinations with published Science, Commerce, and Arts previous year papers, 301-series Hindi papers, and model papers.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'UP Board Class 12',
+      relatedLinks: [
+        { href: '/pyq/school/upmsp', label: 'UPMSP All Sets PYQ Archive' },
+        { href: '/pyq/up-board-class-12-hindi-2026', label: 'Class 12 Hindi 2026 PYQ PDF' },
+        { href: '/up-board-class-12-physics-pyq-hindi-medium', label: 'Class 12 Physics PYQ Hindi Medium' },
+        { href: '/up-board-class-12-chemistry-pyq-hindi-medium', label: 'Class 12 Chemistry PYQ Hindi Medium' },
+        { href: '/up-board-class-12-math-pyq-hindi-medium', label: 'Class 12 Math PYQ Hindi Medium' },
+        { href: '/up-board-class-12-biology-pyq-hindi-medium', label: 'Class 12 Biology PYQ Hindi Medium' },
+      ],
+    },
+    '/up-board/class-12/science': {
+      path: '/up-board/class-12/science',
+      title: 'UP Board Class 12 Science PYQ & Notes PDF | VidyaSetu',
+      description:
+        'UP Board Class 12 Science stream Physics, Chemistry, Mathematics, Biology & Samanya Hindi previous year papers and model papers PDF free.',
+      keywords:
+        'UP Board Class 12 Science PYQ, Physics Chemistry Math Biology PDF, कक्षा 12 विज्ञान वर्ग प्रश्न पत्र, VidyaSetu',
+      h1: 'UP Board Class 12 Science Stream PYQ, Model Papers & Notes',
+      hindiSubtitle: 'यूपी बोर्ड कक्षा 12 विज्ञान वर्ग (भौतिक, रसायन, गणित, जीव विज्ञान)',
+      introParagraph:
+        'Dedicated Class 12 Science stream hub for UP Board (UPMSP) Physics, Chemistry, Mathematics, Biology, English, and Samanya Hindi papers and NCERT notes.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Class 12 Science',
+      relatedLinks: [
+        { href: '/up-board-class-12-physics-pyq-hindi-medium', label: 'Physics PYQ Hindi Medium' },
+        { href: '/up-board-class-12-chemistry-pyq-hindi-medium', label: 'Chemistry PYQ Hindi Medium' },
+        { href: '/up-board-class-12-math-pyq-hindi-medium', label: 'Math PYQ Hindi Medium' },
+        { href: '/up-board-class-12-biology-pyq-hindi-medium', label: 'Biology PYQ Hindi Medium' },
+        { href: '/pyq/school/upmsp', label: 'UPMSP All Sets PYQ Archive' },
+      ],
+    },
+    '/up-board/class-12/commerce': {
+      path: '/up-board/class-12/commerce',
+      title: 'UP Board Class 12 Commerce PYQ & Notes PDF | VidyaSetu',
+      description:
+        'Free UP Board Class 12 Commerce previous year question papers, model papers, Accountancy, Business Studies, Economics & Hindi PDFs.',
+      keywords:
+        'UP Board Class 12 Commerce PYQ, Accountancy Economics Business Studies PDF, कक्षा 12 वाणिज्य वर्ग प्रश्न पत्र, VidyaSetu',
+      h1: 'UP Board Class 12 Commerce Stream PYQ & Model Papers',
+      hindiSubtitle: 'यूपी बोर्ड कक्षा 12 वाणिज्य वर्ग प्रश्न पत्र एवं मॉडल पेपर',
+      introParagraph:
+        'Browse UP Board Class 12 Commerce stream resources including Samanya Hindi, Accountancy, Business Studies, and Economics exam papers and revision notes.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Class 12 Commerce',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+    '/up-board/class-12/arts': {
+      path: '/up-board/class-12/arts',
+      title: 'UP Board Class 12 Arts PYQ & Model Papers PDF | VidyaSetu',
+      description:
+        'Free UP Board Class 12 Arts / Humanities previous year papers, model papers, Sahityik Hindi, History, Geography & Political Science PDFs.',
+      keywords:
+        'UP Board Class 12 Arts PYQ, Humanities Sahityik Hindi History Geography PDF, कक्षा 12 कला वर्ग प्रश्न पत्र, VidyaSetu',
+      h1: 'UP Board Class 12 Arts & Humanities PYQ & Model Papers',
+      hindiSubtitle: 'यूपी बोर्ड कक्षा 12 कला वर्ग प्रश्न पत्र एवं अध्ययन सामग्री',
+      introParagraph:
+        'Study UP Board Class 12 Humanities & Arts subjects including Sahityik Hindi, History, Geography, Civics, Sociology, and Economics with model papers and PYQs.',
+      robots: 'index, follow',
+      breadcrumbLabel: 'Class 12 Arts',
+      relatedLinks: DEFAULT_HUB_RELATED_LINKS,
+    },
+  };
+
+  return hubMap[clean] ?? null;
+}
+
+function buildHubJsonLd(hub: HubRouteSeoMeta): Record<string, unknown> {
+  const url = `${SITE_ORIGIN}${hub.path}`;
+  return {
+    '@context': 'https://schema.org',
+    '@graph': [
+      {
+        '@type': 'CollectionPage',
+        name: hub.title,
+        description: hub.description,
+        url,
+        inLanguage: ['hi-IN', 'en-IN'],
+        isPartOf: {
+          '@type': 'WebSite',
+          name: SITE_NAME,
+          url: SITE_ORIGIN,
+          potentialAction: {
+            '@type': 'SearchAction',
+            target: `${SITE_ORIGIN}/search?q={search_term_string}`,
+            'query-input': 'required name=search_term_string',
+          },
+        },
+      },
+      {
+        '@type': 'BreadcrumbList',
+        itemListElement: [
+          { '@type': 'ListItem', position: 1, name: 'VidyaSetu Home', item: `${SITE_ORIGIN}/` },
+          { '@type': 'ListItem', position: 2, name: hub.breadcrumbLabel, item: url },
+        ],
+      },
+    ],
+  };
+}
+
 /**
- * Injects route-specific <title>, <meta>, canonical URL, OpenGraph, Twitter Card,
- * JSON-LD structured data, and crawlable <noscript> HTML into the SPA index.html
- * for both dynamic study pages and static trust pages (/about, /contact, /privacy-policy, /disclaimer).
+ * Injects route-specific <title>, <meta>, robots, canonical URL, OpenGraph, Twitter Card,
+ * JSON-LD structured data, semantic #root fallback HTML (replaced cleanly by createRoot on load),
+ * and crawlable <noscript> HTML into the SPA index.html for SEO landing pages, hub routes,
+ * dynamic study pages, and static trust pages.
  */
 export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
   const staticMeta = getStaticPageSeoByPath(pathname);
   const page = findSeoLandingPageByPath(pathname);
+  const hubMeta = !page && !staticMeta ? getHubRouteSeoMeta(pathname) : null;
 
-  if (!page && !staticMeta) return baseHtml;
+  if (!page && !staticMeta && !hubMeta) return baseHtml;
 
-  const title = page ? page.title : staticMeta!.title;
-  const description = page ? page.description : staticMeta!.description;
-  const keywordsStr = page ? page.keywords.join(', ') : staticMeta!.keywords;
-  const url = page ? `${SITE_ORIGIN}${page.path}` : staticMeta!.canonicalUrl;
+  const title = page ? page.title : staticMeta ? staticMeta.title : hubMeta!.title;
+  const description = page
+    ? page.description
+    : staticMeta
+    ? staticMeta.description
+    : hubMeta!.description;
+  const keywordsStr = page
+    ? page.keywords.join(', ')
+    : staticMeta
+    ? staticMeta.keywords
+    : hubMeta!.keywords;
+  const robots = page ? 'index, follow' : staticMeta ? staticMeta.robots : hubMeta!.robots;
+  const url = page
+    ? `${SITE_ORIGIN}${page.path}`
+    : staticMeta
+    ? staticMeta.canonicalUrl
+    : `${SITE_ORIGIN}${hubMeta!.path}`;
   const jsonLdObj = page
     ? buildLandingPageJsonLd(page)
+    : hubMeta
+    ? buildHubJsonLd(hubMeta)
     : {
         '@context': 'https://schema.org',
         '@type':
@@ -1418,6 +1735,10 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
   out = out.replace(
     /<meta\s+name="keywords"\s+content="[^"]*"\s*\/?>/i,
     `<meta name="keywords" content="${escapeHtmlAttr(keywordsStr)}" />`
+  );
+  out = out.replace(
+    /<meta\s+name="robots"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="robots" content="${escapeHtmlAttr(robots)}" />`
   );
   out = out.replace(
     /<link\s+rel="canonical"\s+href="[^"]*"\s*\/?>/i,
@@ -1456,6 +1777,8 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
     `<script type="application/ld+json">${jsonLd}</script>`
   );
 
+  let semanticMainHtml = '';
+
   if (page) {
     const relatedLinksHtml = page.relatedPaths
       .map((p) => {
@@ -1466,6 +1789,10 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
       .filter(Boolean)
       .join('\n          ');
 
+    const tipsHtml = (page.preparationTips ?? [])
+      .map((tip) => `<li>${escapeHtmlText(tip)}</li>`)
+      .join('\n          ');
+
     const faqsHtml = page.faqs
       .map(
         (faq) =>
@@ -1473,17 +1800,18 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
       )
       .join('\n        ');
 
-    const noscriptBlock = `<noscript>
-      <main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+    semanticMainHtml = `<main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
         <h1>${escapeHtmlText(page.h1)}</h1>
         <p>${escapeHtmlText(page.hindiSubtitle)}</p>
         <p>${escapeHtmlText(page.introParagraph)}</p>
         ${page.examPatternOverview ? `<section><h2>Exam Pattern Overview</h2><p>${escapeHtmlText(page.examPatternOverview)}</p></section>` : ''}
+        ${tipsHtml ? `<section><h2>Board Exam Preparation Tips</h2><ul>\n          ${tipsHtml}\n        </ul></section>` : ''}
         ${faqsHtml ? `<section><h2>Frequently Asked Questions</h2>\n        ${faqsHtml}</section>` : ''}
         <nav aria-label="Related Study Pages">
           <h2>Related Question Papers &amp; Model Papers</h2>
           <ul>
           ${relatedLinksHtml}
+          <li><a href="/pyq/school/upmsp">UPMSP UP Board Class 10 &amp; 12 PYQ Archive (All Sets)</a></li>
           <li><a href="/search">Search All Board Papers &amp; Notes</a></li>
           <li><a href="/pyq">PYQ Bank</a></li>
           <li><a href="/about">About VidyaSetu</a></li>
@@ -1491,18 +1819,34 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
           <li><a href="/disclaimer">Disclaimer</a></li>
           </ul>
         </nav>
-      </main>
-    </noscript>`;
-
-    out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, noscriptBlock);
+      </main>`;
+  } else if (hubMeta) {
+    const linksHtml = hubMeta.relatedLinks
+      .map((link) => `<li><a href="${escapeHtmlAttr(link.href)}">${escapeHtmlText(link.label)}</a></li>`)
+      .join('\n          ');
+    semanticMainHtml = `<main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+        <h1>${escapeHtmlText(hubMeta.h1)}</h1>
+        <p>${escapeHtmlText(hubMeta.hindiSubtitle)}</p>
+        <p>${escapeHtmlText(hubMeta.introParagraph)}</p>
+        <nav aria-label="Popular Board Exam Pages">
+          <h2>Popular UP Board &amp; CBSE Question Papers</h2>
+          <ul>
+          ${linksHtml}
+          <li><a href="/about">About VidyaSetu</a></li>
+          <li><a href="/contact">Contact Us</a></li>
+          <li><a href="/privacy-policy">Privacy Policy</a></li>
+          <li><a href="/disclaimer">Disclaimer</a></li>
+          </ul>
+        </nav>
+      </main>`;
   } else if (staticMeta) {
-    const noscriptBlock = `<noscript>
-      <main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
+    semanticMainHtml = `<main style="max-width:780px;margin:0 auto;padding:24px;font-family:system-ui,-apple-system,sans-serif;line-height:1.6;">
         <h1>${escapeHtmlText(staticMeta.title)}</h1>
         <p>${escapeHtmlText(staticMeta.description)}</p>
         <nav aria-label="VidyaSetu Pages">
           <ul>
             <li><a href="/">Home</a></li>
+            <li><a href="/pyq/school/upmsp">UPMSP UP Board Class 10 &amp; 12 PYQ Archive</a></li>
             <li><a href="/pyq/up-board-class-12-hindi-2026">UP Board Class 12 Hindi 2026</a></li>
             <li><a href="/pyq/up-board-class-10-science-2026">UP Board Class 10 Science 2026</a></li>
             <li><a href="/about">About</a></li>
@@ -1511,10 +1855,13 @@ export function injectSeoIntoHtml(baseHtml: string, pathname: string): string {
             <li><a href="/disclaimer">Disclaimer</a></li>
           </ul>
         </nav>
-      </main>
-    </noscript>`;
-    out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, noscriptBlock);
+      </main>`;
   }
+
+  // Populate initial #root HTML so Googlebot sees full heading/content before JS executes;
+  // React createRoot().render() cleanly replaces these children on client mount.
+  out = out.replace(/<div id="root"><\/div>/i, `<div id="root">${semanticMainHtml}</div>`);
+  out = out.replace(/<noscript>[\s\S]*?<\/noscript>/i, `<noscript>\n      ${semanticMainHtml}\n    </noscript>`);
 
   return out;
 }

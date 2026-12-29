@@ -1084,6 +1084,17 @@ export default function App() {
               PYQ Bank
             </a>
             <a
+              href="/pyq/school/upmsp"
+              onClick={(e) => {
+                if (!isPlainLeftClick(e)) return;
+                e.preventDefault();
+                handleNavigatePath('/pyq/school/upmsp');
+              }}
+              className="hover:underline cursor-pointer"
+            >
+              UPMSP PYQ
+            </a>
+            <a
               href={getRoutePath('search')}
               onClick={(e) => handleAnchorNavigate(e, 'search')}
               className="hover:underline cursor-pointer"
