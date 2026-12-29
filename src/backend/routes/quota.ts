@@ -5,6 +5,11 @@
 import { Router, type Request, type Response } from 'express';
 import { requireAdminAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
 import {
+  getCloudflareCacheStats,
+  invalidateCloudflareCacheScopes,
+  probeCloudflareWorkerHealth,
+} from '../services/cloudflareCache.ts';
+import {
   bumpContentVersionAsync,
   getContentVersionsAsync,
 } from '../services/contentVersionStore.ts';
@@ -27,27 +32,48 @@ adminQuotaRouter.use(requireAdminAuth);
 
 adminQuotaRouter.get('/usage', async (req: AuthenticatedRequest, res: Response) => {
   const forceRefresh = req.query.refresh === '1';
-  const versions = await getContentVersionsAsync({
-    forceRefresh,
-    bearerToken: req.adminContext?.bearerToken,
-  });
+  const [versions] = await Promise.all([
+    getContentVersionsAsync({
+      forceRefresh,
+      bearerToken: req.adminContext?.bearerToken,
+    }),
+    probeCloudflareWorkerHealth(forceRefresh).catch(() => null),
+  ]);
   res.json({
     ok: true,
-    usage: getQuotaUsageSnapshot(versions),
+    usage: {
+      ...getQuotaUsageSnapshot(versions),
+      cloudflareCache: getCloudflareCacheStats(),
+    },
   });
 });
 
 adminQuotaRouter.post('/push-update', async (req: AuthenticatedRequest, res: Response) => {
-  const nextVersions = await bumpContentVersionAsync({
-    scopes: ['curriculum', 'pyq', 'media', 'adControls'],
-    bearerToken: req.adminContext?.bearerToken,
-    actorUid: req.adminContext?.uid,
-    clearCaches: true,
-    persistRemote: true,
-  });
+  const [nextVersions, cfResult] = await Promise.all([
+    bumpContentVersionAsync({
+      scopes: ['curriculum', 'pyq', 'media', 'adControls'],
+      bearerToken: req.adminContext?.bearerToken,
+      actorUid: req.adminContext?.uid,
+      clearCaches: true,
+      persistRemote: true,
+    }),
+    invalidateCloudflareCacheScopes(['seo', 'sync']).catch(() => ({
+      attempted: 0,
+      succeeded: 0,
+      skipped: 0,
+      failed: 0,
+    })),
+  ]);
   res.json({
     ok: true,
-    message: 'Live content version bumped and server caches cleared.',
-    usage: getQuotaUsageSnapshot(nextVersions),
+    message:
+      cfResult.skipped > 0
+        ? 'Live content version bumped & server caches cleared. Cloudflare KV write skipped (ADMIN_CACHE_TOKEN not configured).'
+        : 'Live content version bumped, server caches cleared, and Cloudflare KV invalidation triggered.',
+    cloudflareInvalidation: cfResult,
+    usage: {
+      ...getQuotaUsageSnapshot(nextVersions),
+      cloudflareCache: getCloudflareCacheStats(),
+    },
   });
 });

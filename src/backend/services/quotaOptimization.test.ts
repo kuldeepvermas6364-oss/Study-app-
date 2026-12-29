@@ -6,6 +6,9 @@ import {
   getFirestoreBaseUrl,
 } from './firestoreRest.ts';
 import {
+  __setCloudflareCacheEnabledForTests,
+} from './cloudflareCache.ts';
+import {
   __resetSharedCachesForTests,
   getGlobalSettingsCached,
   getPublishedCollectionCached,
@@ -36,6 +39,7 @@ import { getCachedContentVersions } from './contentVersionStore.ts';
 test('publishedContentCache coalesces concurrent requests, serves warm doc reads at zero cost, and invalidates on clearAllServerCaches', async () => {
   __resetQuotaTrackerForTests();
   __resetSharedCachesForTests();
+  __setCloudflareCacheEnabledForTests(false);
 
   const originalFetch = globalThis.fetch;
   const baseUrl = getFirestoreBaseUrl();
@@ -112,6 +116,7 @@ test('publishedContentCache coalesces concurrent requests, serves warm doc reads
     assert.equal(fetchCount, 3);
   } finally {
     globalThis.fetch = originalFetch;
+    __setCloudflareCacheEnabledForTests(null);
   }
 });
 

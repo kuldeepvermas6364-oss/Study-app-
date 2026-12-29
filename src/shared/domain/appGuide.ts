@@ -442,8 +442,10 @@ export interface GuideVisibilityInput {
 
 export function shouldShowGuideLauncher(
   currentView: AppViewRoute,
-  isExamRunning: boolean
+  isExamRunning: boolean,
+  alreadySeen: boolean = false
 ): boolean {
+  if (alreadySeen) return false;
   if (isExamRunning) return false;
   if (currentView === 'admin' || currentView === 'admin-login') return false;
   return true;

@@ -223,6 +223,27 @@ export interface UploadAssetResponse {
 }
 
 const inFlightGetRequests = new Map<string, Promise<unknown>>();
+const publicGetMemoryCache = new Map<string, { data: unknown; cachedAt: number }>();
+const PUBLIC_GET_CACHE_TTL_MS = 5 * 60_000;
+const PUBLIC_GET_CACHE_PREFIXES = [
+  '/api/curriculum/boards',
+  '/api/curriculum/streams',
+  '/api/curriculum/content',
+  '/api/curriculum/settings',
+  '/api/curriculum/tests',
+  '/api/pyq/records',
+  '/api/seo/keywords',
+];
+
+function isCacheablePublicGet(url: string, authHeaderKey: string): boolean {
+  if (authHeaderKey) return false;
+  if (url.includes('refresh=1') || url.includes('refresh=true')) return false;
+  return PUBLIC_GET_CACHE_PREFIXES.some((prefix) => url.startsWith(prefix));
+}
+
+export function clearPublicClientApiCache(): void {
+  publicGetMemoryCache.clear();
+}
 
 function extractAuthHeaderKey(headers?: HeadersInit): string {
   if (!headers) return '';
@@ -239,8 +260,17 @@ function extractAuthHeaderKey(headers?: HeadersInit): string {
 
 async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
   const method = (options?.method ?? 'GET').toUpperCase();
-  const dedupeKey =
-    method === 'GET' ? `${url}::${extractAuthHeaderKey(options?.headers)}` : null;
+  const authHeaderKey = extractAuthHeaderKey(options?.headers);
+  const canUsePublicCache = method === 'GET' && isCacheablePublicGet(url, authHeaderKey);
+
+  if (canUsePublicCache) {
+    const cached = publicGetMemoryCache.get(url);
+    if (cached && Date.now() - cached.cachedAt < PUBLIC_GET_CACHE_TTL_MS) {
+      return cached.data as T;
+    }
+  }
+
+  const dedupeKey = method === 'GET' ? `${url}::${authHeaderKey}` : null;
 
   if (dedupeKey) {
     const existing = inFlightGetRequests.get(dedupeKey) as Promise<T> | undefined;
@@ -258,6 +288,13 @@ async function apiJson<T>(url: string, options?: RequestInit): Promise<T> {
     const body = parsed.data ?? {};
     if (!res.ok) {
       throw new Error(extractErrorMessageFromBody(body, `Request failed (${res.status})`));
+    }
+    if (canUsePublicCache) {
+      publicGetMemoryCache.set(url, { data: body, cachedAt: Date.now() });
+      if (publicGetMemoryCache.size > 60) {
+        const oldestKey = publicGetMemoryCache.keys().next().value;
+        if (oldestKey) publicGetMemoryCache.delete(oldestKey);
+      }
     }
     return body as T;
   })();

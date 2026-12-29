@@ -13,6 +13,11 @@ import {
   type AdUnitId,
 } from '../../shared/domain/ads.ts';
 import {
+  PUBLIC_CF_DOC_KEYS,
+  getCloudflarePublicCache,
+  putCloudflarePublicCache,
+} from './cloudflareCache.ts';
+import {
   firestoreCommitDocument,
   firestoreGetDocument,
 } from './firestoreRest.ts';
@@ -80,6 +85,20 @@ export async function getAdControlsConfigAsync(options?: {
     return cachedControls;
   }
 
+  if (!options?.forceRefresh && !options?.bearerToken) {
+    const cfHit = await getCloudflarePublicCache<AdControlsConfig>({
+      key: PUBLIC_CF_DOC_KEYS.adControlsGlobal.key,
+      scope: PUBLIC_CF_DOC_KEYS.adControlsGlobal.scope,
+    });
+    if (cfHit?.data) {
+      const resolved = normalizeAdControlsConfig(cfHit.data);
+      cachedControls = resolved;
+      cachedAtMs = now;
+      recordCacheHit('ad_controls', 1);
+      return resolved;
+    }
+  }
+
   try {
     const doc = await firestoreGetDocument<AdControlsConfig>(
       AD_CONTROLS_COLLECTION,
@@ -89,6 +108,14 @@ export async function getAdControlsConfigAsync(options?: {
     const resolved = doc ? normalizeAdControlsConfig(doc) : createDefaultAdControlsConfig();
     cachedControls = resolved;
     cachedAtMs = now;
+    if (!options?.bearerToken) {
+      void putCloudflarePublicCache({
+        key: PUBLIC_CF_DOC_KEYS.adControlsGlobal.key,
+        scope: PUBLIC_CF_DOC_KEYS.adControlsGlobal.scope,
+        data: resolved,
+        ttlSeconds: PUBLIC_CF_DOC_KEYS.adControlsGlobal.ttlSeconds,
+      }).catch(() => undefined);
+    }
     return resolved;
   } catch {
     return cachedControls ?? createDefaultAdControlsConfig();
@@ -130,6 +157,12 @@ export async function updateAdControlsConfigAsync(params: {
   // Skip redundant post-write GET re-read to save 1 Firestore read unit per toggle
   cachedControls = next;
   cachedAtMs = Date.now();
+  void putCloudflarePublicCache({
+    key: PUBLIC_CF_DOC_KEYS.adControlsGlobal.key,
+    scope: PUBLIC_CF_DOC_KEYS.adControlsGlobal.scope,
+    data: next,
+    ttlSeconds: PUBLIC_CF_DOC_KEYS.adControlsGlobal.ttlSeconds,
+  }).catch(() => undefined);
   await bumpContentVersionAsync({
     scopes: ['adControls'],
     bearerToken: params.bearerToken,

@@ -82,6 +82,7 @@ curriculumRouter.get('/boards', async (_req, res) => {
     const publishedBoards = await getPublishedCollectionCached<EducationBoard>('boards');
     const activeBoards = publishedBoards.filter((b) => b.isActive !== false);
     if (activeBoards.length > 0) {
+      res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
       res.json({
         boards: activeBoards,
         configurableByAdmin: true,
@@ -127,6 +128,7 @@ curriculumRouter.get('/streams', async (req, res) => {
         (s) => s.boardId === boardId && Number(s.classLevel) === classLevel
       );
       if (matched.length > 0) {
+        res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
         res.json({
           boardId,
           classLevel,
@@ -397,6 +399,7 @@ curriculumRouter.get('/tests', async (req, res) => {
       })
       .map((t) => enrichTestRecord(t, qCounts.get(t.id) ?? 0, nowMs));
 
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json({ tests: filtered, databaseConnected: true });
   } catch (err: unknown) {
     res.status(500).json({
@@ -439,6 +442,7 @@ curriculumRouter.get('/tests/:testId/questions', async (req, res) => {
 curriculumRouter.get('/settings', async (_req, res) => {
   try {
     const doc = await getGlobalSettingsCached();
+    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=900, stale-while-revalidate=1800');
     res.json({
       settings: doc ?? {
         id: 'global',

@@ -19,6 +19,13 @@ import type {
   TestAttempt,
 } from '../../shared/types/academic.ts';
 import {
+  PUBLIC_CF_COLLECTION_POLICY,
+  PUBLIC_CF_DOC_KEYS,
+  buildPublicCollectionCacheKey,
+  getCloudflarePublicCache,
+  putCloudflarePublicCache,
+} from './cloudflareCache.ts';
+import {
   firestoreGetDocument,
   firestoreListCollection,
   firestoreQueryPublished,
@@ -69,6 +76,16 @@ export function __resetSharedCachesForTests(): void {
   studentPyqAttemptsCache.clear();
 }
 
+function sanitizePublicRowsForCloudflare<T>(collectionName: string, rows: T[]): T[] {
+  if (collectionName === 'uploaded_assets') {
+    return rows.filter((row) => {
+      const accessLevel = (row as Record<string, unknown> | null)?.accessLevel;
+      return accessLevel !== 'authenticated';
+    });
+  }
+  return rows;
+}
+
 export function getPublishedCollectionCached<T = Record<string, unknown>>(
   collectionName: string,
   options?: {
@@ -97,11 +114,44 @@ export function getPublishedCollectionCached<T = Record<string, unknown>>(
     ) {
       return insideCached.value as T[];
     }
+
+    const cfPolicy = PUBLIC_CF_COLLECTION_POLICY[collectionName];
+    const cfKey =
+      !options?.bearerToken && cfPolicy
+        ? buildPublicCollectionCacheKey(collectionName, Boolean(options?.requireVerified))
+        : null;
+
+    if (!options?.forceRefresh && cfKey && cfPolicy) {
+      const cfHit = await getCloudflarePublicCache<T[]>({
+        key: cfKey,
+        scope: cfPolicy.scope,
+      });
+      if (cfHit && Array.isArray(cfHit.data)) {
+        publishedCollectionCache.set(cacheKey, {
+          value: cfHit.data as unknown[],
+          cachedAt: Date.now(),
+        });
+        recordCacheHit(collectionName, Math.max(1, cfHit.data.length));
+        return cfHit.data;
+      }
+    }
+
     const rows = await firestoreQueryPublished<T>(collectionName, {
       requireVerified: options?.requireVerified,
       bearerToken: options?.bearerToken,
     });
     publishedCollectionCache.set(cacheKey, { value: rows as unknown[], cachedAt: Date.now() });
+
+    if (cfKey && cfPolicy) {
+      const publicSafeRows = sanitizePublicRowsForCloudflare(collectionName, rows);
+      void putCloudflarePublicCache({
+        key: cfKey,
+        scope: cfPolicy.scope,
+        data: publicSafeRows,
+        ttlSeconds: cfPolicy.ttlSeconds,
+      }).catch(() => undefined);
+    }
+
     return rows;
   });
 }
@@ -163,6 +213,18 @@ export async function getGlobalSettingsCached(options?: {
   }
 
   return runSingleFlight('pub:app_settings/global', async () => {
+    if (!options?.forceRefresh && !options?.bearerToken) {
+      const cfHit = await getCloudflarePublicCache<AppSettingsRecord | null>({
+        key: PUBLIC_CF_DOC_KEYS.appSettingsGlobal.key,
+        scope: PUBLIC_CF_DOC_KEYS.appSettingsGlobal.scope,
+      });
+      if (cfHit && cfHit.data) {
+        cachedGlobalSettings = { value: cfHit.data, cachedAt: Date.now() };
+        recordCacheHit('app_settings', 1);
+        return cfHit.data;
+      }
+    }
+
     try {
       const doc = await firestoreGetDocument<AppSettingsRecord>(
         'app_settings',
@@ -170,6 +232,14 @@ export async function getGlobalSettingsCached(options?: {
         options?.bearerToken
       );
       cachedGlobalSettings = { value: doc, cachedAt: Date.now() };
+      if (doc && !options?.bearerToken) {
+        void putCloudflarePublicCache({
+          key: PUBLIC_CF_DOC_KEYS.appSettingsGlobal.key,
+          scope: PUBLIC_CF_DOC_KEYS.appSettingsGlobal.scope,
+          data: doc,
+          ttlSeconds: PUBLIC_CF_DOC_KEYS.appSettingsGlobal.ttlSeconds,
+        }).catch(() => undefined);
+      }
       return doc;
     } catch {
       return cachedGlobalSettings?.value ?? null;

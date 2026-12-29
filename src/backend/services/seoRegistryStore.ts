@@ -16,6 +16,12 @@ import {
   type SeoTagEntry,
 } from '../../shared/domain/upBoardSeo.ts';
 import {
+  PUBLIC_CF_DOC_KEYS,
+  deleteCloudflarePublicCacheKey,
+  getCloudflarePublicCache,
+  putCloudflarePublicCache,
+} from './cloudflareCache.ts';
+import {
   firestoreCommitDocument,
   firestoreGetDocument,
 } from './firestoreRest.ts';
@@ -77,6 +83,18 @@ export async function getSeoKeywordsAsync(options?: {
     recordCacheHit('seo_keywords', 1);
     return cachedKeywords;
   }
+  if (!options?.forceRefresh && !options?.bearerToken) {
+    const cfHit = await getCloudflarePublicCache<SeoKeywordEntry[]>({
+      key: PUBLIC_CF_DOC_KEYS.seoKeywords.key,
+      scope: PUBLIC_CF_DOC_KEYS.seoKeywords.scope,
+    });
+    if (cfHit && Array.isArray(cfHit.data) && cfHit.data.length > 0) {
+      cachedKeywords = cfHit.data;
+      cachedKeywordsAt = now;
+      recordCacheHit('seo_keywords', 1);
+      return cfHit.data;
+    }
+  }
   try {
     const doc = await firestoreGetDocument<{ items?: SeoKeywordEntry[] }>(
       SEO_CONFIG_COLLECTION,
@@ -89,6 +107,14 @@ export async function getSeoKeywordsAsync(options?: {
         : DEFAULT_SEO_KEYWORDS;
     cachedKeywords = resolved;
     cachedKeywordsAt = now;
+    if (!options?.bearerToken) {
+      void putCloudflarePublicCache({
+        key: PUBLIC_CF_DOC_KEYS.seoKeywords.key,
+        scope: PUBLIC_CF_DOC_KEYS.seoKeywords.scope,
+        data: resolved,
+        ttlSeconds: PUBLIC_CF_DOC_KEYS.seoKeywords.ttlSeconds,
+      }).catch(() => undefined);
+    }
     return resolved;
   } catch {
     return cachedKeywords ?? DEFAULT_SEO_KEYWORDS;
@@ -138,6 +164,12 @@ export async function saveSeoKeywordsAsync(params: {
 
   cachedKeywords = sanitized;
   cachedKeywordsAt = Date.now();
+  void putCloudflarePublicCache({
+    key: PUBLIC_CF_DOC_KEYS.seoKeywords.key,
+    scope: PUBLIC_CF_DOC_KEYS.seoKeywords.scope,
+    data: sanitized,
+    ttlSeconds: PUBLIC_CF_DOC_KEYS.seoKeywords.ttlSeconds,
+  }).catch(() => undefined);
   return sanitized;
 }
 
@@ -150,6 +182,18 @@ export async function getSeoTagsAsync(options?: {
     recordCacheHit('seo_tags', 1);
     return cachedTags;
   }
+  if (!options?.forceRefresh && !options?.bearerToken) {
+    const cfHit = await getCloudflarePublicCache<SeoTagEntry[]>({
+      key: PUBLIC_CF_DOC_KEYS.seoTags.key,
+      scope: PUBLIC_CF_DOC_KEYS.seoTags.scope,
+    });
+    if (cfHit && Array.isArray(cfHit.data)) {
+      cachedTags = cfHit.data;
+      cachedTagsAt = now;
+      recordCacheHit('seo_tags', 1);
+      return cfHit.data;
+    }
+  }
   try {
     const doc = await firestoreGetDocument<{ items?: SeoTagEntry[] }>(
       SEO_CONFIG_COLLECTION,
@@ -159,6 +203,14 @@ export async function getSeoTagsAsync(options?: {
     const resolved = doc?.items && Array.isArray(doc.items) ? doc.items : [];
     cachedTags = resolved;
     cachedTagsAt = now;
+    if (!options?.bearerToken) {
+      void putCloudflarePublicCache({
+        key: PUBLIC_CF_DOC_KEYS.seoTags.key,
+        scope: PUBLIC_CF_DOC_KEYS.seoTags.scope,
+        data: resolved,
+        ttlSeconds: PUBLIC_CF_DOC_KEYS.seoTags.ttlSeconds,
+      }).catch(() => undefined);
+    }
     return resolved;
   } catch {
     return cachedTags ?? [];
@@ -210,6 +262,12 @@ export async function saveSeoTagsAsync(params: {
 
   cachedTags = sanitized;
   cachedTagsAt = Date.now();
+  void putCloudflarePublicCache({
+    key: PUBLIC_CF_DOC_KEYS.seoTags.key,
+    scope: PUBLIC_CF_DOC_KEYS.seoTags.scope,
+    data: sanitized,
+    ttlSeconds: PUBLIC_CF_DOC_KEYS.seoTags.ttlSeconds,
+  }).catch(() => undefined);
   return sanitized;
 }
 
@@ -222,6 +280,18 @@ export async function getContentSeoMetaMapAsync(options?: {
     recordCacheHit('seo_content_meta', 1);
     return cachedContentMeta;
   }
+  if (!options?.forceRefresh && !options?.bearerToken) {
+    const cfHit = await getCloudflarePublicCache<Record<string, ContentSeoMetaRecord>>({
+      key: PUBLIC_CF_DOC_KEYS.seoContentMeta.key,
+      scope: PUBLIC_CF_DOC_KEYS.seoContentMeta.scope,
+    });
+    if (cfHit?.data && typeof cfHit.data === 'object') {
+      cachedContentMeta = cfHit.data;
+      cachedContentMetaAt = now;
+      recordCacheHit('seo_content_meta', 1);
+      return cfHit.data;
+    }
+  }
   try {
     const doc = await firestoreGetDocument<{ records?: Record<string, ContentSeoMetaRecord> }>(
       SEO_CONFIG_COLLECTION,
@@ -231,6 +301,14 @@ export async function getContentSeoMetaMapAsync(options?: {
     const resolved = doc?.records && typeof doc.records === 'object' ? doc.records : {};
     cachedContentMeta = resolved;
     cachedContentMetaAt = now;
+    if (!options?.bearerToken) {
+      void putCloudflarePublicCache({
+        key: PUBLIC_CF_DOC_KEYS.seoContentMeta.key,
+        scope: PUBLIC_CF_DOC_KEYS.seoContentMeta.scope,
+        data: resolved,
+        ttlSeconds: PUBLIC_CF_DOC_KEYS.seoContentMeta.ttlSeconds,
+      }).catch(() => undefined);
+    }
     return resolved;
   } catch {
     return cachedContentMeta ?? {};
@@ -275,6 +353,15 @@ export async function upsertContentSeoMetaAsync(params: {
 
   cachedContentMeta = current;
   cachedContentMetaAt = Date.now();
+  void putCloudflarePublicCache({
+    key: PUBLIC_CF_DOC_KEYS.seoContentMeta.key,
+    scope: PUBLIC_CF_DOC_KEYS.seoContentMeta.scope,
+    data: current,
+    ttlSeconds: PUBLIC_CF_DOC_KEYS.seoContentMeta.ttlSeconds,
+  }).catch(() => undefined);
+  void deleteCloudflarePublicCacheKey(PUBLIC_CF_DOC_KEYS.searchCatalog.key, 'seo').catch(
+    () => undefined
+  );
   return current;
 }
 

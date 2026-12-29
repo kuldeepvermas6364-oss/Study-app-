@@ -32,6 +32,41 @@ export interface QuotaDomainStats {
   hits429: number;
 }
 
+export interface CloudflareCacheSummary {
+  enabled: boolean;
+  workerUrl: string;
+  serverWriteTokenConfigured: boolean;
+  workerHealth: {
+    reachable: boolean;
+    service?: string;
+    version?: number;
+    edgeCache?: boolean;
+    writeConfigured?: boolean;
+    checkedAt: string;
+    error?: string;
+  } | null;
+  hits: number;
+  misses: number;
+  errors: number;
+  writeSuccesses: number;
+  writeFailures: number;
+  writeSkipped: number;
+  deleteSuccesses: number;
+  deleteFailures: number;
+  deleteSkipped: number;
+  lastUpdatedAt: string | null;
+  lastInvalidatedAt: string | null;
+  lastError: string | null;
+  trackedKeys: Array<{
+    key: string;
+    scope: string;
+    cachedAt: string;
+    expiresAt: string;
+    lastEvent: string;
+    lastEventAt: string;
+  }>;
+}
+
 export interface QuotaUsageSnapshot {
   datePacific: string;
   readOps: number;
@@ -48,6 +83,7 @@ export interface QuotaUsageSnapshot {
   versions: ContentVersionsSnapshot;
   byDomain: Record<string, QuotaDomainStats>;
   resetTimezone: 'America/Los_Angeles';
+  cloudflareCache?: CloudflareCacheSummary;
 }
 
 export interface QuotaExceededEventDetail {

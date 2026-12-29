@@ -115,15 +115,18 @@ test('localStorage helpers degrade gracefully when storage throws or is missing'
   assert.equal(hasSeenAppGuide(null), false);
 });
 
-test('shouldShowGuideLauncher hides launcher on admin and active exam screens', () => {
-  assert.equal(shouldShowGuideLauncher('landing', false), true);
-  assert.equal(shouldShowGuideLauncher('normal', false), true);
-  assert.equal(shouldShowGuideLauncher('pyq', false), true);
-  assert.equal(shouldShowGuideLauncher('audio', false), true);
-  assert.equal(shouldShowGuideLauncher('admin', false), false);
-  assert.equal(shouldShowGuideLauncher('admin-login', false), false);
-  assert.equal(shouldShowGuideLauncher('normal', true), false);
-  assert.equal(shouldShowGuideLauncher('landing', true), false);
+test('shouldShowGuideLauncher hides launcher on admin, active exam, and once already seen', () => {
+  assert.equal(shouldShowGuideLauncher('landing', false, false), true);
+  assert.equal(shouldShowGuideLauncher('normal', false, false), true);
+  assert.equal(shouldShowGuideLauncher('pyq', false, false), true);
+  assert.equal(shouldShowGuideLauncher('audio', false, false), true);
+  assert.equal(shouldShowGuideLauncher('landing', false, true), false);
+  assert.equal(shouldShowGuideLauncher('normal', false, true), false);
+  assert.equal(shouldShowGuideLauncher('pyq', false, true), false);
+  assert.equal(shouldShowGuideLauncher('admin', false, false), false);
+  assert.equal(shouldShowGuideLauncher('admin-login', false, false), false);
+  assert.equal(shouldShowGuideLauncher('normal', true, false), false);
+  assert.equal(shouldShowGuideLauncher('landing', true, false), false);
 });
 
 test('shouldShowGuideGreeting only greets first-time visitors on landing when idle', () => {

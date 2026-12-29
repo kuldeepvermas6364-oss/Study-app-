@@ -10,6 +10,13 @@ import {
   type ContentVersionsSnapshot,
 } from '../../shared/domain/quota.ts';
 import {
+  PUBLIC_CF_DOC_KEYS,
+  getCloudflarePublicCache,
+  invalidateCloudflareCacheScopes,
+  putCloudflarePublicCache,
+  type CloudflareCacheScope,
+} from './cloudflareCache.ts';
+import {
   firestoreCommitDocument,
   firestoreGetDocument,
 } from './firestoreRest.ts';
@@ -47,6 +54,20 @@ export async function getContentVersionsAsync(options?: {
   }
 
   return runSingleFlight('sync_meta:versions', async () => {
+    if (!options?.forceRefresh && !options?.bearerToken) {
+      const cfHit = await getCloudflarePublicCache<ContentVersionsSnapshot>({
+        key: PUBLIC_CF_DOC_KEYS.syncMetaVersions.key,
+        scope: PUBLIC_CF_DOC_KEYS.syncMetaVersions.scope,
+      });
+      if (cfHit?.data) {
+        const resolved = normalizeContentVersions(cfHit.data);
+        cachedVersions = resolved;
+        cachedAtMs = Date.now();
+        recordCacheHit('sync_meta', 1);
+        return resolved;
+      }
+    }
+
     try {
       const remote = await firestoreGetDocument<ContentVersionsSnapshot>(
         SYNC_META_COLLECTION,
@@ -58,6 +79,14 @@ export async function getContentVersionsAsync(options?: {
         : cachedVersions ?? createDefaultContentVersions();
       cachedVersions = resolved;
       cachedAtMs = Date.now();
+      if (remote && !options?.bearerToken) {
+        void putCloudflarePublicCache({
+          key: PUBLIC_CF_DOC_KEYS.syncMetaVersions.key,
+          scope: PUBLIC_CF_DOC_KEYS.syncMetaVersions.scope,
+          data: resolved,
+          ttlSeconds: PUBLIC_CF_DOC_KEYS.syncMetaVersions.ttlSeconds,
+        }).catch(() => undefined);
+      }
       return resolved;
     } catch {
       return cachedVersions ?? createDefaultContentVersions();
@@ -90,6 +119,7 @@ export async function bumpContentVersionAsync(params: {
 
   if (params.clearCaches !== false) {
     const scopesToClear = new Set<ServerCacheScope>(params.scopes);
+    const cfScopes = new Set<CloudflareCacheScope>(params.scopes);
     if (
       scopesToClear.has('curriculum') ||
       scopesToClear.has('pyq') ||
@@ -97,8 +127,10 @@ export async function bumpContentVersionAsync(params: {
     ) {
       scopesToClear.add('admin');
       scopesToClear.add('seo');
+      cfScopes.add('seo');
     }
     clearServerCachesForScopes([...scopesToClear]);
+    void invalidateCloudflareCacheScopes([...cfScopes]).catch(() => undefined);
     // Preserve bumped version in memory after clearing caches
     cachedVersions = next;
     cachedAtMs = Date.now();

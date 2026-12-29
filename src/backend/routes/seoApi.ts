@@ -39,6 +39,12 @@ import type {
   UploadedAssetRecord,
 } from '../../shared/types/academic.ts';
 import { requireAdminAuth, type AuthenticatedRequest } from '../middleware/auth.ts';
+import {
+  PUBLIC_CF_DOC_KEYS,
+  deleteCloudflarePublicCacheKey,
+  getCloudflarePublicCache,
+  putCloudflarePublicCache,
+} from '../services/cloudflareCache.ts';
 import { getFirebaseConfig } from '../services/firestoreRest.ts';
 import { getPublishedCollectionCached } from '../services/publishedContentCache.ts';
 import {
@@ -418,7 +424,28 @@ export async function getPublicSearchCatalogAsync(options?: {
     return build();
   }
 
-  const items = await runSingleFlight('seo:public_search_index', build);
+  const items = await runSingleFlight('seo:public_search_index', async () => {
+    if (!options?.forceRefresh && !options?.bearerToken) {
+      const cfHit = await getCloudflarePublicCache<SearchableStudyItem[]>({
+        key: PUBLIC_CF_DOC_KEYS.searchCatalog.key,
+        scope: PUBLIC_CF_DOC_KEYS.searchCatalog.scope,
+      });
+      if (cfHit && Array.isArray(cfHit.data)) {
+        recordCacheHit('seo_search_index', 1);
+        return cfHit.data;
+      }
+    }
+    const built = await build();
+    if (!options?.bearerToken) {
+      void putCloudflarePublicCache({
+        key: PUBLIC_CF_DOC_KEYS.searchCatalog.key,
+        scope: PUBLIC_CF_DOC_KEYS.searchCatalog.scope,
+        data: built,
+        ttlSeconds: PUBLIC_CF_DOC_KEYS.searchCatalog.ttlSeconds,
+      }).catch(() => undefined);
+    }
+    return built;
+  });
   cachedCatalog = { items, builtAt: Date.now() };
   return items;
 }
@@ -429,6 +456,7 @@ export async function getPublicSearchCatalogAsync(options?: {
 seoApiRouter.get('/keywords', async (req: Request, res: Response) => {
   const forceRefresh = req.query.refresh === '1';
   const keywords = await getSeoKeywordsAsync({ forceRefresh });
+  res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=1800, stale-while-revalidate=3600');
   res.json({
     ok: true,
     keywords,
@@ -481,6 +509,7 @@ seoApiRouter.get('/search-index', async (req: Request, res: Response) => {
     ).sort((a, b) => a - b);
     const languages = Array.from(new Set(catalog.map((i) => i.language).filter(Boolean) as string[])).sort();
 
+    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=600');
     res.json({
       ok: true,
       parsed,
@@ -722,6 +751,9 @@ adminSeoRouter.put('/tags', async (req: AuthenticatedRequest, res: Response) => 
 
     const saved = await saveSeoTagsAsync({ items: workingTags, bearerToken, actorUid });
     cachedCatalog = null;
+    void deleteCloudflarePublicCacheKey(PUBLIC_CF_DOC_KEYS.searchCatalog.key, 'seo').catch(
+      () => undefined
+    );
     res.json({ ok: true, tags: saved });
   } catch (err) {
     res.status(500).json({ ok: false, error: err instanceof Error ? err.message : 'Failed to save tags.' });

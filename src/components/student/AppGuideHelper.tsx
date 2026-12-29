@@ -161,7 +161,8 @@ export function AppGuideHelper({
   const cardRef = useRef<HTMLDivElement | null>(null);
   const scrollCompletedRef = useRef<string | null>(null);
 
-  const canShowLauncher = shouldShowGuideLauncher(currentView, isExamRunning);
+  const canShowOnScreen = shouldShowGuideLauncher(currentView, isExamRunning, false);
+  const canShowLauncher = shouldShowGuideLauncher(currentView, isExamRunning, alreadySeen);
   const showGreeting =
     dwellReady &&
     shouldShowGuideGreeting({
@@ -262,7 +263,7 @@ export function AppGuideHelper({
     setDismissedThisSession(true);
     markAppGuideSeen();
     setAlreadySeen(true);
-    onAnnounce('Tour greeting band ho gaya. Neeche Guide button se kabhi bhi start karein.', 'navigation');
+    onAnnounce('App guide band ho gaya.', 'navigation');
   }, [onAnnounce]);
 
   const handleStepChange = useCallback(
@@ -322,11 +323,11 @@ export function AppGuideHelper({
 
   // Auto-close tour if user enters an exam or admin view.
   useEffect(() => {
-    if (!canShowLauncher && isOpen) {
+    if (!canShowOnScreen && isOpen) {
       stopGuideAudioIfActive();
       setIsOpen(false);
     }
-  }, [canShowLauncher, isOpen, stopGuideAudioIfActive]);
+  }, [canShowOnScreen, isOpen, stopGuideAudioIfActive]);
 
   // Navigate if needed and continuously keep the spotlight glued to the real DOM target.
   useEffect(() => {
@@ -389,7 +390,7 @@ export function AppGuideHelper({
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [isOpen, stepIndex, closeTour, handleStepChange]);
 
-  if (!canShowLauncher) return null;
+  if (!canShowOnScreen || (!canShowLauncher && !isOpen)) return null;
 
   const borderClass = highContrast
     ? 'border-2 border-slate-900 dark:border-slate-100'
@@ -407,8 +408,8 @@ export function AppGuideHelper({
 
   return (
     <>
-      {/* Persistent bottom-left Guide launcher (opposite FloatingAiAssistant on right) */}
-      {!isOpen && (
+      {/* First-time bottom-left Guide launcher (removed permanently once seen/dismissed) */}
+      {!isOpen && canShowLauncher && (
         <aside
           aria-label="VidyaSetu Live Screen Tour helper"
           className="fixed z-40 left-3.5 sm:left-5 bottom-[84px] flex flex-col items-start gap-2.5 pointer-events-none"
