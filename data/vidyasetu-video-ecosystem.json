@@ -226,5 +226,6 @@
   ],
   "uploadSessions": [],
   "idempotencyVideoMap": {},
-  "recentViewerTimestamps": {}
+  "recentViewerTimestamps": {},
+  "lastSchedulerTickAt": "2026-12-29T01:12:45.182Z"
 }

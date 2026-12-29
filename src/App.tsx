@@ -1,5 +1,6 @@
 import { Compass, FileText, Home, Layers, Menu, Plus, Search, Sparkles, User, X } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState, type MouseEvent } from 'react';
+import { AppGuideHelper } from './components/student/AppGuideHelper.tsx';
 import { FloatingAiAssistant } from './components/student/FloatingAiAssistant.tsx';
 import { AdminAuthGate } from './components/admin/AdminAuthGate.tsx';
 import { LiveAnnouncer } from './components/design-system/LiveAnnouncer.tsx';
@@ -210,6 +211,7 @@ export default function App() {
   const [mobileCreateSheetOpen, setMobileCreateSheetOpen] = useState(false);
   const [bottomStudyMenuOpen, setBottomStudyMenuOpen] = useState(false);
   const [isExamRunning, setIsExamRunning] = useState(false);
+  const [appGuideTrigger, setAppGuideTrigger] = useState(0);
   const [mapsQuotaExceeded, setMapsQuotaExceeded] = useState(false);
 
   useEffect(() => {
@@ -1116,6 +1118,15 @@ export default function App() {
             >
               Disclaimer
             </a>
+            {currentView !== 'admin' && currentView !== 'admin-login' && !isExamRunning && (
+              <button
+                type="button"
+                onClick={() => setAppGuideTrigger((prev) => prev + 1)}
+                className="hover:underline cursor-pointer font-medium text-blue-700 dark:text-blue-400 whitespace-nowrap shrink-0"
+              >
+                App Guide
+              </button>
+            )}
           </div>
         </div>
       </footer>
@@ -1445,6 +1456,24 @@ export default function App() {
           onStopAudio={handleStopAudio}
         />
       )}
+
+      {/* SHOPKEEPER-STYLE ONBOARDING GUIDE (ZERO QUOTA / LOCAL STORAGE ONLY) */}
+      <AppGuideHelper
+        currentView={currentView}
+        isExamRunning={isExamRunning}
+        highContrast={prefs.highContrastBorders}
+        reducedMotion={prefs.reducedMotion === 'reduce'}
+        ttsEnabled={prefs.ttsEnabled}
+        audioState={audioState}
+        openTrigger={appGuideTrigger}
+        onNavigate={handleNavigate}
+        onOpenStudentWorkspace={handleOpenStudentWorkspace}
+        onAnnounce={announce}
+        onStartAudio={(id, title, text, _audioUrl, sourceType) =>
+          handleStartTrack(id, title, text, undefined, sourceType ?? 'explanation')
+        }
+        onStopAudio={handleStopAudio}
+      />
     </div>
     </AdManagerProvider>
   );
